@@ -603,8 +603,8 @@ func TestCellsUnderlineRoundTrip(t *testing.T) {
 func TestExportInSlashPopup(t *testing.T) {
 	// The "/" popup lists 49 commands, including /export
 	// ("/modules" added in module phase 1).
-	if got := len(slashCommands); got != 49 {
-		t.Fatalf("slashCommands has %d entries, want 49", got)
+	if got := len(slashCommands); got != 50 {
+		t.Fatalf("slashCommands has %d entries, want 50", got)
 	}
 	found := false
 	for _, c := range slashCommands {

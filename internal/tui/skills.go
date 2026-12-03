@@ -31,6 +31,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // skillFrontmatter is the parsed YAML frontmatter of a SKILL.md:
@@ -208,17 +210,22 @@ func splitSkillToolList(v string) []string {
 	return out
 }
 
-// skillInfoForDir parses one skill directory's SKILL.md into a
-// skillInfo. The id is the directory name; the display name is
-// the frontmatter name when present, else the id. A missing or
-// unreadable SKILL.md reports false.
-func skillInfoForDir(dir, source string) (skillInfo, bool) {
+// skillDirInfo parses one skill directory like skillInfoForDir,
+// but enforces the spec's name rule: when the frontmatter name is
+// present and differs from the directory name, the skill is
+// unusable — ok is false and mismatched is true, so the caller can
+// report the directory and ignore it instead of silently using a
+// skill under the wrong id.
+func skillDirInfo(dir, source string) (info skillInfo, ok bool, mismatched bool) {
 	body, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 	if err != nil {
-		return skillInfo{}, false
+		return skillInfo{}, false, false
 	}
 	fm, _ := parseSkillFrontmatter(string(body))
 	id := filepath.Base(dir)
+	if fm.Name != "" && fm.Name != id {
+		return skillInfo{}, false, true
+	}
 	name := fm.Name
 	if name == "" {
 		name = id
@@ -231,7 +238,64 @@ func skillInfoForDir(dir, source string) (skillInfo, bool) {
 		Dir:          dir,
 		ArgumentHint: fm.ArgumentHint,
 		AllowedTools: fm.AllowedTools,
-	}, true
+	}, true, false
+}
+
+// skillMismatchWarning renders the report for one ignored skill
+// directory (the spec: a directory whose frontmatter name does not
+// match its name is reported and ignored).
+func skillMismatchWarning(dir, name string) string {
+	return fmt.Sprintf("ignored %s: its frontmatter name is %q, which does not match the directory name %q (the spec requires them to match)", dir, name, filepath.Base(dir))
+}
+
+// listSkillsInfoWithWarnings returns every discovered skill — id,
+// name, description, source — sorted by id, de-duplicated (the
+// project one wins on a name clash, then global, then Claude Code,
+// which is the order skillDirectories returns), plus one warning
+// per ignored directory whose frontmatter name mismatches its
+// directory name.
+func listSkillsInfoWithWarnings(workdir string) ([]skillInfo, []string) {
+	seen := map[string]bool{}
+	var out []skillInfo
+	var warnings []string
+	for _, dir := range skillDirectories(workdir) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, en := range entries {
+			if !en.IsDir() || seen[en.Name()] {
+				continue
+			}
+			cand := filepath.Join(dir, en.Name())
+			info, ok, mismatched := skillDirInfo(cand, skillSourceForDir(workdir, cand))
+			if mismatched {
+				fm, _ := parseSkillFrontmatter(readSkillFile(cand))
+				warnings = append(warnings, skillMismatchWarning(cand, fm.Name))
+				// Not marked seen: a valid skill of the same
+				// name in a later directory still counts.
+				continue
+			}
+			if !ok {
+				continue
+			}
+			seen[en.Name()] = true
+			out = append(out, info)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, warnings
+}
+
+// readSkillFile reads a skill directory's SKILL.md, or "" when it
+// cannot be read (the mismatch-warning path, which already knows
+// the file exists).
+func readSkillFile(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // skillSourceForDir reports which discovery source a skill
@@ -259,31 +323,149 @@ func dirHasPrefix(dir, prefix string) bool {
 // listSkillsInfo returns every discovered skill — id, name,
 // description, source — sorted by id, de-duplicated (the project
 // one wins on a name clash, then global, then Claude Code, which
-// is the order skillDirectories returns). A skill whose
-// frontmatter name does not match its directory name is reported
-// and ignored (phase 1); until then the directory name is the id.
+// is the order skillDirectories returns). It is the warning-free
+// view of listSkillsInfoWithWarnings (skills.go); /skills shows
+// the warnings too.
 func listSkillsInfo(workdir string) []skillInfo {
-	seen := map[string]bool{}
-	var out []skillInfo
-	for _, dir := range skillDirectories(workdir) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, en := range entries {
-			if !en.IsDir() || seen[en.Name()] {
-				continue
+	infos, _ := listSkillsInfoWithWarnings(workdir)
+	return infos
+}
+
+// skillsListText renders the /skills list: one line per skill with
+// its id, source and description, plus the mismatch warnings for
+// ignored directories.
+func skillsListText(workdir string) string {
+	infos, warnings := listSkillsInfoWithWarnings(workdir)
+	var b strings.Builder
+	if len(infos) == 0 {
+		b.WriteString("No skills installed yet.\n\nInstall one with /skill install <id|path> (copies it to the global skills directory, or add \"project\" to install it in this project), or place a skill directory with a SKILL.md in .gopencode/skills. Skills from Claude Code (~/.claude/skills and ~/.claude/plugins/*/skills/*) are listed here read-only and can be installed the same way.")
+	} else {
+		fmt.Fprintf(&b, "Skills (%d):\n", len(infos))
+		for _, s := range infos {
+			desc := s.Description
+			if desc == "" {
+				desc = s.Name
 			}
-			info, ok := skillInfoForDir(filepath.Join(dir, en.Name()), skillSourceForDir(workdir, filepath.Join(dir, en.Name())))
-			if !ok {
-				continue
-			}
-			seen[en.Name()] = true
-			out = append(out, info)
+			fmt.Fprintf(&b, "- %s [%s] — %s\n", s.ID, skillSourceLabel(s.Source), desc)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	for _, w := range warnings {
+		fmt.Fprintf(&b, "\nWarning: %s.", w)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// installSkill copies a skill into the global skills directory
+// (or the project's, when dest is "project"). src is a skill id —
+// looked up in every discovery directory, Claude Code included —
+// or a path to a skill directory. The Claude Code directories are
+// never written to: installing copies FROM them. It returns the
+// confirmation text for the transcript.
+func installSkill(workdir, src, dest string) (string, error) {
+	var srcDir string
+	if strings.Contains(src, string(filepath.Separator)) || strings.Contains(src, "/") {
+		abs, err := filepath.Abs(src)
+		if err != nil {
+			return "", fmt.Errorf("skill install: bad path %q", src)
+		}
+		srcDir = abs
+	} else {
+		srcDir = findSkill(workdir, src)
+		if srcDir == "" {
+			available := listSkills(workdir)
+			if len(available) == 0 {
+				return "", fmt.Errorf("skill install: no skill named %q found (no skills installed yet)", src)
+			}
+			return "", fmt.Errorf("skill install: no skill named %q found (available skills: %s)", src, strings.Join(available, ", "))
+		}
+	}
+	info, ok, mismatched := skillDirInfo(srcDir, skillSourceForDir(workdir, srcDir))
+	if mismatched {
+		fm, _ := parseSkillFrontmatter(readSkillFile(srcDir))
+		return "", fmt.Errorf("skill install: %s", skillMismatchWarning(srcDir, fm.Name))
+	}
+	if !ok {
+		return "", fmt.Errorf("skill install: %q is not a skill directory (no SKILL.md in it)", src)
+	}
+	var destBase string
+	var destLabel string
+	switch dest {
+	case "", "global":
+		dirs := skillDirectories(workdir)
+		if len(dirs) < 2 {
+			return "", fmt.Errorf("skill install: no global skills directory available")
+		}
+		destBase = dirs[1]
+		destLabel = "global (~/.config/gopencode/skills)"
+	case "project":
+		destBase = filepath.Join(workdir, ".gopencode", "skills")
+		destLabel = "project (.gopencode/skills)"
+	default:
+		return "", fmt.Errorf("skill install: unknown destination %q (want \"global\" or \"project\")", dest)
+	}
+	destDir := filepath.Join(destBase, info.ID)
+	if filepath.Clean(srcDir) == filepath.Clean(destDir) {
+		return "", fmt.Errorf("skill install: %q is already installed in %s", info.ID, destLabel)
+	}
+	if err := os.RemoveAll(destDir); err != nil {
+		return "", fmt.Errorf("skill install: could not clear %s: %w", destDir, err)
+	}
+	if err := copyDirSkill(srcDir, destDir); err != nil {
+		return "", fmt.Errorf("skill install: could not copy %q: %w", info.ID, err)
+	}
+	return fmt.Sprintf("Installed skill %q to %s (%s).", info.ID, destLabel, destDir), nil
+}
+
+// runSkillSlash runs /skill: only "install" exists so far —
+// /skill install <id|path> [global|project] copies a skill into
+// the global skills directory (or the project's). Anything else
+// prints the usage.
+func (m *Model) runSkillSlash(args []string) tea.Cmd {
+	var body string
+	if len(args) >= 2 && args[0] == "install" {
+		dest := "global"
+		if len(args) >= 3 {
+			dest = args[2]
+		}
+		if msg, err := installSkill(m.cwd, args[1], dest); err != nil {
+			body = "skill install failed: " + err.Error()
+		} else {
+			body = msg
+		}
+	} else {
+		body = "Usage: /skill install <id|path> [global|project]\n\nCopies a skill into the global skills directory (~/.config/gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md."
+	}
+	m.appendToSession(m.cur(), Message{Role: "system", Body: body})
+	m.resize()
+	return nil
+}
+
+// copyDirSkill copies a whole directory tree (the skill: SKILL.md,
+// references/, scripts/, assets/) to dst, creating dst. Only
+// regular files are copied; symlinks and special files are
+// skipped, so a skill cannot smuggle a link out of its directory.
+func copyDirSkill(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
 }
 
 // skillCatalogText renders layer 1 of progressive disclosure: one

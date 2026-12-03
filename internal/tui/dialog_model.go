@@ -897,9 +897,28 @@ func (m *Model) runAction(action string) tea.Cmd {
 // runSlashCommand executes a slash command by name (without the
 // leading "/"). It returns whether the command is known, and the
 // command to run for it, if any (only /compact launches async
-// work; the rest act synchronously and return nil).
+// work; the rest act synchronously and return nil). It is the
+// no-arguments form of runSlashCommandArgs, for commands that take
+// none.
 func (m *Model) runSlashCommand(name string) (bool, tea.Cmd) {
+	return m.runSlashCommandArgs(name, nil)
+}
+
+// runSlashCommandArgs is runSlashCommand with the command's
+// arguments (the words after the command name): /skill install
+// and the plugin commands of phase 4 take them.
+func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) {
 	switch name {
+	case "skills":
+		// The installed skills, with source and description
+		// (skills.go): the list the model also sees as its
+		// catalog in the system prompt, plus any mismatch
+		// warnings.
+		m.appendToSession(m.cur(), Message{Role: "system", Body: skillsListText(m.cwd)})
+		m.resize()
+		return true, nil
+	case "skill":
+		return true, m.runSkillSlash(args)
 	case "agents":
 		m.openDialog(dialogAgents)
 	case "auth", "login", "connect":

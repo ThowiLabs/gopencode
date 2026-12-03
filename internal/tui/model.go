@@ -1704,7 +1704,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if ok, cmd := m.runSlashCommand(name); ok {
+		if ok, cmd := m.runSlashCommandArgs(name, fields[1:]); ok {
 			return m, cmd
 		}
 		if isKnownSlash(name) {

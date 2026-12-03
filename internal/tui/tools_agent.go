@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -811,13 +812,23 @@ func todosForSession(sessionID string) []todoItem {
 // skillDirectories are where skills are discovered, opencode's
 // locations adapted to gopencode: the project's .gopencode/skills
 // and the global ~/.config/gopencode/skills (opencode uses
-// .opencode/skills and ~/.config/opencode/skills).
+// .opencode/skills and ~/.config/opencode/skills), plus — read-only,
+// never written to — Claude Code's ~/.claude/skills and the plugin
+// layout ~/.claude/plugins/*/skills/* (a plugin's skills live
+// under its own skills/ directory). Precedence is the order
+// returned: project > global gopencode > Claude Code.
 func skillDirectories(workdir string) []string {
 	dirs := []string{filepath.Join(workdir, ".gopencode", "skills")}
 	if cfg, err := os.UserConfigDir(); err == nil {
 		dirs = append(dirs, filepath.Join(cfg, "gopencode", "skills"))
 	} else if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, ".config", "gopencode", "skills"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".claude", "skills"))
+		plugins, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "*", "skills"))
+		sort.Strings(plugins)
+		dirs = append(dirs, plugins...)
 	}
 	return dirs
 }
@@ -839,14 +850,15 @@ func listSkills(workdir string) []string {
 // findSkill returns the directory of a skill by id, or "" when it
 // does not exist. The id must be a plain directory name: anything
 // with a separator or ".." is rejected, so a model cannot walk out
-// of the skills directories.
+// of the skills directories. A directory whose frontmatter name
+// does not match its name is ignored (skills.go, the spec's rule).
 func findSkill(workdir, id string) string {
 	if id == "" || id != filepath.Base(id) || strings.Contains(id, "..") {
 		return ""
 	}
 	for _, dir := range skillDirectories(workdir) {
 		cand := filepath.Join(dir, id)
-		if info, err := os.Stat(filepath.Join(cand, "SKILL.md")); err == nil && !info.IsDir() {
+		if _, ok, _ := skillDirInfo(cand, skillSourceForDir(workdir, cand)); ok {
 			return cand
 		}
 	}

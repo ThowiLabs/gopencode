@@ -159,7 +159,23 @@ the plan.
 
 - Runtime, no rebuild: disable in `/modules` or in `settings.json`
   (`modules.disabled: ["commandcode"]`) — the provider disappears
-  from `/models` and `/auth`.
+  from `/models` and `/auth`. Verified 2026-12-03 in tmux: the
+  footer reads "Build · No model" and `/models` says "No models
+  available — connect a provider to add models".
 - Source, definitive: delete `internal/modules/commandcode/` + its
-  import in `internal/modules/all.go` + rebuild (phase 5 verifies
-  this).
+  import in `internal/modules/all.go` + rebuild. Verified
+  2026-12-03 in a scratch copy under `/tmp` (phase 5): the
+  CommandCode-specific TUI glue goes with it (the `commandcode`
+  settings in `prefs.go`, the two Advanced rows, the `ccZDR` /
+  `ccEffort` model fields and their transport passing) and the
+  CommandCode-assuming tests are reverted to the pre-module
+  expectations; the generic module machinery (registry,
+  `/modules`, paste-key flow, browser-login dialog, usage view,
+  catalog refresh) stays, since it is module-agnostic. After
+  that `go vet` is clean, the full suite is green, the binary is
+  ~792 KB smaller (21,328,755 → 20,536,709 bytes, Linux build),
+  `grep -r commandcode internal/ cmd/` returns no module code
+  (only doc comments and the id used as an example in the generic
+  machinery's tests), and `/models` is identical to the
+  pre-phase-1 baseline (the composer placeholder rotates between
+  runs and is the only line that ever differs).

@@ -108,7 +108,7 @@ type agentPromptInfo struct {
 // (tests, the subagent preamble); the loop sends the parts
 // separately (agentSystemPromptParts).
 func agentSystemPrompt(mode string, info agentPromptInfo) string {
-	return systemPromptWithInstructions(agentSystemPromptWithCustom(mode, info, customPromptText()), info.Workdir)
+	return strings.Join(agentSystemPromptParts(mode, info), "\n\n")
 }
 
 // agentSystemPromptParts is agentSystemPrompt split the way
@@ -116,7 +116,9 @@ func agentSystemPrompt(mode string, info agentPromptInfo) string {
 // an array, [agent prompt, instructions], empty parts dropped):
 // the first part is the agent prompt (harness + custom
 // instructions), the second — only when the project has
-// instruction files — is the instructions block. Joined with
+// instruction files — is the instructions block, and the third —
+// only when skills are installed — is the skills catalog
+// (skills.go, layer 1 of progressive disclosure). Joined with
 // "\n\n" (systemPromptWithInstructions) the parts give exactly
 // agentSystemPrompt, so the text the model sees is unchanged;
 // only the wire shape matches opencode now: two system messages
@@ -125,6 +127,9 @@ func agentSystemPromptParts(mode string, info agentPromptInfo) []string {
 	parts := []string{agentSystemPromptWithCustom(mode, info, customPromptText())}
 	if block := instructionsBlock(info.Workdir); block != "" {
 		parts = append(parts, block)
+	}
+	if catalog := skillCatalogText(info.Workdir); catalog != "" {
+		parts = append(parts, catalog)
 	}
 	return parts
 }

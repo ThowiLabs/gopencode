@@ -51,7 +51,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -199,6 +198,7 @@ func init() {
 		Function: openai.ToolFunction{
 			Name: "skill",
 			Description: "Load a specialized skill's instructions and resources into the current conversation when the task at hand matches its description.\n\n" +
+				"Available skills are listed in the system prompt with their descriptions; call this tool when the task matches one of them.\n\n" +
 				"The skill ID must match an available skill or a skill explicitly referenced by the user.",
 			Parameters: map[string]any{
 				"type": "object",
@@ -818,27 +818,15 @@ func skillDirectories(workdir string) []string {
 
 // listSkills returns the ids of the skills installed in either
 // directory (a skill is a directory containing SKILL.md), sorted,
-// de-duplicated (the project one wins on a name clash).
+// de-duplicated (the project one wins on a name clash). It is the
+// id-only view of listSkillsInfo (skills.go), which also carries
+// the name, description and source.
 func listSkills(workdir string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, dir := range skillDirectories(workdir) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, en := range entries {
-			if !en.IsDir() || seen[en.Name()] {
-				continue
-			}
-			if _, err := os.Stat(filepath.Join(dir, en.Name(), "SKILL.md")); err != nil {
-				continue
-			}
-			seen[en.Name()] = true
-			out = append(out, en.Name())
-		}
+	infos := listSkillsInfo(workdir)
+	out := make([]string, 0, len(infos))
+	for _, info := range infos {
+		out = append(out, info.ID)
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -861,12 +849,13 @@ func findSkill(workdir, id string) string {
 
 // handleSkill loads a skill's SKILL.md by id and returns its
 // content to the model (opencode's Skill.prepare returns the
-// directory and the prepared content; gopencode returns the
-// SKILL.md body with its directory, and does not serve the skill's
-// extra files yet). A missing skill is an error that lists the
-// available ones, so the model can pick a real id. Opencode
-// asserts permission for skill (through the skill's approval
-// policy), so this asks through the normal gate too.
+// directory and the prepared content). The frontmatter is stripped
+// (skills.go): the model gets the instructions only, plus the list
+// of references/ files with one line each, so it can read the one
+// that matters with the read tool. A missing skill is an error
+// that lists the available ones, so the model can pick a real id.
+// Opencode asserts permission for skill (through the skill's
+// approval policy), so this asks through the normal gate too.
 func handleSkill(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
 	var in struct {
 		ID string `json:"id"`
@@ -888,11 +877,24 @@ func handleSkill(e *realToolExecutor, ctx context.Context, args json.RawMessage)
 	if err := e.checkPermission(ctx, "skill", in.ID); err != nil {
 		return "", err
 	}
-	body, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	raw, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 	if err != nil {
 		return "", fmt.Errorf("skill: could not read %q: %w", in.ID, err)
 	}
-	return fmt.Sprintf("Skill %s (%s):\n\n%s", in.ID, dir, strings.TrimRight(string(body), "\n")), nil
+	fm, body := parseSkillFrontmatter(string(raw))
+	info := skillInfo{
+		ID:           in.ID,
+		Name:         fm.Name,
+		Description:  fm.Description,
+		Source:       skillSourceForDir(e.workdir, dir),
+		Dir:          dir,
+		ArgumentHint: fm.ArgumentHint,
+		AllowedTools: fm.AllowedTools,
+	}
+	if info.Name == "" {
+		info.Name = in.ID
+	}
+	return renderSkillResult(info, body), nil
 }
 
 // --- integration note ------------------------------------------------------

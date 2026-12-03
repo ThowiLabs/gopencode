@@ -40,6 +40,18 @@ type Message struct {
 	// history for the next turn (see agentHistory in agent.go).
 	toolCallID string
 	toolCalls  []openai.ToolCall
+	// Live activity (the "Thinking…" fix): pending marks a tool
+	// row the stream has named but not closed yet — it shows
+	// the call as running, with the arguments it has so far,
+	// and the completed toolCall event turns this same row
+	// into the executing one instead of appending a second
+	// row. failed marks a row whose call never completed in
+	// the stream (cut stream, stall, turn cancelled): it was
+	// never executed, Detail carries the reason, and its call
+	// id is cleared so the next turn's history never carries
+	// a tool message with no matching assistant call.
+	pending bool
+	failed  bool
 }
 
 // Model is the Bubble Tea model for the gopencode TUI.
@@ -1791,7 +1803,42 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			out = append(out, "   "+line)
 		}
 		return out
+	case "thinking":
+		// The model's live thinking (ocd's collapsible
+		// thinking block): while the turn runs the reasoning
+		// arrives here in real time, muted; at turn end the
+		// block collapses to the header alone, so the
+		// transcript keeps the fact that the model thought
+		// without the whole monologue. The reasoning text is
+		// still replayed to the model from sessionReasoning,
+		// never from this row.
+		if !msg.expanded {
+			return []string{"   " + mutedText("Thinking")}
+		}
+		var out []string
+		out = append(out, "   "+mutedText("Thinking…"))
+		for _, line := range wrapText(msg.Body, width-3) {
+			out = append(out, "   "+mutedText(line))
+		}
+		return out
 	case "tool":
+		// A tool call the stream named but never completed:
+		// never executed — one muted line with the reason,
+		// not the tool's block (there is no result to show,
+		// and a "# Wrote <path>" header would lie about a
+		// file that was never written).
+		if msg.failed {
+			line := "→ " + strings.Title(msg.Title) + " " + msg.Body + " — not executed (" + msg.Detail + ")"
+			return wrapToolLine(line, width)
+		}
+		// A tool call still streaming in: one muted line with
+		// the verb and the arguments so far — the row becomes
+		// the tool's block only once the call completes and
+		// executes.
+		if msg.pending {
+			line := "→ " + pendingToolVerb(msg.Title) + " " + msg.Body + "…"
+			return wrapToolLine(line, width)
+		}
 		// Tool calls are expandable (ocd: clicking a tool call
 		// toggles it). Bash and read start collapsed as preview
 		// blocks; the other tools start collapsed as a one-liner.

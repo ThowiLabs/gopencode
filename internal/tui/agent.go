@@ -297,7 +297,7 @@ func reasoningFromResponse(resp openai.Response) reasoningState {
 type agentEvent struct {
 	gen       int
 	sessionID string
-	kind      string // "delta", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title"
+	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title"
 	text      string // delta: fragment; done: full reply text; title: the generated title
 	toolCall  openai.ToolCall
 	result    string  // toolResult: the tool's result text
@@ -611,22 +611,50 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				messages = append(messages, openai.Message{Role: "tool", Content: nonEmptyMessageContent(results[i]), ToolCallID: call.ID})
 			}
 		}
-		resp, err := client.ChatCompletionStreamWithToolCalls(roundCtx, openai.ChatRequest{
-			Model:         model,
-			Messages:      messages,
-			Tools:         agentToolsForMode(mode),
-			MaxTokens:     maxTokens,
-			StreamOptions: &openai.StreamOptions{IncludeUsage: true},
-		}, func(text string) {
-			emit(agentEvent{kind: "delta", text: text})
-		}, func(ev openai.ToolCallEvent) {
-			dispatch(ev.Call, reasoningState{
-				content: ev.ReasoningContent,
-				field:   ev.ReasoningField,
-				details: ev.ReasoningDetails,
-				opaque:  ev.ReasoningOpaque,
+		resp, err := func() (openai.Response, error) {
+			// Live visibility (the "Thinking…" fix): the
+			// client's reasoning and early tool-call hooks
+			// are installed around this round's stream call
+			// only — not around the compaction summaries or
+			// the max-steps tail, whose thinking belongs to
+			// no transcript row — and cleared the moment it
+			// returns, so no later stream on this client can
+			// emit into this turn. A reasoning delta becomes
+			// a "reasoning" event; a tool call the stream has
+			// named but not closed becomes "toolCallPending"
+			// once, then "toolCallProgress" per fragment
+			// growing its arguments. The completed call
+			// still arrives through onToolCall, exactly once.
+			client.SetOnReasoning(func(text string) {
+				emit(agentEvent{kind: "reasoning", text: text})
 			})
-		})
+			client.SetOnToolCallUpdate(func(ev openai.ToolCallUpdateEvent) {
+				kind := "toolCallProgress"
+				if ev.Started {
+					kind = "toolCallPending"
+				}
+				emit(agentEvent{kind: kind, toolCall: ev.Call})
+			})
+			resp, err := client.ChatCompletionStreamWithToolCalls(roundCtx, openai.ChatRequest{
+				Model:         model,
+				Messages:      messages,
+				Tools:         agentToolsForMode(mode),
+				MaxTokens:     maxTokens,
+				StreamOptions: &openai.StreamOptions{IncludeUsage: true},
+			}, func(text string) {
+				emit(agentEvent{kind: "delta", text: text})
+			}, func(ev openai.ToolCallEvent) {
+				dispatch(ev.Call, reasoningState{
+					content: ev.ReasoningContent,
+					field:   ev.ReasoningField,
+					details: ev.ReasoningDetails,
+					opaque:  ev.ReasoningOpaque,
+				})
+			})
+			client.SetOnReasoning(nil)
+			client.SetOnToolCallUpdate(nil)
+			return resp, err
+		}()
 		if err != nil {
 			if ctx.Err() != nil {
 				emit(agentEvent{kind: "cancelled"})
@@ -1258,6 +1286,90 @@ func (m *Model) deltaAssistant(s *Session) *Message {
 	return streamingAssistant(s)
 }
 
+// liveThinkingMessage returns the session's thinking message
+// of the current round: the last message, when it is a thinking
+// message still expanded (live). A collapsed one belongs to an
+// earlier round, and reasoning after a tool row starts a new
+// one, so the transcript stays chronological.
+func liveThinkingMessage(s *Session) *Message {
+	if len(s.messages) == 0 {
+		return nil
+	}
+	m := &s.messages[len(s.messages)-1]
+	if m.Role == "thinking" && m.expanded {
+		return m
+	}
+	return nil
+}
+
+// collapseThinking collapses every live thinking message of the
+// session (turn end): the header stays, the body hides, like
+// ocd's collapsed thinking block.
+func collapseThinking(s *Session) {
+	for i := range s.messages {
+		if s.messages[i].Role == "thinking" {
+			s.messages[i].expanded = false
+		}
+	}
+}
+
+// pendingToolRow finds the pending tool row of a call: same call
+// id when the stream sent one, else the still-pending row with
+// the same tool name.
+func pendingToolRow(s *Session, call openai.ToolCall) *Message {
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		m := &s.messages[i]
+		if m.Role != "tool" || !m.pending {
+			continue
+		}
+		if call.ID != "" && m.toolCallID == call.ID {
+			return m
+		}
+		if call.ID == "" && m.Title == call.Function.Name {
+			return m
+		}
+	}
+	return nil
+}
+
+// failPendingToolRows marks every pending tool row of the
+// session as failed: the call never completed in the stream, so
+// it was never executed — the row stays visible with the reason,
+// and its call id is cleared so the next turn's history never
+// carries a tool message with no matching assistant call.
+func failPendingToolRows(s *Session, reason string) {
+	for i := range s.messages {
+		m := &s.messages[i]
+		if m.Role == "tool" && m.pending {
+			m.pending = false
+			m.failed = true
+			m.Detail = reason
+			m.toolCallID = ""
+		}
+	}
+}
+
+// setToolBusyPhase sets the status strip phase for a tool call:
+// writing a file, running shell, or preparing anything else
+// (busy.go renders the phrase; the summary is the file path or
+// the shell command).
+func setToolBusyPhase(s *Session, call openai.ToolCall, summary string) {
+	switch call.Function.Name {
+	case "write", "edit":
+		s.busyPhase = "writing"
+		s.busyTitle = summary
+		s.busyCmd = ""
+	case "shell", "bash":
+		s.busyPhase = "shell"
+		s.busyTitle = ""
+		s.busyCmd = summary
+	default:
+		s.busyPhase = "preparing"
+		s.busyTitle = call.Function.Name
+		s.busyCmd = ""
+	}
+}
+
 // dropEmptyStreamingAssistant removes the streaming assistant
 // message when the turn ended with nothing in it: no text and no
 // tool calls (an error before the first token, or an empty reply).
@@ -1379,15 +1491,60 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		}
 		s.busyPhase = "thinking"
 		return tea.Batch(next(), m.deltaRefreshCmd(s))
+	case "reasoning":
+		// Live thinking: a reasoning delta appends to the
+		// current round's thinking message — a new one when
+		// there is none live (a collapsed one belongs to an
+		// earlier round, reasoning after a tool row starts a
+		// new one). The strip shows "Thinking…" while it
+		// arrives, with no stale tool title left over.
+		if ev.text != "" {
+			if live := liveThinkingMessage(s); live != nil {
+				live.Body += ev.text
+			} else {
+				m.appendToSession(s, Message{Role: "thinking", Body: ev.text, expanded: true})
+			}
+		}
+		s.busyPhase = "thinking"
+		s.busyTitle = ""
+		return tea.Batch(next(), m.deltaRefreshCmd(s))
+	case "toolCallPending", "toolCallProgress":
+		// The model named a tool call whose arguments are
+		// still streaming in: show it as a pending row with
+		// the arguments it has so far (path, command, …).
+		// A progress event updates the same row — a retry
+		// re-streaming the same call finds it by id and
+		// updates it too, never a second row. The strip
+		// shows what the call is doing while it streams in.
+		summary := partialToolSummary(ev.toolCall)
+		if row := pendingToolRow(s, ev.toolCall); row != nil {
+			row.Body = summary
+			if ev.toolCall.ID != "" {
+				row.toolCallID = ev.toolCall.ID
+			}
+		} else {
+			m.appendToSession(s, Message{
+				Role: "tool", Title: ev.toolCall.Function.Name,
+				Body:       summary,
+				toolCallID: ev.toolCall.ID,
+				pending:    true,
+			})
+		}
+		setToolBusyPhase(s, ev.toolCall, summary)
+		return tea.Batch(next(), m.deltaRefreshCmd(s))
 	case "toolCall":
 		// The model asked for a tool: attach the call to the
 		// streaming assistant message (the next turn's history
 		// needs it) and add the tool row, like ocd shows a tool
-		// call. The phase becomes Preparing <tool>… while it
-		// runs. The round's reasoning belongs to the message
-		// that carries the call: record it before the tool row
-		// is appended (the append may reallocate the
-		// transcript, so the index is taken first).
+		// call. A pending row shown since the call was named
+		// becomes the executing row in place — same row, no
+		// duplicate — with the parsed arguments. The phase
+		// becomes Writing <file>… / Running shell… / Preparing
+		// <tool>… while it runs. The round's reasoning belongs
+		// to the message that carries the call: record it
+		// before the tool row is appended (the append may
+		// reallocate the transcript, so the index is taken
+		// first).
 		reasonIdx := -1
 		if asst := streamingAssistant(s); asst != nil {
 			reasonIdx = assistantMessageIndex(s, asst)
@@ -1396,13 +1553,20 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		if asst := streamingAssistant(s); asst != nil {
 			asst.toolCalls = append(asst.toolCalls, ev.toolCall)
 		}
-		m.appendToSession(s, Message{
-			Role: "tool", Title: ev.toolCall.Function.Name,
-			Body:       toolCallDisplay(ev.toolCall),
-			toolCallID: ev.toolCall.ID,
-		})
-		s.busyPhase = "preparing"
-		s.busyTitle = ev.toolCall.Function.Name
+		if row := pendingToolRow(s, ev.toolCall); row != nil {
+			row.pending = false
+			row.Body = toolCallDisplay(ev.toolCall)
+			if ev.toolCall.ID != "" {
+				row.toolCallID = ev.toolCall.ID
+			}
+		} else {
+			m.appendToSession(s, Message{
+				Role: "tool", Title: ev.toolCall.Function.Name,
+				Body:       toolCallDisplay(ev.toolCall),
+				toolCallID: ev.toolCall.ID,
+			})
+		}
+		setToolBusyPhase(s, ev.toolCall, toolCallDisplay(ev.toolCall))
 		refresh()
 		return next()
 	case "toolResult":
@@ -1436,6 +1600,13 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// (deltaAssistant would append one).
 		if asst := streamingAssistant(s); asst != nil && len(asst.toolCalls) == 0 {
 			asst.Body = ""
+		}
+		// A failed attempt's thinking is stale: the retry
+		// restarts the reply from scratch, so the live
+		// thinking row goes with the partial text instead of
+		// keeping a dead monologue.
+		if n := len(s.messages); n > 0 && s.messages[n-1].Role == "thinking" && s.messages[n-1].expanded {
+			s.messages = s.messages[:n-1]
 		}
 		s.busyPhase = "retrying"
 		s.busyRetryAt = ev.retryAt
@@ -1579,6 +1750,12 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		}
 		s.running = false
 		s.busyPhase = ""
+		// The turn is over: the thinking blocks collapse to
+		// their headers, and a tool row still pending (a call
+		// the stream named but never closed) never executed —
+		// mark it failed instead of leaving it pending.
+		collapseThinking(s)
+		failPendingToolRows(s, "the turn ended before the tool call completed")
 		m.dropEmptyStreamingAssistant(s)
 		// A stream that ended early (stalled server, connection
 		// cut without [DONE]) says so in the transcript, right
@@ -1626,6 +1803,12 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 	case "error":
 		s.running = false
 		s.busyPhase = ""
+		collapseThinking(s)
+		if ev.err != nil {
+			failPendingToolRows(s, ev.err.Error())
+		} else {
+			failPendingToolRows(s, "the turn failed")
+		}
 		m.dropEmptyStreamingAssistant(s)
 		m.appendToSession(s, Message{Role: "system", Body: "Agent error: " + ev.err.Error()})
 		m.dropAgentStream(s.id)
@@ -1653,6 +1836,8 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		if ev.err != nil {
 			reason = "Step interrupted: " + ev.err.Error()
 		}
+		collapseThinking(s)
+		failPendingToolRows(s, reason)
 		m.appendToSession(s, Message{Role: "system", Body: reason})
 		m.dropAgentStream(s.id)
 		// Files may have changed before the refusal: the turn's
@@ -1663,6 +1848,8 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 	default: // "cancelled" (and anything unknown): stop quietly.
 		s.running = false
 		s.busyPhase = ""
+		collapseThinking(s)
+		failPendingToolRows(s, "interrupted")
 		m.dropAgentStream(s.id)
 		// Files may have changed before the cancel: the turn's
 		// checkpoint finalizes so /rewind can undo them.

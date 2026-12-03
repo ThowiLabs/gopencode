@@ -118,6 +118,9 @@ func (s Session) busyPhrase(nowMs int64) string {
 		}
 		return "Thinking…"
 	case "writing":
+		if s.busyTitle != "" {
+			return fmt.Sprintf("Writing %s…", s.busyTitle)
+		}
 		return "Writing…"
 	case "preparing":
 		if s.busyTitle != "" {

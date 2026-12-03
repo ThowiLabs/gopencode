@@ -252,7 +252,7 @@ func TestAgentLoopToolCallThenText(t *testing.T) {
 			done = &events[i]
 		}
 	}
-	wantKinds := []string{"toolCall", "toolResult", "delta", "done"}
+	wantKinds := []string{"toolCallPending", "toolCallProgress", "toolCall", "toolResult", "delta", "done"}
 	if fmt.Sprint(kinds) != fmt.Sprint(wantKinds) {
 		t.Errorf("event kinds = %v, want %v", kinds, wantKinds)
 	}
@@ -1197,8 +1197,8 @@ func TestLoopRunsIndependentToolCallsInParallel(t *testing.T) {
 			done = &events[i]
 		}
 	}
-	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCall", "toolCall", "toolCall", "toolResult", "toolResult", "toolResult", "delta", "done"}) {
-		t.Errorf("event kinds = %v, want 3 toolCalls then 3 toolResults then the streamed text and done", kinds)
+	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCallPending", "toolCallPending", "toolCallPending", "toolCall", "toolCall", "toolCall", "toolResult", "toolResult", "toolResult", "delta", "done"}) {
+		t.Errorf("event kinds = %v, want 3 pending rows then 3 toolCalls then 3 toolResults then the streamed text and done", kinds)
 	}
 	// The results arrive as each call finishes — in completion
 	// order, not call order (streaming dispatch, opencode's
@@ -1665,8 +1665,8 @@ func TestLoopToolCallExecutesBeforeDone(t *testing.T) {
 			doneEv = &events[i]
 		}
 	}
-	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCall", "toolResult", "delta", "done"}) {
-		t.Errorf("event kinds = %v, want toolCall, toolResult, delta, done", kinds)
+	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCallPending", "toolCall", "toolResult", "delta", "done"}) {
+		t.Errorf("event kinds = %v, want toolCallPending, toolCall, toolResult, delta, done", kinds)
 	}
 	if doneEv == nil || doneEv.text != "The README says hello." {
 		t.Fatalf("done event = %+v, want the final text", doneEv)
@@ -1768,8 +1768,8 @@ func TestLoopTruncatedToolCallErrorsWithoutExecuting(t *testing.T) {
 			errEv = &events[i]
 		}
 	}
-	if fmt.Sprint(kinds) != fmt.Sprint([]string{"error"}) {
-		t.Fatalf("event kinds = %v, want a single error event", kinds)
+	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCallPending", "error"}) {
+		t.Fatalf("event kinds = %v, want the pending row and then a single error event", kinds)
 	}
 	if errEv == nil || !strings.Contains(errEv.err.Error(), "tool.input-incomplete") {
 		t.Fatalf("error event = %+v, want tool.input-incomplete", errEv)

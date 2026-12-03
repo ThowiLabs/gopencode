@@ -396,6 +396,83 @@ func toolCallDisplay(call openai.ToolCall) string {
 	return strings.TrimSpace(call.Function.Arguments)
 }
 
+// partialToolSummary is toolCallDisplay for a call whose
+// arguments are still streaming in: the JSON is not complete
+// yet, so the telling string argument (path, command, …) is
+// read out of the raw fragment with a best-effort match
+// instead of parsed. An empty or unmatchable fragment falls
+// back to the tool name, so the pending row always has
+// something to show.
+func partialToolSummary(call openai.ToolCall) string {
+	args := strings.TrimSpace(call.Function.Arguments)
+	if args == "" {
+		return call.Function.Name
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(args), &parsed); err == nil {
+		return toolCallDisplay(call)
+	}
+	for _, key := range []string{"path", "file"} {
+		if s := partialJSONStringArg(args, key); s != "" {
+			return s
+		}
+	}
+	if s := partialJSONStringArg(args, "command"); s != "" {
+		return firstLine(s)
+	}
+	return call.Function.Name
+}
+
+// partialJSONStringArg extracts the string value of key from a
+// possibly truncated JSON object: the value up to the closing
+// quote, or up to the end of the fragment when the quote has
+// not arrived yet. An escaped quote inside the value ends the
+// match early — a truncated prefix is all the pending row
+// needs, the completed call re-renders from the parsed
+// arguments.
+func partialJSONStringArg(args, key string) string {
+	i := strings.Index(args, `"`+key+`"`)
+	if i < 0 {
+		return ""
+	}
+	rest := args[i+len(key)+2:]
+	j := strings.Index(rest, ":")
+	if j < 0 {
+		return ""
+	}
+	rest = strings.TrimSpace(rest[j+1:])
+	if !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	rest = rest[1:]
+	if k := strings.Index(rest, `"`); k >= 0 {
+		rest = rest[:k]
+	}
+	return strings.TrimSpace(rest)
+}
+
+// pendingToolVerb is the present-continuous verb for a tool
+// call still streaming in ("Writing landing.html…",
+// "Running shell…"), like Claude Code's live activity rows.
+func pendingToolVerb(name string) string {
+	switch name {
+	case "write":
+		return "Writing"
+	case "edit":
+		return "Editing"
+	case "read":
+		return "Reading"
+	case "shell", "bash":
+		return "Running"
+	case "grep":
+		return "Searching"
+	case "glob":
+		return "Finding"
+	default:
+		return strings.Title(name)
+	}
+}
+
 // firstStringArg returns the first non-empty string argument,
 // iterating the keys in sorted order so the result is stable
 // regardless of the JSON's key order.

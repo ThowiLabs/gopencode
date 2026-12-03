@@ -14,7 +14,7 @@ import (
 )
 
 func TestPendingWriteRendersNoNumberedLine(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	rows := m.renderWriteTool(Message{Role: "tool", Title: "write", Body: "hello.txt", Detail: ""}, 80)
 	plain := stripANSI(strings.Join(rows, "\n"))
@@ -34,7 +34,7 @@ func TestPendingWriteRendersNoNumberedLine(t *testing.T) {
 }
 
 func TestPendingReadRendersNoBlankRow(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	rows := m.renderReadTool(Message{Role: "tool", Title: "read", Body: "hello.txt", Detail: ""}, 80)
 	plain := stripANSI(strings.Join(rows, "\n"))
@@ -58,7 +58,7 @@ func TestPendingReadRendersNoBlankRow(t *testing.T) {
 // the text overwrote the start of the line (black bars on the
 // right, only line tails visible).
 func TestReadRendersCRLFFile(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	detail := "1: package modal\r\n2: \r\n3: import (\r\n4: \t\"bytes\"\r\n5: )\r\n6: // comment (rollover).\r\n7: func Foo(ctx context.Context, idONombre string) (App, string, error) {\r\n"
 	rows := m.renderReadTool(Message{Role: "tool", Title: "read", Body: "modalapi.go", Detail: detail}, 80)

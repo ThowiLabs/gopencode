@@ -31,15 +31,9 @@ type modelKey struct {
 
 func (k modelKey) String() string { return k.Provider + "/" + k.Model }
 
-// configDir is ~/.config/gopencode (os.UserConfigDir: %APPDATA% on
-// Windows). It is not created on load, only on save.
-func configDir() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "gopencode")
-}
+// configDir lives in configdir.go: ~/.gopencode on every
+// platform (with a one-time migration from the old
+// os.UserConfigDir()/gopencode location).
 
 func modelPrefsFile() string {
 	if d := configDir(); d != "" {
@@ -222,7 +216,7 @@ const (
 	permFull = "full access"
 )
 
-// advancedSettingsFile is ~/.config/gopencode/settings.json (next
+// advancedSettingsFile is ~/.gopencode/settings.json (next
 // to model.json): the gopencode-only advanced settings. Unknown
 // keys survive a save (like model.json), so new options can be
 // added without dropping anything.

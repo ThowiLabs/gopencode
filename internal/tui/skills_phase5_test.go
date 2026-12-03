@@ -1,7 +1,7 @@
 package tui
 
 // Tests for Claude Code skills, phase 5: first-run seed install —
-// the 7 ponytail skills land in ~/.config/gopencode/skills once,
+// the 7 ponytail skills land in ~/.gopencode/skills once,
 // a deleted skill is never recreated, a version bump installs
 // only new ids, and existing files are never overwritten.
 
@@ -25,15 +25,15 @@ func TestEnsureSkillsSeededInstallsSeven(t *testing.T) {
 		t.Fatalf("ensureSkillsSeeded() = error: %v", err)
 	}
 	for _, id := range wantSeedSkills {
-		if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", id, "SKILL.md")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("seed skill %q not installed: %v", id, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", "ponytail", "references", "stacks", "go.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "ponytail", "references", "stacks", "go.md")); err != nil {
 		t.Errorf("seed references not installed: %v", err)
 	}
 	for _, name := range []string{"ponytail", "ponytail-audit", "ponytail-review"} {
-		if _, err := os.Stat(filepath.Join(cfg, "gopencode", "commands", name+".toml")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg, "commands", name+".toml")); err != nil {
 			t.Errorf("seed command %q not installed: %v", name, err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestEnsureSkillsSeededDoesNotRecreateDeleted(t *testing.T) {
 	if err := ensureSkillsSeeded(); err != nil {
 		t.Fatal(err)
 	}
-	deleted := filepath.Join(cfg, "gopencode", "skills", "ponytail")
+	deleted := filepath.Join(cfg, "skills", "ponytail")
 	if err := os.RemoveAll(deleted); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestEnsureSkillsSeededDoesNotRecreateDeleted(t *testing.T) {
 	// The other six are still there, and the mark still lists
 	// all seven.
 	for _, id := range wantSeedSkills[1:] {
-		if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", id, "SKILL.md")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("seed skill %q disappeared: %v", id, err)
 		}
 	}
@@ -112,11 +112,11 @@ func TestEnsureSkillsSeededVersionBumpInstallsOnlyNew(t *testing.T) {
 	if err := ensureSkillsSeeded(); err != nil {
 		t.Fatalf("ensureSkillsSeeded() = error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", "ponytail", "SKILL.md")); err == nil {
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "ponytail", "SKILL.md")); err == nil {
 		t.Error("ponytail was reinstalled even though the old mark listed it (a deleted skill must stay deleted across a version bump)")
 	}
 	for _, id := range wantSeedSkills[1:] {
-		if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", id, "SKILL.md")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("new seed skill %q not installed on bump: %v", id, err)
 		}
 	}
@@ -128,14 +128,14 @@ func TestEnsureSkillsSeededVersionBumpInstallsOnlyNew(t *testing.T) {
 
 func TestEnsureSkillsSeededDoesNotOverwrite(t *testing.T) {
 	_, cfg := testHome(t)
-	skillFile := filepath.Join(cfg, "gopencode", "skills", "ponytail", "SKILL.md")
+	skillFile := filepath.Join(cfg, "skills", "ponytail", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(skillFile, []byte("---\nname: ponytail\n---\n\n# Mine, not the seed.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmdFile := filepath.Join(cfg, "gopencode", "commands", "ponytail.toml")
+	cmdFile := filepath.Join(cfg, "commands", "ponytail.toml")
 	if err := os.MkdirAll(filepath.Dir(cmdFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestEnsureSkillsSeededDoesNotOverwrite(t *testing.T) {
 	}
 	// ... but the missing seed files of that skill still arrive
 	// (only existing files are kept).
-	if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", "ponytail", "references", "stacks", "go.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "ponytail", "references", "stacks", "go.md")); err != nil {
 		t.Errorf("missing seed files were not filled in: %v", err)
 	}
 }

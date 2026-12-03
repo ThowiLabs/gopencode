@@ -33,7 +33,7 @@ func postStudioCallback(t *testing.T, callback, body string) *http.Response {
 // the wait command verifies it with /alpha/whoami, and Update
 // saves it like a pasted key and closes the dialog.
 func TestModuleBrowserLoginFlow(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/alpha/whoami" {
 			w.Header().Set("Content-Type", "application/json")
@@ -116,7 +116,7 @@ func TestModuleBrowserLoginFlow(t *testing.T) {
 // server, so a late Studio POST cannot save a key after the
 // user walked away.
 func TestModuleBrowserLoginEscCancels(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	cmd := m.runAction("module-browser-login:commandcode")
 	if cmd == nil {
@@ -141,7 +141,7 @@ func TestModuleBrowserLoginEscCancels(t *testing.T) {
 // dialog saves it through the /auth path and cancels the pending
 // callback.
 func TestModuleBrowserLoginPasteFallback(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	cmd := m.runAction("module-browser-login:commandcode")
 	if cmd == nil {
@@ -170,7 +170,7 @@ func TestModuleBrowserLoginPasteFallback(t *testing.T) {
 // does not verify with /alpha/whoami keeps the dialog open with
 // the error, and nothing is saved.
 func TestModuleBrowserLoginVerifyFailure(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		fmt.Fprint(w, `{"error":{"message":"bad key"}}`)
@@ -222,7 +222,7 @@ func TestModuleBrowserLoginVerifyFailure(t *testing.T) {
 // TestAuthDefBrowserRow: /auth lists the browser login next to
 // the paste-key row for a module that offers it.
 func TestAuthDefBrowserRow(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	foundPaste, foundBrowser := false, false
 	for _, s := range m.authDef() {

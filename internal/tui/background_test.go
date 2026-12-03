@@ -127,7 +127,7 @@ func TestShellExplicitBackground(t *testing.T) {
 // returns the finished job, and Update appends the completion
 // notice (with the output) to the session transcript and re-arms.
 func TestBackgroundWatcherDeliversCompletion(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	reg := m.bgJobs
 	if reg == nil {
@@ -176,7 +176,7 @@ func TestBackgroundRenameSession(t *testing.T) {
 // TestBackgroundListText: /background's listing shows the job,
 // its status and its output, and says so when there is nothing.
 func TestBackgroundListText(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	if got := m.backgroundListText(); got != "No background shell commands." {
 		t.Errorf("empty list = %q", got)

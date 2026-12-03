@@ -15,7 +15,8 @@ import (
 
 func TestSubagentsSettingPersistence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if !loadSubagentsEnabled() {
 		t.Error("loadSubagentsEnabled() = false with no settings, want the default on")
 	}
@@ -80,7 +81,8 @@ func TestSubagentsOffDirectTaskCallFails(t *testing.T) {
 
 func TestSubagentsAdvancedRow(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := advancedSettingsFor(permAsk, defaultMaxSteps, false, false, "")
 	var row *setting
 	for i := range s {

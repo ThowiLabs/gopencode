@@ -1,8 +1,9 @@
 // Tests for AGENTS.md / CLAUDE.md discovery and injection
 // (instructions.go). Discovery walks real temp directories; the
-// global files are isolated per test with t.Setenv(HOME) and
-// t.Setenv(XDG_CONFIG_HOME), which os.UserHomeDir /
-// os.UserConfigDir honour on Linux.
+// global files are isolated per test with t.Setenv(HOME) (the
+// global file lives in HOME/.gopencode) and a throwaway
+// t.Setenv(XDG_CONFIG_HOME), which os.UserHomeDir honours on
+// Linux.
 package tui
 
 import (
@@ -12,9 +13,11 @@ import (
 	"testing"
 )
 
-// isolateInstructionsHome points HOME and XDG_CONFIG_HOME at
-// empty temp dirs, so no real ~/.config/gopencode/AGENTS.md or
-// ~/.claude/CLAUDE.md on this machine leaks into a test. It
+// isolateInstructionsHome points HOME at an empty temp dir
+// (and XDG_CONFIG_HOME at a separate throwaway one), so no
+// real ~/.gopencode/AGENTS.md or ~/.claude/CLAUDE.md on this
+// machine leaks into a test. It returns the home dir and the
+// gopencode config dir (HOME/.gopencode).
 // Workdirs in these tests MUST live under the isolated HOME:
 // the ancestor walk stops inclusively at $HOME, and the real
 // $HOME on this machine has its own AGENTS.md. (t.TempDir()
@@ -24,9 +27,10 @@ import (
 func isolateInstructionsHome(t *testing.T) (home, cfg string) {
 	t.Helper()
 	home = t.TempDir()
-	cfg = t.TempDir()
+	cfg = filepath.Join(home, ".gopencode")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	configDirFallback = ""
 	return home, cfg
 }
 
@@ -127,7 +131,7 @@ func TestDiscoverNearestFirstAcrossDirs(t *testing.T) {
 
 func TestDiscoverGlobalFirst(t *testing.T) {
 	home, cfg := isolateInstructionsHome(t)
-	writeFile(t, filepath.Join(cfg, "gopencode", "AGENTS.md"), "global rules\n")
+	writeFile(t, filepath.Join(cfg, "AGENTS.md"), "global rules\n")
 	work := filepath.Join(home, "proj")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
@@ -137,7 +141,7 @@ func TestDiscoverGlobalFirst(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("discovered %d files, want 2: %v", len(files), files)
 	}
-	if files[0].Path != filepath.Join(cfg, "gopencode", "AGENTS.md") {
+	if files[0].Path != filepath.Join(cfg, "AGENTS.md") {
 		t.Errorf("first = %q, want the global file first", files[0].Path)
 	}
 	if files[1].Path != filepath.Join(work, "AGENTS.md") {
@@ -156,7 +160,7 @@ func TestDiscoverGlobalClaudeFallback(t *testing.T) {
 
 func TestDiscoverGlobalAgentsBeatsGlobalClaude(t *testing.T) {
 	home, cfg := isolateInstructionsHome(t)
-	writeFile(t, filepath.Join(cfg, "gopencode", "AGENTS.md"), "global agents\n")
+	writeFile(t, filepath.Join(cfg, "AGENTS.md"), "global agents\n")
 	writeFile(t, filepath.Join(home, ".claude", "CLAUDE.md"), "global claude\n")
 	files := discoverInstructionFiles(mkWork(t, home, "proj"))
 	if len(files) != 1 || !strings.HasSuffix(files[0].Path, filepath.Join("gopencode", "AGENTS.md")) {
@@ -178,11 +182,11 @@ func TestDiscoverOversizedSkipped(t *testing.T) {
 func TestRenderInstructionsFormat(t *testing.T) {
 	got := renderInstructions([]instructionFile{
 		{Path: "/proj/AGENTS.md", Content: "Use tabs."},
-		{Path: "/home/u/.config/gopencode/AGENTS.md", Content: "Be brief."},
+		{Path: "/home/u/.gopencode/AGENTS.md", Content: "Be brief."},
 	})
 	// Opencode's render(), verbatim: "Instructions from: <path>"
 	// per file, blocks joined with a blank line.
-	want := "Instructions from: /proj/AGENTS.md\nUse tabs.\n\nInstructions from: /home/u/.config/gopencode/AGENTS.md\nBe brief."
+	want := "Instructions from: /proj/AGENTS.md\nUse tabs.\n\nInstructions from: /home/u/.gopencode/AGENTS.md\nBe brief."
 	if got != want {
 		t.Errorf("render =\n%q\nwant\n%q", got, want)
 	}

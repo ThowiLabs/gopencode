@@ -92,7 +92,7 @@ the `x-command-code-version` header. When the code and
 
 A `user_...` key from Studio (commandcode.ai/settings). Three
 ways, in this order: a key pasted in `/auth` (saved to
-`~/.config/gopencode/modulekeys.json`, mode 0600, never shown back)
+`~/.gopencode/modulekeys.json`, mode 0600, never shown back)
 wins over the `COMMANDCODE_API_KEY` env var; or the Studio browser
 login in `/auth` ("login with browser": Studio posts the key to a
 one-shot callback on `127.0.0.1`, it is verified with `GET

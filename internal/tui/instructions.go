@@ -23,8 +23,8 @@
 //     nearest-to-farthest project files"). Opencode's global is
 //     ~/.config/opencode/AGENTS.md, with ~/.claude/CLAUDE.md as
 //     the fallback when the global AGENTS.md is missing; the
-//     gopencode analogue is ~/.config/gopencode/AGENTS.md
-//     (configDir(), prefs.go) with the same ~/.claude/CLAUDE.md
+//     gopencode analogue is ~/.gopencode/AGENTS.md
+//     (configDir(), configdir.go) with the same ~/.claude/CLAUDE.md
 //     fallback.
 //   - One file is capped at 512 KiB (instructions.ts: MAX_BYTES);
 //     an oversized file is skipped, never truncated into the
@@ -103,7 +103,7 @@ func readInstructionFile(path string) (instructionFile, bool) {
 }
 
 // globalInstructionFile returns opencode's global instruction
-// file for gopencode: ~/.config/gopencode/AGENTS.md, falling
+// file for gopencode: ~/.gopencode/AGENTS.md, falling
 // back to ~/.claude/CLAUDE.md when the global AGENTS.md is
 // missing (config/plugin/instruction.ts). The second return is
 // false when neither exists.

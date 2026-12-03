@@ -21,7 +21,7 @@ import (
 // in the real config.
 func rewindTestWork(t *testing.T) string {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	return t.TempDir()
 }
 
@@ -369,7 +369,7 @@ func rewindDialogModel(t *testing.T) (Model, *rewindCheckpoint, string) {
 	t.Helper()
 	withTerminal(t, "xterm-256color", "", "")
 	work := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(work)
 	m.append(Message{Role: "user", Body: "edit notes.txt"})
 	m.append(Message{Role: "assistant", Body: "done"})
@@ -487,7 +487,7 @@ func TestRewindDialogRefusedWhileRunning(t *testing.T) {
 
 func TestRewindDialogEmpty(t *testing.T) {
 	withTerminal(t, "xterm-256color", "", "")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	m.append(Message{Role: "user", Body: "hello"})
 	m.openRewindDialog()

@@ -15,8 +15,8 @@ package tui
 // already carries a truncation note.
 //
 // The full output is not thrown away: it is saved to a retained
-// file under <config>/tool-output (configDir: ~/.config/gopencode,
-// %APPDATA%\gopencode on Windows), named tool_<12 hex chars>
+// file under <config>/tool-output (configDir: ~/.gopencode,
+// %USERPROFILE%\.gopencode on Windows), named tool_<12 hex chars>
 // like opencode's fileName(), and the truncated result carries
 // the path, so the model (or the user) can read the rest from
 // disk. Files older than 7 days are removed whenever a new one

@@ -128,13 +128,13 @@ func fakeMCPServerCmd(t *testing.T) *exec.Cmd {
 }
 
 // writeMCPSettings writes settings.json with one local MCP server
-// (the fake) into dir/gopencode, and points XDG_CONFIG_HOME there.
+// (the fake) into dir/.gopencode, and points HOME there.
 func writeMCPSettings(t *testing.T, dir, serverCmd string) {
 	t.Helper()
 	// The registry caches on first load: forget any config a
 	// previous test loaded, so this test discovers its own.
 	resetMCPRegistryForTests()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,8 @@ func writeMCPSettings(t *testing.T, dir, serverCmd string) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Cleanup(resetMCPRegistryForTests)
 }
 
@@ -361,7 +362,7 @@ func TestMCPResourceTools(t *testing.T) {
 
 func TestMCPNoConfig(t *testing.T) {
 	resetMCPRegistryForTests()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Cleanup(resetMCPRegistryForTests)
 	workdir := t.TempDir()
 	if got := globalMCPRegistry.toolDecls(workdir, "build"); len(got) != 0 {
@@ -381,7 +382,7 @@ func TestMCPNoConfig(t *testing.T) {
 func TestMCPServerCannotStart(t *testing.T) {
 	resetMCPRegistryForTests()
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +390,8 @@ func TestMCPServerCannotStart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Cleanup(resetMCPRegistryForTests)
 	workdir := t.TempDir()
 	if got := globalMCPRegistry.toolDecls(workdir, "build"); len(got) != 0 {
@@ -409,7 +411,7 @@ func TestMCPDisabledServerSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +419,8 @@ func TestMCPDisabledServerSkipped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Cleanup(resetMCPRegistryForTests)
 	if got := globalMCPRegistry.toolDecls(t.TempDir(), "build"); len(got) != 0 {
 		t.Errorf("toolDecls with a disabled server = %v, want none", toolNames(got))
@@ -455,7 +458,7 @@ func TestMCPRemoteHTTPTransport(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +466,8 @@ func TestMCPRemoteHTTPTransport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Cleanup(resetMCPRegistryForTests)
 	workdir := t.TempDir()
 	decls := globalMCPRegistry.toolDecls(workdir, "build")
@@ -487,7 +491,7 @@ func TestMCPRemoteHTTPUnauthorized(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +499,8 @@ func TestMCPRemoteHTTPUnauthorized(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Cleanup(resetMCPRegistryForTests)
 	if got := globalMCPRegistry.toolDecls(t.TempDir(), "build"); len(got) != 0 {
 		t.Errorf("toolDecls with a 401 server = %v, want none", toolNames(got))

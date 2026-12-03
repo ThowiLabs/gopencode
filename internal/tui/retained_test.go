@@ -21,7 +21,7 @@ import (
 // TestMain points the retained-output directory at a temp dir
 // for the whole package run, so no test — including the older
 // shell tests that go through Execute and trigger a truncation
-// — writes retained files into the real ~/.config.
+// — writes retained files into the real ~/.gopencode.
 func TestMain(m *testing.M) {
 	retainedDirOverride = filepath.Join(os.TempDir(), "gopencode-test-tool-output")
 	_ = os.RemoveAll(retainedDirOverride)

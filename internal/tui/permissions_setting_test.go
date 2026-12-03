@@ -45,7 +45,8 @@ func basePermissionsValue(m Model) string {
 
 func TestBaseSettingsPermissionsAppliesMode(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := openBaseSettings(t)
 	if got := basePermissionsValue(m); got != "prompt" {
 		t.Fatalf("Permissions row = %q, want prompt by default", got)
@@ -88,7 +89,8 @@ func TestBaseSettingsPermissionsAppliesMode(t *testing.T) {
 
 func TestBaseSettingsPermissionsShowsSavedMode(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// The user saved "auto accept" in a previous run.
 	savePermissionsMode(permFull)
 	m := openBaseSettings(t)
@@ -106,7 +108,8 @@ func TestBaseSettingsPermissionsShowsSavedMode(t *testing.T) {
 
 func TestPermissionsModeSyncsBothWays(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// Advanced -> base: Enter on the Advanced row, then open the
 	// base dialog: its Permissions row must show auto accept.
 	m := openAdvancedSettings(t)
@@ -189,7 +192,7 @@ func runTurn(t *testing.T, client *openai.Client, exec ToolExecutor, gate *permi
 
 func TestFullAccessTurnAsksNothing(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +230,7 @@ func TestFullAccessTurnAsksNothing(t *testing.T) {
 
 func TestAskModeTurnOpensPermissionPanel(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

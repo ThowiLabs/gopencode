@@ -5,9 +5,9 @@ package tui
 // The bundled skills are NOT built in as always-present skills.
 // The binary carries them only as an install source (//go:embed
 // of skills_seed/, see its README.md for the attribution), and on
-// the first run copies them to ~/.config/gopencode/skills as
+// the first run copies them to ~/.gopencode/skills as
 // normal files — plus the plugin's commands to
-// ~/.config/gopencode/commands. The install is recorded in
+// ~/.gopencode/commands. The install is recorded in
 // settings.json as skillsSeeded {version, installed: [ids...]}:
 //
 //   - A skill the user deletes stays deleted: its id is already
@@ -219,7 +219,7 @@ func installSeedSkills(recoverMissing bool) (seedInstallReport, error) {
 	}
 	// configDir() already ends in "gopencode", so the skills and
 	// commands live directly under it (unlike skillDirectories,
-	// which builds from os.UserConfigDir()).
+	// which builds from configDir()).
 	skillsBase := filepath.Join(cfg, "skills")
 	var firstErr error
 	for _, id := range seedSkillIDs() {

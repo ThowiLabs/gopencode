@@ -218,7 +218,7 @@ func TestPolicyAskMutationsPromptInAskMode(t *testing.T) {
 // a prompt — the save/load round-trip, not just the matcher.
 func TestPolicyAskAlwaysAllowPersists(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	saveAllowedPermission("echo *")
 	saveAllowedPermission("out.txt")
 	rules := loadPermissionRuleset()

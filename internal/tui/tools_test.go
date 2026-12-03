@@ -54,7 +54,7 @@ func TestAgentToolsForMode(t *testing.T) {
 	// No MCP server is configured in this test (empty config
 	// home, fresh registry), so the dynamic MCP tools add
 	// nothing to either list.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	resetMCPRegistryForTests()
 	build := agentToolsForMode("build")
 	if fmt.Sprint(toolNames(build)) != fmt.Sprint(wantBuildTools) {
@@ -163,7 +163,7 @@ func TestToolCallDisplay(t *testing.T) {
 }
 
 func TestLoopDeclaresToolsPerMode(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	resetMCPRegistryForTests()
 	for _, tc := range []struct {
 		mode string
@@ -241,7 +241,7 @@ func TestEditDeclaredBeforeWrite(t *testing.T) {
 	// in the request (and, through agentSystemPrompt, in the
 	// prompt's # Tools section). Only their relative order is
 	// pinned here — the full list is TestAgentToolsForMode's.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	resetMCPRegistryForTests()
 	names := toolNames(agentToolsForMode("build"))
 	edit, write := -1, -1
@@ -861,7 +861,7 @@ func TestPermissionPanelRejectBlocksTool(t *testing.T) {
 // asks, an allowlisted call never asks, and anything else goes
 // through the gate.
 func TestTurnAskFullAccessAndAllowlist(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	gate := newPermissionGate()
 	defer gate.close()
 

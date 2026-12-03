@@ -2,8 +2,8 @@ package tui
 
 // Tests for custom providers (OpenAI-compatible): the form, the
 // /v1/models fetch, the connected /models picker and persistence.
-// The config dir is pointed at a temp dir (XDG_CONFIG_HOME) so no
-// test touches the real ~/.config/gopencode.
+// The config dir is pointed at a fresh temp HOME so no test
+// touches the real ~/.gopencode.
 
 import (
 	"encoding/json"
@@ -21,7 +21,7 @@ import (
 // temp dir (providers.json + model.json live there).
 func tempConfigModel(t *testing.T) Model {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	return size120x32(t, New(t.TempDir()))
 }
 
@@ -156,7 +156,8 @@ func TestFetchOpenAIModelsErrors(t *testing.T) {
 
 func TestProvidersSaveLoadRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	want := []customProvider{
 		{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", APIKey: "sk-1", Models: []string{"acme-1", "acme-2"}},
 		{ID: "zeta", Name: "Zeta", BaseURL: "https://zeta.example/v1", Models: []string{"z-1"}},
@@ -174,7 +175,7 @@ func TestProvidersSaveLoadRoundTrip(t *testing.T) {
 		t.Errorf("loaded[1] = %+v, want the Zeta provider", got[1])
 	}
 	// The file is in ocd's `provider` map shape.
-	raw, _ := os.ReadFile(filepath.Join(dir, "gopencode", "providers.json"))
+	raw, _ := os.ReadFile(filepath.Join(dir, ".gopencode", "providers.json"))
 	var doc struct {
 		Provider map[string]struct {
 			Options struct {
@@ -445,7 +446,8 @@ func TestCustomModelsDialogConnected(t *testing.T) {
 
 func TestCustomProviderPersistsAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := size120x32(t, New(t.TempDir()))
 	m.upsertCustomProvider(customProvider{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", APIKey: "sk-1", Models: []string{"acme-1"}})
 	// A fresh model (a restart) loads the provider from the file.

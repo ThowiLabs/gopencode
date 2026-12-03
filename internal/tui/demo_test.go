@@ -21,7 +21,7 @@ func TestDemoInstructionsAndTitle(t *testing.T) {
 	home, cfg := isolateInstructionsHome(t)
 	// Global file (first in the block) + two project files:
 	// the workdir's AGENTS.md and its parent's CLAUDE.md.
-	writeFile(t, filepath.Join(cfg, "gopencode", "AGENTS.md"), "Always answer in Spanish.\n")
+	writeFile(t, filepath.Join(cfg, "AGENTS.md"), "Always answer in Spanish.\n")
 	work := mkWork(t, home, "proj", "sub")
 	writeFile(t, filepath.Join(work, "AGENTS.md"), "# Demo project\nUse tabs, never spaces.\n")
 	writeFile(t, filepath.Join(home, "proj", "CLAUDE.md"), "Prefer short functions.\n")

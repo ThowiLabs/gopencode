@@ -54,13 +54,25 @@ func main() {
 		cwd = "."
 	}
 
+	// Config dir migration: the canonical location is now
+	// ~/.gopencode (like Claude Code's ~/.claude); an install
+	// that still lives in the old %APPDATA%\gopencode /
+	// ~/.config/gopencode is copied over once, and the old dir
+	// is left in place. This runs before the skill seed and
+	// before the TUI starts, so everything below reads the new
+	// location. A failed migration is not silent: the app keeps
+	// using the old location for this run and warns here, in
+	// the same style as the skill-seed warning below.
+	if err := tui.EnsureConfigDirMigrated(); err != nil {
+		fmt.Fprintf(os.Stderr, "gopencode: warning: config could not be migrated to ~/.gopencode: %v (using the old location)\\n", err)
+	}
 	// Mouse input: WithMouseAllMotion reports clicks, wheel and
 	// hover (ocd uses hover to select dialog rows and tab-menu
 	// rows; cell motion alone does not report hover). The Mouse
 	// setting turns capture on/off at runtime.
 	//
 	// First-run seed install (claude-skills phase 5): the bundled
-	// skills are copied once to ~/.config/gopencode/skills as
+	// skills are copied once to ~/.gopencode/skills as
 	// normal files (a deleted skill is never recreated; see
 	// internal/tui/skills_seed.go). Best effort: a failure leaves
 	// the TUI starting anyway, but it is no longer silent — the

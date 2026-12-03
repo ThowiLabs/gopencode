@@ -29,7 +29,7 @@ func TestSkillSeedInstallsMissing(t *testing.T) {
 		t.Errorf("CommandsInstalled = %v, want the 7 seed commands", rep.CommandsInstalled)
 	}
 	for _, id := range wantSeedSkills {
-		if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", id, "SKILL.md")); err != nil {
+		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("seed skill %q not installed: %v", id, err)
 		}
 	}
@@ -52,7 +52,7 @@ func TestSkillSeedAlreadyInstalledIsNoop(t *testing.T) {
 	}
 	// A user edit to a seed skill must survive the explicit
 	// re-install: existing files are never overwritten.
-	skillFile := filepath.Join(cfg, "gopencode", "skills", "ponytail", "SKILL.md")
+	skillFile := filepath.Join(cfg, "skills", "ponytail", "SKILL.md")
 	if err := os.WriteFile(skillFile, []byte("---\nname: ponytail\n---\n\n# Mine, not the seed.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestSkillSeedRecoversDeletedSkill(t *testing.T) {
 	if err := ensureSkillsSeeded(); err != nil {
 		t.Fatal(err)
 	}
-	deleted := filepath.Join(cfg, "gopencode", "skills", "ponytail")
+	deleted := filepath.Join(cfg, "skills", "ponytail")
 	if err := os.RemoveAll(deleted); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestRunSkillSlashSeed(t *testing.T) {
 	if !strings.Contains(body, "no restart needed") {
 		t.Errorf("/skill seed message = %q, want the no-restart note", body)
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "gopencode", "skills", "ponytail", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "ponytail", "SKILL.md")); err != nil {
 		t.Errorf("ponytail not on disk after /skill seed: %v", err)
 	}
 	// A second /skill seed is a no-op report, not a reinstall.

@@ -4,8 +4,8 @@ This directory is the **install source** for the skills gopencode
 ships — it is NOT the live skill set. The binary embeds it
 (`//go:embed`, skills_seed.go) and, on the first run, copies the
 skills that are not yet recorded as installed to
-`~/.config/gopencode/skills` as normal files, plus the commands to
-`~/.config/gopencode/commands`. From then on the installed copies
+`~/.gopencode/skills` as normal files, plus the commands to
+`~/.gopencode/commands`. From then on the installed copies
 are the real thing: the user can edit or delete them, and a deleted
 skill is never recreated — the install is recorded in settings.json
 as `skillsSeeded: {version, installed: [ids...]}`. A newer seed

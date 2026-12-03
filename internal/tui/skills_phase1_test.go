@@ -11,14 +11,16 @@ import (
 	"testing"
 )
 
-// testHome sets HOME and XDG_CONFIG_HOME to fresh temp dirs and
-// returns them: home first, config second.
+// testHome sets HOME and XDG_CONFIG_HOME to fresh temp dirs
+// and returns the home dir first and the gopencode config dir
+// (HOME/.gopencode) second.
 func testHome(t *testing.T) (home, cfg string) {
 	t.Helper()
 	home = t.TempDir()
-	cfg = t.TempDir()
+	cfg = filepath.Join(home, ".gopencode")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	configDirFallback = ""
 	return home, cfg
 }
 
@@ -93,7 +95,7 @@ func TestSkillInstall(t *testing.T) {
 	if !strings.Contains(msg, "Installed skill") || !strings.Contains(msg, "global") {
 		t.Errorf("install message = %q", msg)
 	}
-	installed := filepath.Join(cfg, "gopencode", "skills", "ponytail")
+	installed := filepath.Join(cfg, "skills", "ponytail")
 	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
 		t.Errorf("SKILL.md not copied to %s: %v", installed, err)
 	}

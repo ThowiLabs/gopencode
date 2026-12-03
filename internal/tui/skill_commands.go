@@ -14,7 +14,7 @@ package tui
 // footer ("Build · modelo · ponytail full").
 //
 // Commands are discovered from .gopencode/commands (project),
-// ~/.config/gopencode/commands (global) and — read-only —
+// ~/.gopencode/commands (global) and — read-only —
 // ~/.claude/plugins/*/commands/*.toml, in that precedence order.
 // They live in a process-wide registry refreshed at startup
 // (refreshPluginCommands), like the tool registry: the slash
@@ -138,10 +138,8 @@ func parseTomlString(s string) (string, bool) {
 // Claude Code plugin's commands/ (read-only).
 func pluginCommandDirectories(workdir string) []string {
 	dirs := []string{filepath.Join(workdir, ".gopencode", "commands")}
-	if cfg, err := os.UserConfigDir(); err == nil {
-		dirs = append(dirs, filepath.Join(cfg, "gopencode", "commands"))
-	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".config", "gopencode", "commands"))
+	if d := configDir(); d != "" {
+		dirs = append(dirs, filepath.Join(d, "commands"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		plugins, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "*", "commands"))

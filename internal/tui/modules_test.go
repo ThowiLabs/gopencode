@@ -75,7 +75,7 @@ func testRegistryWithStub(t *testing.T) (*module.Registry, *testModuleProvider) 
 }
 
 func TestEnsureModuleProviders(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("STUB_API_KEY", "test-key")
 	reg, _ := testRegistryWithStub(t)
 	m := Model{modules: reg}
@@ -107,7 +107,7 @@ func TestEnsureModuleProviders(t *testing.T) {
 }
 
 func TestClientForProviderModule(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	reg, stub := testRegistryWithStub(t)
 	m := Model{modules: reg}
 	m.ensureModuleProviders()
@@ -125,7 +125,7 @@ func TestClientForProviderModule(t *testing.T) {
 }
 
 func TestSetModuleDisabled(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	reg, _ := testRegistryWithStub(t)
 	m := Model{
 		modules:  reg,
@@ -194,7 +194,8 @@ func TestModulesDefEmpty(t *testing.T) {
 
 func TestDisabledModulesPersistence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if got := loadDisabledModules(); len(got) != 0 {
 		t.Fatalf("loadDisabledModules() = %v with no file, want empty", got)
 	}
@@ -220,7 +221,8 @@ func TestDisabledModulesPersistence(t *testing.T) {
 
 func TestModuleProviderNotPersisted(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	providers := []customProvider{
 		{ID: "acme", Name: "Acme", BaseURL: "https://acme.example/v1", APIKey: "k", Models: []string{"m1"}},
 		{ID: "stub", Name: "Stub", ModuleID: "stub", Transport: "stub-wire", Models: []string{"stub/small"}},
@@ -260,7 +262,8 @@ func TestModuleProviderNotInAuthDef(t *testing.T) {
 
 func TestModuleKeyPersistence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if got := loadModuleKey("commandcode"); got != "" {
 		t.Fatalf("loadModuleKey = %q with no file, want empty", got)
 	}
@@ -292,7 +295,7 @@ func TestModuleKeyPersistence(t *testing.T) {
 }
 
 func TestPastedKeyWinsOverEnv(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("STUB_API_KEY", "env-key")
 	saveModuleKey("stub", "pasted-key")
 	reg, _ := testRegistryWithStub(t)
@@ -311,7 +314,7 @@ func TestPastedKeyWinsOverEnv(t *testing.T) {
 }
 
 func TestAuthDefModulesSection(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	reg, _ := testRegistryWithStub(t)
 	m := Model{modules: reg}
 	m.ensureModuleProviders()
@@ -353,7 +356,7 @@ func TestAuthDefModulesSection(t *testing.T) {
 }
 
 func TestModuleAuthSubmit(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	reg, _ := testRegistryWithStub(t)
 	m := Model{
 		modules:  reg,
@@ -404,7 +407,7 @@ func TestModuleAuthSubmit(t *testing.T) {
 func TestCommandCodeRegisteredByDefault(t *testing.T) {
 	// New() registers the compiled-in CommandCode module: a
 	// fresh install lists its catalog, starting on Laguna.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New(t.TempDir())
 	p := m.findCustomProvider("commandcode")
 	if p == nil {
@@ -488,7 +491,7 @@ func fakeModelsBody(p *customProvider) string {
 }
 
 func TestModuleCatalogRefreshApplies(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
 	m := New("/tmp/gopencode-work")
 	p := m.findCustomProvider("commandcode")
@@ -549,7 +552,7 @@ func TestModuleCatalogRefreshApplies(t *testing.T) {
 }
 
 func TestModuleCatalogRefreshFailureKeepsList(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
 	m := New("/tmp/gopencode-work")
 	p := m.findCustomProvider("commandcode")
@@ -684,7 +687,7 @@ func TestModuleUsageLines(t *testing.T) {
 }
 
 func TestModuleUsageView(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
 	srv := fakeBillingServer(t, 0)
 	defer srv.Close()
@@ -731,7 +734,7 @@ func TestModuleUsageView(t *testing.T) {
 }
 
 func TestModuleUsageFetchFailure(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
 	srv := fakeBillingServer(t, http.StatusInternalServerError)
 	defer srv.Close()
@@ -760,7 +763,7 @@ func TestModuleUsageFetchFailure(t *testing.T) {
 }
 
 func TestModuleToggleKey(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	m.openDialog(dialogModules)
 	if m.isModuleDisabled("commandcode") {

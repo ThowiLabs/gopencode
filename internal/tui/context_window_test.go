@@ -88,7 +88,8 @@ func TestFetchModelsParsesNCtx(t *testing.T) {
 
 func TestProviderContextWindowPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// Manual field wins over the detected meta, which wins over
 	// unknown.
 	p := customProvider{ID: "llama", Name: "Llama", ContextWindow: 16384, ModelCtx: map[string]int{"orca": 8192}}

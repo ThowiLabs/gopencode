@@ -144,10 +144,10 @@ func fakeLSPServerScript(t *testing.T) string {
 }
 
 // writeLSPSettings writes settings.json with one LSP server for
-// Go (the fake) and points XDG_CONFIG_HOME there.
+// Go (the fake) into dir/.gopencode and points HOME there.
 func writeLSPSettings(t *testing.T, dir, serverCmd string) {
 	t.Helper()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,8 @@ func writeLSPSettings(t *testing.T, dir, serverCmd string) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 }
 
 // writeGoFile writes a small Go file and returns its path.
@@ -230,7 +231,7 @@ func TestLSPServerNotInstalled(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err == nil {
 		t.Skip("gopls is installed; the not-installed path cannot be exercised here")
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	workdir := t.TempDir()
 	writeGoFile(t, workdir)
 	exec := newRealToolExecutor(workdir, autoAcceptPermission)
@@ -286,7 +287,7 @@ func TestLSPResultRendering(t *testing.T) {
 
 func TestLSPConfigParsing(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,8 @@ func TestLSPConfigParsing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfgs := loadLSPServerConfigs()
 	if len(cfgs["go"].Command) != 2 || cfgs["go"].Command[0] != "gopls" {
 		t.Errorf("go config = %+v, want [gopls serve]", cfgs["go"])
@@ -311,7 +313,7 @@ func TestLSPConfigParsing(t *testing.T) {
 }
 
 func TestLSPToolsNotOfferedWithoutServer(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	// No config and (usually) no default binary installed: the
 	// tools are not offered. If a default binary happens to be
 	// installed, offering them is correct too — skip then.

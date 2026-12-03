@@ -9,10 +9,10 @@ import (
 )
 
 // isolateConfig points the config dir at a temp dir, so New /
-// NewWithPersistence never touch the real ~/.config/gopencode.
+// NewWithPersistence never touch the real ~/.gopencode.
 func isolateConfig(t *testing.T) {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 }
 
 // TestNewDoesNotOpenStore: the plain constructor stays in-memory

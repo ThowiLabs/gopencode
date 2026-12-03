@@ -28,7 +28,7 @@ func TestSkillReferenceReadOnDemand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "references", "seguridad.md"), []byte("## Seguridad\n\nReglas.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 
 	// The skill result lists the reference with its first line.
@@ -68,7 +68,7 @@ func TestSkillScriptsListed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "scripts", "check.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	result, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"helper"}`},

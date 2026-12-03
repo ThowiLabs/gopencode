@@ -66,8 +66,9 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 
 func TestModelPrefsPrunesFakeKeys(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	path := filepath.Join(dir, "gopencode", "model.json")
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := filepath.Join(dir, ".gopencode", "model.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,8 @@ func TestModelPrefsPrunesFakeKeys(t *testing.T) {
 
 func TestSelectedModelPersistsAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := size120x32(t, New(t.TempDir()))
 	m.upsertCustomProvider(customProvider{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", Models: []string{"acme-1", "acme-2"}})
 	// Pick acme-2 in /models.
@@ -156,7 +158,8 @@ func TestSelectedModelPersistsAcrossRestart(t *testing.T) {
 
 func TestSelectedModelFallbackWhenGone(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := size120x32(t, New(t.TempDir()))
 	m.upsertCustomProvider(customProvider{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", Models: []string{"acme-1"}})
 	// The saved selection points at a provider that no longer
@@ -169,7 +172,7 @@ func TestSelectedModelFallbackWhenGone(t *testing.T) {
 	// With no custom provider at all, the startup model is the
 	// compiled-in module's default — and no crash.
 	writeModelJSON(t, dir, `{"selected": {"providerID": "gone", "modelID": "model-x"}}`)
-	if err := os.Remove(filepath.Join(dir, "gopencode", "providers.json")); err != nil {
+	if err := os.Remove(filepath.Join(dir, ".gopencode", "providers.json")); err != nil {
 		t.Fatal(err)
 	}
 	m3 := size120x32(t, New(t.TempDir()))
@@ -192,7 +195,7 @@ func TestSelectedModelFallbackWhenGone(t *testing.T) {
 // writeModelJSON replaces model.json in the test config dir.
 func writeModelJSON(t *testing.T, dir, doc string) {
 	t.Helper()
-	path := filepath.Join(dir, "gopencode", "model.json")
+	path := filepath.Join(dir, ".gopencode", "model.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -415,7 +415,7 @@ func TestMigrateAllowedPermissions(t *testing.T) {
 }
 
 func TestDenyRulesPersist(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	saveDeniedPermission(permissionRule{Action: "shell", Resource: "npm *"})
 	saveDeniedPermission(permissionRule{Action: "shell", Resource: "npm *"}) // dup: no-op
 	saveDeniedPermission(permissionRule{Action: "read", Resource: "secrets/*"})

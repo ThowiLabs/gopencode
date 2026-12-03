@@ -58,7 +58,7 @@ against the real ocd capture; see `ocd-reference.png` and
   `#7699FE` at the right, the footer flips to "unfavorite", the list
   stays put) and ctrl+a opens "Connect an integration"; favorites
   sort first when the dialog reopens and persist in
-  `~/.config/gopencode/model.json` (ocd's format). In the session
+  `~/.gopencode/model.json` (ocd's format). In the session
   list, ctrl+a toggles the scope (current directory / all projects),
   ctrl+d arms a delete ("Press ctrl+d again to confirm", red row) and
   a second press deletes the session, ctrl+r renames it (a prompt

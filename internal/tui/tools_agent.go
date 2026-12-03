@@ -38,7 +38,7 @@ package tui
 // skill (opencode "skill"): loads a skill's SKILL.md by id.
 // Opencode discovers skills from .opencode/skills (project) and
 // ~/.config/opencode/skills (global); gopencode looks in
-// .gopencode/skills and ~/.config/gopencode/skills. Opencode also
+// .gopencode/skills and ~/.gopencode/skills. Opencode also
 // serves a skill's extra files and checks a per-skill approval
 // policy; gopencode returns the SKILL.md body and asks permission
 // through the normal gate instead.
@@ -811,7 +811,7 @@ func todosForSession(sessionID string) []todoItem {
 
 // skillDirectories are where skills are discovered, opencode's
 // locations adapted to gopencode: the project's .gopencode/skills
-// and the global ~/.config/gopencode/skills (opencode uses
+// and the global ~/.gopencode/skills (opencode uses
 // .opencode/skills and ~/.config/opencode/skills), plus — read-only,
 // never written to — Claude Code's ~/.claude/skills and the plugin
 // layout ~/.claude/plugins/*/skills/* (a plugin's skills live
@@ -819,10 +819,8 @@ func todosForSession(sessionID string) []todoItem {
 // returned: project > global gopencode > Claude Code.
 func skillDirectories(workdir string) []string {
 	dirs := []string{filepath.Join(workdir, ".gopencode", "skills")}
-	if cfg, err := os.UserConfigDir(); err == nil {
-		dirs = append(dirs, filepath.Join(cfg, "gopencode", "skills"))
-	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".config", "gopencode", "skills"))
+	if d := configDir(); d != "" {
+		dirs = append(dirs, filepath.Join(d, "skills"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		dirs = append(dirs, filepath.Join(home, ".claude", "skills"))

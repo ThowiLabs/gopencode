@@ -1122,7 +1122,7 @@ func TestAgentSystemPromptPlanMode(t *testing.T) {
 // reverse: every tool the prompt lists must be a declared tool,
 // so no stale tool survives in the prompt.
 func TestAgentSystemPromptMatchesDeclaredTools(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	resetMCPRegistryForTests()
 	for _, mode := range []string{"build", "plan"} {
 		info := agentPromptInfo{ModelName: "m", ProviderID: "p", ModelID: "m", Workdir: "/tmp"}

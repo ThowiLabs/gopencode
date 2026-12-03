@@ -45,7 +45,7 @@ func lastSystemMessage(m Model) string {
 // exportModel builds a model with a short transcript to export.
 func exportModel(t *testing.T) Model {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	m.append(Message{Role: "user", Body: "hello export"})
 	m.append(Message{Role: "assistant", Body: "hi there"})

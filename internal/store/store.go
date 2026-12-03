@@ -131,8 +131,8 @@ CREATE INDEX IF NOT EXISTS session_messages_session_seq_idx
 // Open opens (creating it and its parent directory when needed)
 // the SQLite database at path and applies the schema. The file
 // lives next to the other gopencode state (see
-// tui.DefaultSessionsDBPath): ~/.config/gopencode/sessions.db
-// (%APPDATA%\gopencode\sessions.db on Windows).
+// tui.DefaultSessionsDBPath): ~/.gopencode/sessions.db
+// (%USERPROFILE%\.gopencode\sessions.db on Windows).
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: empty database path")

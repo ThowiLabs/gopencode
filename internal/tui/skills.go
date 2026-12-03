@@ -4,7 +4,7 @@ package tui
 //
 // gopencode already had a `skill` tool (tools_agent.go) that loaded a
 // skill's SKILL.md by id from .gopencode/skills or
-// ~/.config/gopencode/skills — but the model never knew which skills
+// ~/.gopencode/skills — but the model never knew which skills
 // existed (no catalog ever reached the system prompt) and the raw
 // SKILL.md, YAML frontmatter included, was handed to it. This file
 // closes both gaps, following the Agent Skills spec (agentskills.io)
@@ -69,7 +69,7 @@ func skillSourceLabel(source string) string {
 	case "project":
 		return "project (.gopencode/skills)"
 	case "global":
-		return "global (~/.config/gopencode/skills)"
+		return "global (~/.gopencode/skills)"
 	case "claude-code":
 		return "Claude Code (~/.claude)"
 	default:
@@ -403,7 +403,7 @@ func installSkill(workdir, src, dest string) (string, error) {
 			return "", fmt.Errorf("skill install: no global skills directory available")
 		}
 		destBase = dirs[1]
-		destLabel = "global (~/.config/gopencode/skills)"
+		destLabel = "global (~/.gopencode/skills)"
 	case "project":
 		destBase = filepath.Join(workdir, ".gopencode", "skills")
 		destLabel = "project (.gopencode/skills)"
@@ -449,7 +449,7 @@ func (m *Model) runSkillSlash(args []string) tea.Cmd {
 			body = msg
 		}
 	} else {
-		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.config/gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
+		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
 	}
 	m.appendToSession(m.cur(), Message{Role: "system", Body: body})
 	m.resize()

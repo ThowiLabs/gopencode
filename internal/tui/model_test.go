@@ -27,7 +27,7 @@ func TestHomeScreen(t *testing.T) {
 	// so the footer shows its default model instead of a fake
 	// model (or "No model", which only appears when the module
 	// is disabled).
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	view := render120x32(t, m)
 	lines := strings.Split(view, "\n")
@@ -173,7 +173,7 @@ func viewHas(t *testing.T, view string, wants ...string) {
 }
 
 func TestSlashPopup(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	m = typeText(t, m, "/")
 	view := render120x32(t, m)
@@ -255,7 +255,7 @@ func TestAgentsDialog(t *testing.T) {
 }
 
 func TestModelsDialog(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	m = typeText(t, m, "/models")
 	m = press(t, m, tea.KeyEnter)

@@ -123,9 +123,10 @@ func TestAdvancedSettingsEscBack(t *testing.T) {
 
 func TestPermissionsModePersists(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// An unrelated key already in settings.json must survive.
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +179,7 @@ func TestPermissionsModePersists(t *testing.T) {
 }
 
 func TestFullAccessSkipsPermissionPanel(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := sessionModel(t)
 	m.setPermissionsMode(permFull)
 	m = rightClickTool(t, m, "bash", "$ go version")
@@ -201,7 +202,7 @@ func TestFullAccessSkipsPermissionPanel(t *testing.T) {
 }
 
 func TestAskShowsPermissionPanel(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := sessionModel(t)
 	if m.permMode != permAsk {
 		t.Fatalf("permMode = %q, want ask by default", m.permMode)
@@ -231,7 +232,7 @@ func TestBaseSettingsFirstScreenUnchanged(t *testing.T) {
 }
 
 func TestFooterShowsFullAccess(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	m := sessionModel(t)
 	m.setPermissionsMode(permFull)
 	view := render120x32(t, m)
@@ -252,7 +253,8 @@ func TestFooterShowsFullAccess(t *testing.T) {
 // next to the permissions mode.
 func TestMaxStepsRow(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if got := loadMaxSteps(); got != defaultMaxSteps {
 		t.Fatalf("loadMaxSteps() = %d, want the default %d", got, defaultMaxSteps)
 	}
@@ -276,7 +278,7 @@ func TestMaxStepsRow(t *testing.T) {
 		t.Errorf("fresh model Max steps row = idx %d values %v, want idx 3 (\"50\")", m2.advancedSettings[1].idx, m2.advancedSettings[1].values)
 	}
 	// settings.json holds the cap.
-	data, err := os.ReadFile(filepath.Join(dir, "gopencode", "settings.json"))
+	data, err := os.ReadFile(filepath.Join(dir, ".gopencode", "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +296,8 @@ func TestMaxStepsRow(t *testing.T) {
 // default instead of breaking the loop.
 func TestMaxStepsPersistence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	saveMaxSteps(100)
 	if got := loadMaxSteps(); got != 100 {
 		t.Errorf("loadMaxSteps() = %d, want 100", got)
@@ -307,7 +310,7 @@ func TestMaxStepsPersistence(t *testing.T) {
 	if got := loadMaxSteps(); got != defaultMaxSteps {
 		t.Errorf("loadMaxSteps() = %d after 0, want the default %d", got, defaultMaxSteps)
 	}
-	cfgDir := filepath.Join(dir, "gopencode")
+	cfgDir := filepath.Join(dir, ".gopencode")
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte("{\"maxSteps\": \"many\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +333,8 @@ func TestMaxStepsPersistence(t *testing.T) {
 // removes the section instead of leaving an empty object.
 func TestCommandCodeSettingsPersistence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if zdr, effort := loadCommandCodeSettings(); zdr || effort != "" {
 		t.Errorf("loadCommandCodeSettings() = %v %q, want false \"\"", zdr, effort)
 	}
@@ -343,7 +347,7 @@ func TestCommandCodeSettingsPersistence(t *testing.T) {
 		t.Errorf("loadCommandCodeSettings() effort = %q after \"ultra\", want \"\"", effort)
 	}
 	saveCommandCodeSettings(false, "")
-	data, err := os.ReadFile(filepath.Join(dir, "gopencode", "settings.json"))
+	data, err := os.ReadFile(filepath.Join(dir, ".gopencode", "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +365,8 @@ func TestCommandCodeSettingsPersistence(t *testing.T) {
 // fresh model picks the stored values up.
 func TestCommandCodeAdvancedRows(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := advancedSettingsFor(permAsk, defaultMaxSteps, true, true, "high")
 	var zdrRow, effortRow *setting
 	for i := range s {
@@ -401,7 +406,8 @@ func TestCommandCodeAdvancedRows(t *testing.T) {
 // leaves it off.
 func TestCommandCodeZDRFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("CMD_ZDR", "1")
 	m := New("/tmp/gopencode-work")
 	if !m.ccZDR {
@@ -418,7 +424,8 @@ func TestCommandCodeZDRFromEnv(t *testing.T) {
 // Advanced screen applies and persists the choice.
 func TestCommandCodeRowsCycleInDialog(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := openAdvancedSettings(t)
 	m = typeText(t, m, "zero data")
 	m = press(t, m, tea.KeyEnter)

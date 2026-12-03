@@ -474,7 +474,8 @@ func TestModelSelectTriggersStaleRefresh(t *testing.T) {
 
 func TestLastRefreshRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	when := time.Now().Add(-3 * time.Minute).Truncate(time.Second)
 	saveCustomProviders([]customProvider{
 		{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", Models: []string{"acme-1"}, LastRefresh: when},
@@ -485,7 +486,7 @@ func TestLastRefreshRoundTrip(t *testing.T) {
 	}
 	// The file keeps ocd's shape: lastRefresh is a plain key
 	// next to the provider fields.
-	raw, _ := os.ReadFile(filepath.Join(dir, "gopencode", "providers.json"))
+	raw, _ := os.ReadFile(filepath.Join(dir, ".gopencode", "providers.json"))
 	var doc struct {
 		Provider map[string]map[string]any `json:"provider"`
 	}

@@ -100,7 +100,7 @@ func TestListSkillsInfoAndCatalog(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "plain", "# Plain\n\nJust instructions.\n")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 
 	infos := listSkillsInfo(workdir)
 	if len(infos) != 2 {
@@ -155,7 +155,7 @@ func TestHandleSkillStripsFrontmatterAndListsReferences(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "references", "nota.md"), []byte("<!-- Extraído de otro doc. Cargar bajo demanda. -->\n\n## Nota real\n\nTexto.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	result, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"ponytail"}`},
@@ -184,7 +184,7 @@ func TestHandleSkillStripsFrontmatterAndListsReferences(t *testing.T) {
 func TestSkillCatalogInSystemPrompt(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	parts := agentSystemPromptParts("build", agentPromptInfo{ModelName: "auto", ProviderID: "fake", ModelID: "auto", Workdir: workdir})
 	joined := strings.Join(parts, "\n\n")
 	if !strings.Contains(joined, "- ponytail: Modo desarrollador") {

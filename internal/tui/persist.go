@@ -38,9 +38,9 @@ import (
 // same rule ocd's ModelPrefs follows for a damaged model.json).
 
 // DefaultSessionsDBPath is the sessions database path:
-// ~/.config/gopencode/sessions.db (%APPDATA%\gopencode\
+// ~/.gopencode/sessions.db (%USERPROFILE%\.gopencode\
 // sessions.db on Windows), next to model.json / providers.json /
-// state.json (configDir in prefs.go). "" when no config dir exists.
+// state.json (configDir in configdir.go). "" when no config dir exists.
 func DefaultSessionsDBPath() string {
 	if d := configDir(); d != "" {
 		return filepath.Join(d, "sessions.db")

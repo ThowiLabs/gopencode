@@ -62,7 +62,7 @@ func TestSkillAllowedToolsEnforced(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, "notes.txt"), []byte("hello world\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	call := func(name, args string) (string, error) {
 		res, err := exec.Execute(context.Background(), openai.ToolCall{
@@ -115,7 +115,7 @@ func TestSkillAllowedToolsEnforced(t *testing.T) {
 func TestSkillAllowedToolsUnknownWarned(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "weird", testUnknownToolsSkill)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	result, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"weird"}`},
@@ -140,7 +140,7 @@ func TestSkillAllowedToolsUnknownWarned(t *testing.T) {
 func TestArgumentHintVisible(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	if text := skillsListText(workdir); !strings.Contains(text, "ponytail") || !strings.Contains(text, "[lite|full|ultra|off]") {
 		t.Errorf("/skills text = %q, want the ponytail line with its argument hint", text)
 	}

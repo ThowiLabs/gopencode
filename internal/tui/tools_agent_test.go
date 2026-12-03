@@ -548,7 +548,7 @@ func writeSkill(t *testing.T, dir, id, body string) {
 func TestSkillFound(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "review", "# Review\n\nCheck the diff carefully.\n")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	result, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"review"}`},
@@ -566,8 +566,9 @@ func TestSkillFound(t *testing.T) {
 
 func TestSkillGlobalDirectory(t *testing.T) {
 	cfg := t.TempDir()
-	writeSkill(t, filepath.Join(cfg, "gopencode", "skills"), "deploy", "# Deploy\n\nShip it.\n")
-	t.Setenv("XDG_CONFIG_HOME", cfg)
+	writeSkill(t, filepath.Join(cfg, ".gopencode", "skills"), "deploy", "# Deploy\n\nShip it.\n")
+	t.Setenv("HOME", cfg)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	exec := newRealToolExecutor(t.TempDir(), nil)
 	result, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"deploy"}`},
@@ -584,7 +585,7 @@ func TestSkillNotFoundListsAvailable(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "review", "# Review\n")
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "deploy", "# Deploy\n")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolateConfigDir(t)
 	exec := newRealToolExecutor(workdir, nil)
 	_, err := exec.Execute(context.Background(), openai.ToolCall{
 		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"missing"}`},

@@ -217,16 +217,33 @@ func registerTool(decl openai.Tool, plan bool, handler toolHandler) {
 }
 
 // registeredToolsForMode returns the registered tools available in
-// a mode (plan: only the read-only ones).
+// a mode (plan: only the read-only ones). With subagents disabled
+// (settings.json "subagents": "off", phase 6) the task tool is not
+// declared at all, so the model cannot call it.
 func registeredToolsForMode(mode string) []openai.Tool {
 	var out []openai.Tool
 	for _, t := range toolRegistry {
 		if mode == "plan" && !t.plan {
 			continue
 		}
+		if t.decl.Function.Name == "task" && subagentsDisabled {
+			continue
+		}
 		out = append(out, t.decl)
 	}
 	return out
+}
+
+// subagentsDisabled is the process-wide subagents switch
+// (settings.json "subagents", prefs.go): true means the task tool
+// is not declared to the model and handleTask refuses direct calls.
+// New() sets it from settings at startup; setSubagentsDisabled is
+// the test hook (tests must restore the previous value).
+var subagentsDisabled bool
+
+// setSubagentsDisabled sets the process-wide subagents switch.
+func setSubagentsDisabled(disabled bool) {
+	subagentsDisabled = disabled
 }
 
 // lookupRegisteredTool finds a registered tool's handler by name.

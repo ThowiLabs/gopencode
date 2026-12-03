@@ -24,6 +24,7 @@ func defaultAdvancedSettings() []setting {
 	return []setting{
 		{"Permissions", "Permissions mode", []string{permAsk, permFull}, 0, "Ask first, or full access: read, write, cd, run commands"},
 		{"Advanced", "Max steps", maxStepsValues, 2, "Maximum tool rounds per turn before the model summarizes in text"},
+		{"Advanced", "Subagents", []string{"on", "off"}, 0, "Allow the model to spawn subagents with the task tool (off: the main model does everything, and the task tool is not declared to it; stays off when switching models — better for local llama.cpp, which has no shared KV cache between parallel requests)"},
 		{"Advanced", "Command Code zero data retention", []string{"off", "on"}, 0, "Send x-cmd-zdr: 1 so Command Code keeps no prompts or replies (a model with no ZDR upstream is refused)"},
 		{"Advanced", "Command Code reasoning effort", []string{"default", "low", "medium", "high", "xhigh", "max"}, 0, "Reasoning depth for Command Code models that offer it (default: the gateway's own choice)"},
 	}
@@ -31,9 +32,9 @@ func defaultAdvancedSettings() []setting {
 
 // advancedSettingsFor builds the registry with the Permissions
 // mode row set to mode (loaded from settings.json), the Max steps
-// row set to maxSteps, and the Command Code rows set to ccZDR /
-// ccEffort.
-func advancedSettingsFor(mode string, maxSteps int, ccZDR bool, ccEffort string) []setting {
+// row set to maxSteps, the Subagents row set to subagents, and the
+// Command Code rows set to ccZDR / ccEffort.
+func advancedSettingsFor(mode string, maxSteps int, subagents bool, ccZDR bool, ccEffort string) []setting {
 	settings := defaultAdvancedSettings()
 	for i := range settings {
 		if settings[i].title == "Permissions mode" {
@@ -46,6 +47,11 @@ func advancedSettingsFor(mode string, maxSteps int, ccZDR bool, ccEffort string)
 		}
 		if settings[i].title == "Max steps" {
 			settings[i].values, settings[i].idx = maxStepsRowValues(maxSteps)
+		}
+		if settings[i].title == "Subagents" {
+			if !subagents {
+				settings[i].idx = 1
+			}
 		}
 		if settings[i].title == "Command Code zero data retention" {
 			if ccZDR {
@@ -124,6 +130,31 @@ func (m *Model) syncAdvancedPermissionsRow() {
 			}
 		}
 	}
+}
+
+// syncSubagentsRow sets the Advanced screen's Subagents row to
+// m.subagentsEnabled.
+func (m *Model) syncSubagentsRow() {
+	for i := range m.advancedSettings {
+		if m.advancedSettings[i].title == "Subagents" {
+			if m.subagentsEnabled {
+				m.advancedSettings[i].idx = 0
+			} else {
+				m.advancedSettings[i].idx = 1
+			}
+		}
+	}
+}
+
+// setSubagentsEnabled applies the subagents choice: the Advanced
+// screen's row follows it, the task tool is (un)declared to the
+// model from the next turn on, and the choice persists in
+// settings.json.
+func (m *Model) setSubagentsEnabled(on bool) {
+	m.subagentsEnabled = on
+	setSubagentsDisabled(!on)
+	m.syncSubagentsRow()
+	saveSubagentsEnabled(on)
 }
 
 // setMaxSteps applies a round cap: the Advanced screen's Max

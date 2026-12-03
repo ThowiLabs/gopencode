@@ -272,6 +272,40 @@ func saveAdvancedSettingsDoc(doc map[string]any) {
 	_ = os.Rename(tmp, path)
 }
 
+// --- subagents on/off (settings.json "subagents") ------------------------
+//
+// Whether the model may spawn subagents with the task tool.
+// Default on (parity with opencode). With off, the task tool is not
+// declared to the model at all (registeredToolsForMode, tools.go)
+// and a direct task call fails with a clear error (handleTask,
+// tools_agent.go). The block is per gopencode session, not per
+// provider: off stays off when the user switches models until it
+// is turned back on — the /settings row says so. It exists for
+// local llama.cpp models, which have no shared KV cache across
+// parallel requests, so a subagent (a separate request with fresh
+// context) queues behind or splits the cache; the main model doing
+// everything is one request, one cache.
+
+// loadSubagentsEnabled reads the subagents setting ("on" when
+// unset or invalid).
+func loadSubagentsEnabled() bool {
+	if v, ok := loadAdvancedSettingsDoc()["subagents"].(string); ok {
+		return v != "off"
+	}
+	return true
+}
+
+// saveSubagentsEnabled persists the subagents setting.
+func saveSubagentsEnabled(on bool) {
+	doc := loadAdvancedSettingsDoc()
+	if on {
+		doc["subagents"] = "on"
+	} else {
+		doc["subagents"] = "off"
+	}
+	saveAdvancedSettingsDoc(doc)
+}
+
 // --- module API keys (modulekeys.json) ----------------------------------
 //
 // Keys pasted in /auth for a provider module (CommandCode): one

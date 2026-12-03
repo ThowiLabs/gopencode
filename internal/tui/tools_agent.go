@@ -365,6 +365,12 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	if agent != "general" {
 		return "", fmt.Errorf("task: unknown agent %q (available agents: general)", agent)
 	}
+	// Subagents disabled (settings.json "subagents": "off"): the
+	// task tool is not declared to the model, and a direct call
+	// fails here with a clear error instead of running.
+	if subagentsDisabled {
+		return "", fmt.Errorf("task: subagents disabled (the \"Subagents\" setting is off — the main model does all the work; turn it back on in /settings to allow subagents)")
+	}
 	if depth := executorSubagentDepth(e); depth >= maxSubagentDepth {
 		return "", fmt.Errorf("task: subagent depth limit reached (%d). A subagent cannot spawn its own subagent; increase the subagent depth limit to allow nested subagents.", maxSubagentDepth)
 	}

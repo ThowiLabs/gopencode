@@ -318,7 +318,7 @@ func TestMaxStepsPersistence(t *testing.T) {
 	// honestly on the row (inserted, sorted) instead of showing
 	// a different cycle value.
 	saveMaxSteps(40)
-	s := advancedSettingsFor(permAsk, loadMaxSteps(), false, "")
+	s := advancedSettingsFor(permAsk, loadMaxSteps(), true, false, "")
 	if s[1].idx != 3 || s[1].values[3] != "40" {
 		t.Errorf("Max steps row = idx %d values %v, want idx 3 (\"40\")", s[1].idx, s[1].values)
 	}
@@ -362,7 +362,7 @@ func TestCommandCodeSettingsPersistence(t *testing.T) {
 func TestCommandCodeAdvancedRows(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	s := advancedSettingsFor(permAsk, defaultMaxSteps, true, "high")
+	s := advancedSettingsFor(permAsk, defaultMaxSteps, true, true, "high")
 	var zdrRow, effortRow *setting
 	for i := range s {
 		switch s[i].title {

@@ -842,6 +842,9 @@ func (m *Model) runAction(action string) tea.Cmd {
 						m.setMaxSteps(n)
 					}
 				}
+				if s.title == "Subagents" {
+					m.setSubagentsEnabled(s.values[s.idx] == "on")
+				}
 				if s.title == "Command Code zero data retention" {
 					m.setCommandCodeZDR(s.values[s.idx] == "on")
 				}

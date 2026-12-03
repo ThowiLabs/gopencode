@@ -107,6 +107,12 @@ type Model struct {
 	// the environment at startup, like the CLI.
 	ccZDR     bool
 	ccEffort  string
+	// subagentsEnabled is the settings.json "subagents" switch
+	// (advanced.go, prefs.go): with it off the task tool is not
+	// declared to the model and handleTask refuses direct calls.
+	// Default on; New() loads it and sets the process-wide switch
+	// registeredToolsForMode reads.
+	subagentsEnabled bool
 	dialog    Dialog
 	prefs     modelPrefs       // model.json: favorites + recent models
 	providers []customProvider // providers.json: saved custom providers
@@ -403,10 +409,12 @@ func New(cwd string) Model {
 		m.ccZDR = true
 	}
 	// The advanced registry mirrors the loaded permissions mode
-	// and the configured max steps, plus the Command Code
-	// options (the ZDR setting, or CMD_ZDR=1 in the environment
-	// at startup, like the CLI).
-	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps(), m.ccZDR, m.ccEffort)
+	// and the configured max steps, the subagents switch, plus
+	// the Command Code options (the ZDR setting, or CMD_ZDR=1 in
+	// the environment at startup, like the CLI).
+	m.subagentsEnabled = loadSubagentsEnabled()
+	setSubagentsDisabled(!m.subagentsEnabled)
+	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps(), m.subagentsEnabled, m.ccZDR, m.ccEffort)
 	// The compiled-in modules (modules.go): registered first,
 	// so their providers are in place before the saved
 	// favorites/selection are pruned and the startup model is

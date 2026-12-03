@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -454,5 +457,145 @@ func TestModulesSlashCommand(t *testing.T) {
 	// The on-disk settings file records the disable.
 	if _, err := os.Stat(advancedSettingsFile()); err != nil {
 		t.Fatalf("settings.json not written: %v", err)
+	}
+}
+
+// --- module catalog background refresh (refresh.go, phase 4) --------
+
+// fakeModelsBody builds a /provider/v1/models body with the same
+// ids and context windows as the provider entry: a refresh
+// against it is a semantic no-op, so the shared module catalog
+// is not polluted for the other tests in this package (the
+// actual filtering is covered in-package in refresh_test.go).
+func fakeModelsBody(p *customProvider) string {
+	out := `{"object":"list","data":[`
+	for i, id := range p.Models {
+		if i > 0 {
+			out += ","
+		}
+		out += `{"id":"` + id + `","context_length":` + itoa(p.ModelCtx[id]) + `}`
+	}
+	return out + `]}`
+}
+
+func TestModuleCatalogRefreshApplies(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	m := New("/tmp/gopencode-work")
+	p := m.findCustomProvider("commandcode")
+	if p == nil {
+		t.Fatal("no commandcode provider")
+	}
+	if len(p.Models) != 26 {
+		t.Fatalf("commandcode models = %d, want 26", len(p.Models))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/provider/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer user_test-key" {
+			t.Errorf("Authorization = %q, want Bearer user_test-key", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, fakeModelsBody(p))
+	}))
+	defer srv.Close()
+	t.Setenv("COMMANDCODE_BASE_URL", srv.URL)
+	cmd := m.refreshModuleCatalogCmdIfStale(*p)
+	if cmd == nil {
+		t.Fatal("no refresh cmd for a stale module provider")
+	}
+	msg, ok := cmd().(moduleCatalogRefreshMsg)
+	if !ok {
+		t.Fatalf("refresh cmd returned %T, want moduleCatalogRefreshMsg", cmd())
+	}
+	if msg.err != nil {
+		t.Fatalf("refresh: %v", msg.err)
+	}
+	m2, _ := m.Update(msg)
+	m = m2.(Model)
+	p = m.findCustomProvider("commandcode")
+	if p == nil {
+		t.Fatal("commandcode provider gone after refresh")
+	}
+	if p.refreshErr != "" {
+		t.Errorf("refreshErr = %q, want empty", p.refreshErr)
+	}
+	if p.LastRefresh.IsZero() {
+		t.Error("LastRefresh is zero after a successful refresh")
+	}
+	if len(p.Models) != 26 {
+		t.Errorf("models after refresh = %d, want 26", len(p.Models))
+	}
+	// Fresh now: no second refresh until the TTL passes.
+	if cmd := m.refreshModuleCatalogCmdIfStale(*p); cmd != nil {
+		t.Error("refresh cmd for a fresh module provider, want nil")
+	}
+	// The /models entry point kicks the refresh off too.
+	m3 := New("/tmp/gopencode-work")
+	if cmd := m3.openModelsDialog(); cmd == nil {
+		t.Error("openModelsDialog returned no refresh for a stale module provider")
+	}
+}
+
+func TestModuleCatalogRefreshFailureKeepsList(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	m := New("/tmp/gopencode-work")
+	p := m.findCustomProvider("commandcode")
+	if p == nil {
+		t.Fatal("no commandcode provider")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, "boom")
+	}))
+	defer srv.Close()
+	t.Setenv("COMMANDCODE_BASE_URL", srv.URL)
+	cmd := m.refreshModuleCatalogCmdIfStale(*p)
+	if cmd == nil {
+		t.Fatal("no refresh cmd for a stale module provider")
+	}
+	msg, ok := cmd().(moduleCatalogRefreshMsg)
+	if !ok {
+		t.Fatalf("refresh cmd returned %T, want moduleCatalogRefreshMsg", cmd())
+	}
+	if msg.err == nil {
+		t.Fatal("refresh with a 500 = no error, want one")
+	}
+	m2, _ := m.Update(msg)
+	m = m2.(Model)
+	p = m.findCustomProvider("commandcode")
+	if p.refreshErr == "" {
+		t.Error("refreshErr empty after a failed refresh, want it set")
+	}
+	if !p.LastRefresh.IsZero() {
+		t.Error("LastRefresh set after a failed refresh, want zero")
+	}
+	if len(p.Models) != 26 {
+		t.Errorf("models after failed refresh = %d, want the embedded 26", len(p.Models))
+	}
+	if note := m.modelsRefreshNote(); !strings.Contains(note, "Command Code") {
+		t.Errorf("modelsRefreshNote = %q, want it to name Command Code", note)
+	}
+}
+
+func TestModuleCatalogRefreshSkipped(t *testing.T) {
+	// A module without a catalog refresher (the stub) never
+	// refreshes here, and neither does a plain custom provider.
+	reg, _ := testRegistryWithStub(t)
+	m := Model{modules: reg}
+	m.ensureModuleProviders()
+	p := m.findCustomProvider("stub")
+	if p == nil {
+		t.Fatal("no stub provider")
+	}
+	if cmd := m.refreshModuleCatalogCmdIfStale(*p); cmd != nil {
+		t.Error("refresh cmd for a module without a refresher, want nil")
+	}
+	plain := customProvider{ID: "plain", Name: "Plain", BaseURL: "http://127.0.0.1:9", APIKey: "k"}
+	if cmd := m.refreshModuleCatalogCmdIfStale(plain); cmd != nil {
+		t.Error("refresh cmd for a non-module provider, want nil")
 	}
 }

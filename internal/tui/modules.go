@@ -1,8 +1,13 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"sort"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
 // Modules (internal/module + internal/modules): the compiled-in
@@ -183,4 +188,78 @@ func (m *Model) modulesDef() []dialogSection {
 		}
 	}
 	return []dialogSection{{rows: rows}}
+}
+
+// --- the module catalog background refresh -------------------------------
+//
+// Like the custom providers' /v1/models refresh (provider.go),
+// but for a module provider: the module's own RefreshCatalog
+// (module.CatalogRefresher) fetches the server list and filters
+// the embedded catalog. The list shows at once from the embedded
+// catalog; when the fetch lands, the provider entry is rebuilt
+// from the refreshed catalog (ensureModuleProviders) and a model
+// that vanished falls back like a custom provider's. A failure
+// keeps the embedded list and the models dialog shows a note —
+// the list is never wiped and nothing crashes.
+
+// moduleCatalogRefreshMsg is the result of a background catalog
+// refresh for a module provider. gen is per provider
+// (m.refreshGen): a result superseded by a newer refresh is
+// dropped.
+type moduleCatalogRefreshMsg struct {
+	gen        int
+	providerID string
+	err        error
+}
+
+// refreshModuleCatalogCmd fetches one module provider's catalog
+// in the background (5 s timeout, like the custom refresh).
+func (m *Model) refreshModuleCatalogCmd(p customProvider, gen int) tea.Cmd {
+	if m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Provider(p.ModuleID)
+	if !ok {
+		return nil
+	}
+	refresher, ok := mod.(module.CatalogRefresher)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), modelsRefreshTimeout)
+		defer cancel()
+		err := refresher.RefreshCatalog(ctx, p.APIKey)
+		return moduleCatalogRefreshMsg{gen: gen, providerID: p.ID, err: err}
+	}
+}
+
+// refreshModuleCatalogCmdIfStale returns a background catalog
+// refresh for the module provider when its list is older than
+// the TTL and no refresh is already running for it, else nil.
+// Non-module providers and modules without a refresher never
+// refresh here.
+func (m *Model) refreshModuleCatalogCmdIfStale(p customProvider) tea.Cmd {
+	if p.ModuleID == "" || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Provider(p.ModuleID)
+	if !ok {
+		return nil
+	}
+	if _, ok := mod.(module.CatalogRefresher); !ok {
+		return nil
+	}
+	if m.refreshing == nil {
+		m.refreshing = map[string]bool{}
+	}
+	if m.refreshGen == nil {
+		m.refreshGen = map[string]int{}
+	}
+	if m.refreshing[p.ID] || !providerNeedsRefresh(p) {
+		return nil
+	}
+	m.refreshing[p.ID] = true
+	m.refreshGen[p.ID]++
+	return m.refreshModuleCatalogCmd(p, m.refreshGen[p.ID])
 }

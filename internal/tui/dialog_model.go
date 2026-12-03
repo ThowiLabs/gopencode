@@ -752,9 +752,13 @@ func (m *Model) runAction(action string) tea.Cmd {
 		// The model was just picked for a turn: refresh its
 		// provider's list in the background when stale, so a
 		// tunnel URL that changed is picked up without
-		// reopening /models.
+		// reopening /models. A module provider's catalog
+		// refreshes the same way, through the module.
 		if p := m.findCustomProvider(k.Provider); p != nil {
-			return m.refreshProviderCmdIfStale(*p)
+			if cmd := m.refreshProviderCmdIfStale(*p); cmd != nil {
+				return cmd
+			}
+			return m.refreshModuleCatalogCmdIfStale(*p)
 		}
 	case strings.HasPrefix(action, "theme:"):
 		m.theme = strings.TrimPrefix(action, "theme:")

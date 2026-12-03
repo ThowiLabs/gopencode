@@ -1,6 +1,8 @@
 package commandcode
 
 import (
+	"context"
+
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
@@ -37,6 +39,12 @@ func Register(reg *module.Registry) {
 // alpha-generate transport, and the auth methods.
 type Provider struct{}
 
+// Provider implements the module interfaces it offers.
+var (
+	_ module.ProviderModule   = Provider{}
+	_ module.CatalogRefresher = Provider{}
+)
+
 func (Provider) ID() string        { return ModuleID }
 func (Provider) Name() string      { return ModuleName }
 func (Provider) Version() string   { return WireVersion }
@@ -70,4 +78,19 @@ func (Provider) AuthMethods() []module.AuthMethod {
 // with no key.
 func (Provider) NewTransport(apiKey string, opts module.TransportOpts) (module.ChatTransport, error) {
 	return newAlphaClient(apiKey, opts), nil
+}
+
+// RefreshCatalog implements module.CatalogRefresher: it fetches
+// GET /provider/v1/models with the key and applies the list to
+// the catalog (refresh.go). A failure leaves the embedded
+// catalog untouched; the caller reports it instead of emptying
+// the list.
+func (Provider) RefreshCatalog(ctx context.Context, apiKey string) error {
+	client := newAlphaClient(apiKey, module.TransportOpts{})
+	models, err := client.FetchModels(ctx)
+	if err != nil {
+		return err
+	}
+	RefreshCatalog(models)
+	return nil
 }

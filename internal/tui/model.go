@@ -516,6 +516,39 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.applyRefreshedModels(p, msg.models, msg.modelCtx)
 		return m, nil
+	case moduleCatalogRefreshMsg:
+		// A background catalog refresh for a module provider
+		// finished. The in-flight mark clears either way; a
+		// stale result (superseded by a newer refresh) is
+		// dropped. On success the provider entry is rebuilt
+		// from the refreshed catalog (its Models and ModelCtx)
+		// and the refresh time is stamped, so the TTL leaves
+		// it alone; a selected model that vanished falls back
+		// like a custom provider's. On failure the embedded
+		// list stays and the models dialog shows a note.
+		if m.refreshing != nil {
+			delete(m.refreshing, msg.providerID)
+		}
+		if m.refreshGen == nil || msg.gen != m.refreshGen[msg.providerID] {
+			return m, nil
+		}
+		p := m.findCustomProvider(msg.providerID)
+		if p == nil {
+			return m, nil
+		}
+		if msg.err != nil {
+			p.refreshErr = msg.err.Error()
+			return m, nil
+		}
+		p.LastRefresh = time.Now()
+		p.refreshErr = ""
+		m.ensureModuleProviders()
+		if p := m.findCustomProvider(msg.providerID); p != nil {
+			if m.fixSelectionAfterRefresh(p) {
+				m.prefs.save()
+			}
+		}
+		return m, nil
 	case agentEventMsg:
 		// One event from the running agent loop (stage 2 step 1):
 		// a streamed fragment, a tool call/result, or the end of

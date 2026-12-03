@@ -474,12 +474,15 @@ func (m *Model) refreshProviderCmdIfStale(p customProvider) tea.Cmd {
 }
 
 // refreshStaleProvidersCmd returns a batch of background refreshes
-// for every stale custom provider, or nil when none is stale (or
-// all are already refreshing).
+// for every stale custom provider, plus a catalog refresh for
+// every stale module provider (refreshModuleCatalogCmdIfStale),
+// or nil when none is stale (or all are already refreshing).
 func (m *Model) refreshStaleProvidersCmd() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, p := range m.providers {
 		if cmd := m.refreshProviderCmdIfStale(p); cmd != nil {
+			cmds = append(cmds, cmd)
+		} else if cmd := m.refreshModuleCatalogCmdIfStale(p); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}

@@ -20,20 +20,40 @@ import (
 // answers /alpha/generate with a canned NDJSON stream, /alpha/whoami
 // with a canned identity, or a canned HTTP error.
 type fakeAlphaServer struct {
-	t           *testing.T
-	lastHeaders http.Header
-	lastBody    map[string]any
-	lastModel   string
-	ndjson      string
-	status      int
-	errBody     string
-	whoamiBody  string
+	t              *testing.T
+	lastHeaders    http.Header
+	lastBody       map[string]any
+	lastModel      string
+	ndjson         string
+	status         int
+	errBody        string
+	whoamiBody     string
+	modelsBody     string
+	modelsStatus   int
+	lastModelsAuth string
+	lastModelsUA   string
 }
 
 func (f *fakeAlphaServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/alpha/whoami" {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, f.whoamiBody)
+		return
+	}
+	if r.URL.Path == "/provider/v1/models" {
+		f.lastModelsAuth = r.Header.Get("Authorization")
+		f.lastModelsUA = r.Header.Get("User-Agent")
+		if f.modelsStatus != 0 {
+			w.WriteHeader(f.modelsStatus)
+			fmt.Fprint(w, f.modelsBody)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if f.modelsBody != "" {
+			fmt.Fprint(w, f.modelsBody)
+			return
+		}
+		fmt.Fprint(w, `{"data":[]}`)
 		return
 	}
 	if r.URL.Path != "/alpha/generate" {

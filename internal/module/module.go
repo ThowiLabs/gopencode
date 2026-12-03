@@ -1,6 +1,9 @@
 package module
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // ModelInfo describes one model a provider module offers: its id
 // as the user picks it (the part after "provider/"), its display
@@ -98,6 +101,16 @@ type ProviderModule interface {
 	NewTransport(apiKey string, opts TransportOpts) (ChatTransport, error)
 	// AuthMethods lists how the user can provide the key.
 	AuthMethods() []AuthMethod
+}
+
+// CatalogRefresher is implemented by provider modules whose
+// catalog can be refreshed from the server (CommandCode's GET
+// /provider/v1/models): RefreshCatalog filters the embedded
+// catalog to the ids the server returns and applies the
+// server's limits, and never empties the list on a failure —
+// the embedded catalog stands until a refresh succeeds.
+type CatalogRefresher interface {
+	RefreshCatalog(ctx context.Context, apiKey string) error
 }
 
 // Registry is the explicit list of compiled-in modules: one

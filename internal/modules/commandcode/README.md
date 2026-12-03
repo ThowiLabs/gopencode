@@ -50,6 +50,15 @@ the `x-command-code-version` header. When the code and
   translates them.
 - `auth.go` — `GET /alpha/whoami` key verification (wired into the
   paste flow in phase 4).
+- `refresh.go` — catalog background refresh (phase 4): `GET
+  /provider/v1/models` (readable with a `user_...` key) filters
+  the embedded catalog to the ids the server returns and applies
+  the server's limits and declared `reasoningEfforts`; Laguna S
+  2.1 free is kept even when the server does not list it, and a
+  failed fetch or an empty answer leaves the embedded catalog in
+  place — the list is never emptied by a network failure. The
+  TUI refreshes it in the background like the custom providers
+  (TTL 5 min, on `/models` open and on model pick).
 
 ## Auth
 
@@ -80,10 +89,11 @@ binary runs, no Node/Bun.
   `x-cmd-zdr: 1`; the effort is a global Advanced setting
   (`settings.json` `commandcode.effort`, `default` = the
   gateway's own choice), sent as `params.reasoning_effort`
-  only for a tier the model declares. Still to do: the
-  `/modules` usage view (`/alpha/billing/credits` +
-  `/alpha/billing/subscriptions`), catalog background refresh,
-  browser login.
+  only for a tier the model declares. Catalog background
+  refresh done (`GET /provider/v1/models`, TTL 5 min, list
+  never emptied on failure). Still to do: the `/modules`
+  usage view (`/alpha/billing/credits` +
+  `/alpha/billing/subscriptions`), browser login.
 
 ## Honest risks (from pi's README/docs)
 

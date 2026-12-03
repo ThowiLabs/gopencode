@@ -27,13 +27,18 @@ var embeddedModelsJSON []byte
 // debits credits with per-model multipliers, so this is not a
 // promise of zero cost (see README.md).
 type catalogModel struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Reasoning bool    `json:"reasoning"`
-	Input    []string `json:"input"`
-	Context  int      `json:"context"`
-	Output   int      `json:"output"`
-	Free     bool     `json:"free"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Reasoning bool     `json:"reasoning"`
+	Input     []string `json:"input"`
+	Context   int      `json:"context"`
+	Output    int      `json:"output"`
+	Free      bool     `json:"free"`
+	// Efforts is the server-declared reasoning tiers for this
+	// model, set only by a catalog refresh (refresh.go); nil
+	// means the shared reasoningEfforts list. A non-nil empty
+	// list means the server declared no tiers for it.
+	Efforts []string `json:"-"`
 }
 
 // reasoningEfforts are the selectable reasoning variants for a
@@ -112,8 +117,15 @@ func toConfigKey(id string) string {
 }
 
 // catalogModels returns the validated embedded catalog (empty on
-// error; see loadCatalog).
+// error; see loadCatalog) — or the refreshed catalog when a
+// server refresh has applied (refresh.go).
 func catalogModels() []catalogModel {
+	refreshedMu.RLock()
+	if refreshedCatalog != nil {
+		defer refreshedMu.RUnlock()
+		return refreshedCatalog
+	}
+	refreshedMu.RUnlock()
 	models, _ := loadCatalog()
 	return models
 }
@@ -135,7 +147,11 @@ func toModelInfo(m catalogModel) module.ModelInfo {
 		Free:          m.Free,
 	}
 	if m.Reasoning {
-		info.ReasoningEfforts = append([]string(nil), reasoningEfforts...)
+		if m.Efforts != nil {
+			info.ReasoningEfforts = append([]string(nil), m.Efforts...)
+		} else {
+			info.ReasoningEfforts = append([]string(nil), reasoningEfforts...)
+		}
 	}
 	return info
 }
@@ -154,14 +170,18 @@ func lookupModel(id string) (catalogModel, bool) {
 
 // declaresEffort reports whether the model offers this reasoning
 // tier: only reasoning models do, and only the tiers in their
-// list (the shared list below, or the server-declared one after
-// a catalog refresh). The transport sends params.reasoning_effort
+// list (the server-declared list after a catalog refresh, else
+// the shared list). The transport sends params.reasoning_effort
 // only for a declared tier.
 func (m catalogModel) declaresEffort(effort string) bool {
 	if !m.Reasoning {
 		return false
 	}
-	for _, e := range reasoningEfforts {
+	list := reasoningEfforts
+	if m.Efforts != nil {
+		list = m.Efforts
+	}
+	for _, e := range list {
 		if e == effort {
 			return true
 		}

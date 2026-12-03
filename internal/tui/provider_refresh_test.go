@@ -20,7 +20,9 @@ import (
 
 // runCmdMsgs executes a tea.Cmd and feeds every message it
 // produces back into the model (unwrapping tea.BatchMsg, which
-// refreshStaleProvidersCmd returns for several providers).
+// refreshStaleProvidersCmd returns for several providers). A
+// batch member is itself a command, so it is executed — not fed
+// to Update as a message — and its result is fed back in turn.
 func runCmdMsgs(t *testing.T, m Model, cmd tea.Cmd) Model {
 	t.Helper()
 	if cmd == nil {
@@ -30,8 +32,10 @@ func runCmdMsgs(t *testing.T, m Model, cmd tea.Cmd) Model {
 	switch b := msg.(type) {
 	case tea.BatchMsg:
 		for _, inner := range b {
-			updated, _ := m.Update(inner)
-			m = updated.(Model)
+			if inner == nil {
+				continue
+			}
+			m = runCmdMsgs(t, m, inner)
 		}
 	case nil:
 		// A batch with no commands yields no message.
@@ -292,6 +296,15 @@ func TestBackgroundRefreshKeepsListWhenEndpointHasNoModels(t *testing.T) {
 		_, _ = w.Write([]byte("<html>not json</html>"))
 	}))
 	defer srvBad.Close()
+	// The compiled-in CommandCode provider is stale too, so
+	// /models also refreshes its catalog: point it at a fast
+	// failure so the test never touches the real gateway.
+	ccSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer ccSrv.Close()
+	t.Setenv("COMMANDCODE_BASE_URL", ccSrv.URL)
 	for name, url := range map[string]string{"404": srv404.URL, "bad json": srvBad.URL} {
 		m := tempConfigModel(t)
 		m.upsertCustomProvider(customProvider{ID: "acme", Name: "Acme", BaseURL: url, Models: []string{"acme-1", "acme-2"}})

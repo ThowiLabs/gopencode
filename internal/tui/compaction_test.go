@@ -700,6 +700,8 @@ func firstOrNil(msgs []Message) any {
 
 func TestManualCompactNeedsProvider(t *testing.T) {
 	m := tempConfigModel(t)
+	// No provider: disable the compiled-in module first.
+	m.setModuleDisabled("commandcode", true)
 	m.cur().messages = longTranscript()
 	ok, cmd := m.runSlashCommand("compact")
 	if !ok {

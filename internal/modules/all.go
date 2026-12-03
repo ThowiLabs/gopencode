@@ -13,13 +13,11 @@ package modules
 
 import (
 	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/modules/commandcode"
 )
 
 // RegisterAll registers every compiled-in module, in order.
-// Phase 1: the registry machinery exists but no module is
-// compiled in yet — CommandCode registers here in phase 2, and
-// the /modules dialog lists nothing until then, exactly like a
-// build with no modules.
+// Phase 2: CommandCode is the first module.
 func RegisterAll(reg *module.Registry) {
-	// No modules yet.
+	commandcode.Register(reg)
 }

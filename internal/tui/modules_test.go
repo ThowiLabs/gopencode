@@ -251,6 +251,180 @@ func TestModuleProviderNotInAuthDef(t *testing.T) {
 	}
 }
 
+func TestModuleKeyPersistence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if got := loadModuleKey("commandcode"); got != "" {
+		t.Fatalf("loadModuleKey = %q with no file, want empty", got)
+	}
+	saveModuleKey("commandcode", "user_test-key")
+	if got := loadModuleKey("commandcode"); got != "user_test-key" {
+		t.Fatalf("loadModuleKey = %q, want user_test-key", got)
+	}
+	// Another module's key survives the save.
+	saveModuleKey("other", "user_other-key")
+	if got := loadModuleKey("commandcode"); got != "user_test-key" {
+		t.Fatalf("loadModuleKey = %q after saving another key", got)
+	}
+	// Clearing removes the entry.
+	saveModuleKey("commandcode", "")
+	if got := loadModuleKey("commandcode"); got != "" {
+		t.Fatalf("loadModuleKey = %q after clearing, want empty", got)
+	}
+	if got := loadModuleKey("other"); got != "user_other-key" {
+		t.Fatalf("loadModuleKey(other) = %q, want it kept", got)
+	}
+	// The keys file is 0600: a credential, not a setting.
+	info, err := os.Stat(moduleKeysFile())
+	if err != nil {
+		t.Fatalf("modulekeys.json not written: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("modulekeys.json perms = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestPastedKeyWinsOverEnv(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("STUB_API_KEY", "env-key")
+	saveModuleKey("stub", "pasted-key")
+	reg, _ := testRegistryWithStub(t)
+	m := Model{modules: reg}
+	m.ensureModuleProviders()
+	if got := m.providers[0].APIKey; got != "pasted-key" {
+		t.Fatalf("APIKey = %q, want the pasted key over the env key", got)
+	}
+	// Clearing the pasted key falls back to the env var.
+	saveModuleKey("stub", "")
+	m.providers[0].APIKey = ""
+	m.ensureModuleProviders()
+	if got := m.providers[0].APIKey; got != "env-key" {
+		t.Fatalf("APIKey = %q after clearing, want the env key", got)
+	}
+}
+
+func TestAuthDefModulesSection(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	reg, _ := testRegistryWithStub(t)
+	m := Model{modules: reg}
+	m.ensureModuleProviders()
+	found := false
+	for _, s := range m.authDef() {
+		if s.header != "Modules" {
+			continue
+		}
+		for _, r := range s.rows {
+			if r.action == "module-auth:stub" {
+				found = true
+				if r.detail != "paste API key" {
+					t.Fatalf("detail = %q with no key, want paste API key", r.detail)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("authDef has no Modules row for the stub provider")
+	}
+	// With a key set the row says so (never the key itself).
+	m.providers[0].APIKey = "user_x"
+	for _, s := range m.authDef() {
+		for _, r := range s.rows {
+			if r.action == "module-auth:stub" && r.detail != "key set" {
+				t.Fatalf("detail = %q with a key, want key set", r.detail)
+			}
+		}
+	}
+	// A disabled module has no auth row.
+	m.setModuleDisabled("stub", true)
+	for _, s := range m.authDef() {
+		for _, r := range s.rows {
+			if r.action == "module-auth:stub" {
+				t.Fatal("authDef lists a disabled module")
+			}
+		}
+	}
+}
+
+func TestModuleAuthSubmit(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	reg, _ := testRegistryWithStub(t)
+	m := Model{
+		modules:  reg,
+		sessions: []Session{{id: "s1", model: "stub/stub/small", mode: "build"}},
+	}
+	m.ensureModuleProviders()
+	m.openModuleAuthDialog("stub")
+	if m.dialog.kind != dialogModuleAuth {
+		t.Fatalf("dialog kind = %v, want dialogModuleAuth", m.dialog.kind)
+	}
+	// The prompt opens empty even when a key is already set.
+	if m.moduleAuthValue != "" {
+		t.Fatalf("prompt value = %q, want empty (the saved key is never shown)", m.moduleAuthValue)
+	}
+	m.moduleAuthValue = "user_pasted-key"
+	m.moduleAuthCursor = len([]rune(m.moduleAuthValue))
+	m.moduleAuthSubmit()
+	if got := loadModuleKey("stub"); got != "user_pasted-key" {
+		t.Fatalf("saved key = %q, want user_pasted-key", got)
+	}
+	if got := m.providers[0].APIKey; got != "user_pasted-key" {
+		t.Fatalf("provider APIKey = %q, want the pasted key", got)
+	}
+	if m.dialog.kind != dialogNone {
+		t.Fatalf("dialog kind = %v after submit, want it closed", m.dialog.kind)
+	}
+	// The confirmation names the module, never the key.
+	found := false
+	for _, msg := range m.sessions[0].messages {
+		if msg.Role == "system" && strings.Contains(msg.Body, "Stub API key saved") {
+			found = true
+		}
+		if strings.Contains(msg.Body, "user_pasted-key") {
+			t.Fatalf("transcript leaks the key: %q", msg.Body)
+		}
+	}
+	if !found {
+		t.Fatal("no key-saved confirmation in the transcript")
+	}
+	// Submitting empty clears the key.
+	m.openModuleAuthDialog("stub")
+	m.moduleAuthSubmit()
+	if got := loadModuleKey("stub"); got != "" {
+		t.Fatalf("saved key = %q after empty submit, want it cleared", got)
+	}
+}
+
+func TestCommandCodeRegisteredByDefault(t *testing.T) {
+	// New() registers the compiled-in CommandCode module: a
+	// fresh install lists its catalog, starting on Laguna.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m := New(t.TempDir())
+	p := m.findCustomProvider("commandcode")
+	if p == nil {
+		t.Fatal("no commandcode provider after New()")
+	}
+	if len(p.Models) != 26 || p.Models[0] != "poolside/laguna-s-2.1-free" {
+		t.Fatalf("commandcode models = %d, first = %q", len(p.Models), p.Models[0])
+	}
+	if got := p.ContextWindowFor("poolside/laguna-s-2.1-free"); got != 262144 {
+		t.Fatalf("Laguna context = %d, want 262144", got)
+	}
+	if m.cur().model != "commandcode/poolside/laguna-s-2.1-free" {
+		t.Fatalf("startup model = %q, want the Laguna default", m.cur().model)
+	}
+	// /modules lists it with its wire version.
+	m.openDialog(dialogModules)
+	found := false
+	for _, row := range m.dialogRows() {
+		if row.label == "Command Code" && strings.Contains(row.detail, "v0.52.1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("/modules rows = %v, want the Command Code row with v0.52.1", m.dialogRows())
+	}
+}
+
 func TestModulesSlashCommand(t *testing.T) {
 	reg, _ := testRegistryWithStub(t)
 	m := Model{modules: reg}

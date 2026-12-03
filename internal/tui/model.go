@@ -141,6 +141,12 @@ type Model struct {
 	// /btw prompt state (piece 5): a PromptDialog like rename.
 	btwValue  string
 	btwCursor int
+	// Module-auth prompt state (/auth paste-key flow, modules.go):
+	// the module id, the pasted key and the cursor. The saved key
+	// is never shown: the prompt always opens empty.
+	moduleAuthID     string
+	moduleAuthValue  string
+	moduleAuthCursor int
 	// Custom-provider form state (dialogCustomProvider): the
 	// form's field values/cursors/focus/error, and the fetch
 	// generation (stale fetch results are dropped).
@@ -767,6 +773,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.btwEdit(msg)
+				return m, nil
+			}
+			// The module-auth prompt is a text input like rename:
+			// typing edits the pasted key, Enter saves it, Esc
+			// cancels. The key is masked on screen.
+			if m.dialog.kind == dialogModuleAuth {
+				switch msg.String() {
+				case "esc":
+					m.closeDialog()
+					return m, nil
+				case "enter":
+					m.moduleAuthSubmit()
+					return m, nil
+				}
+				m.moduleAuthEdit(msg)
 				return m, nil
 			}
 			// The export options dialog: arrows move the focus,

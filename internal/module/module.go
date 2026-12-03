@@ -49,6 +49,10 @@ type TransportOpts struct {
 	// header) take it from here instead of minting one per
 	// request.
 	SessionID string
+	// WorkingDir is the session's working directory: transports
+	// whose envelope carries one (CommandCode's config) take it
+	// from here. "" means the process working directory.
+	WorkingDir string
 }
 
 // Module is the smallest unit the registry knows: every

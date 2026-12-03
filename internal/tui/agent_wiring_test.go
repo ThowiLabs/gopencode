@@ -624,8 +624,10 @@ func TestTitleGenCmdGuards(t *testing.T) {
 	m := tempConfigModel(t)
 	s := m.cur()
 	s.messages = []Message{{Role: "user", Body: "Fix the login bug"}}
-	// No provider: no client to ask, so nothing launches and the
-	// turn is unaffected.
+	// No provider: disable the compiled-in module, so there is
+	// no client to ask, nothing launches and the turn is
+	// unaffected.
+	m.setModuleDisabled("commandcode", true)
 	if cmd := m.titleGenCmd(s); cmd != nil {
 		t.Error("title command without a provider, want nil")
 	}
@@ -674,8 +676,9 @@ func TestTitleNotFiredWithoutProvider(t *testing.T) {
 	resetWiringState()
 	t.Cleanup(resetWiringState)
 	m := tempConfigModel(t)
-	// The default free model has no saved provider: the stage-1
-	// echo answers, no turn runs, no title is attempted.
+	// No provider: disable the compiled-in module, so the
+	// stage-1 echo answers, no turn runs, no title is attempted.
+	m.setModuleDisabled("commandcode", true)
 	m = typeText(t, m, "hello")
 	updated, _ := m.submit()
 	mm := updated.(Model)

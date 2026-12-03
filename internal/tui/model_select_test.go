@@ -28,9 +28,11 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 	m := tempConfigModel(t)
 	m = openModelsDialog(t, m)
 	view := stripANSI(render120x32(t, m))
-	for _, want := range []string{"Search models", "No models available", "connect integration"} {
+	// With no custom provider the list shows only the compiled-in
+	// CommandCode models — no fake models, no "Free" section.
+	for _, want := range []string{"Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration"} {
 		if !strings.Contains(view, want) {
-			t.Errorf("empty models view missing %q", want)
+			t.Errorf("models view missing %q", want)
 		}
 	}
 	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K"} {
@@ -38,8 +40,8 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 			t.Errorf("models view must not show %q", fake)
 		}
 	}
-	if rows := m.dialogRows(); len(rows) != 0 {
-		t.Errorf("dialogRows = %d, want 0 (empty list)", len(rows))
+	if rows := m.dialogRows(); len(rows) != 26 {
+		t.Errorf("dialogRows = %d, want 26 (the CommandCode catalog)", len(rows))
 	}
 	// With a real provider, the list shows only its models.
 	m.closeDialog()
@@ -164,16 +166,24 @@ func TestSelectedModelFallbackWhenGone(t *testing.T) {
 	if m2.cur().model != "acme/acme-1" {
 		t.Errorf("restarted model = %q, want acme/acme-1 (fallback)", m2.cur().model)
 	}
-	// With no provider at all, there is no model — and no crash.
+	// With no custom provider at all, the startup model is the
+	// compiled-in module's default — and no crash.
 	writeModelJSON(t, dir, `{"selected": {"providerID": "gone", "modelID": "model-x"}}`)
 	if err := os.Remove(filepath.Join(dir, "gopencode", "providers.json")); err != nil {
 		t.Fatal(err)
 	}
 	m3 := size120x32(t, New(t.TempDir()))
-	if m3.cur().model != "" {
-		t.Errorf("restarted model = %q, want empty (no provider)", m3.cur().model)
+	if m3.cur().model != "commandcode/poolside/laguna-s-2.1-free" {
+		t.Errorf("restarted model = %q, want the CommandCode default", m3.cur().model)
 	}
-	view := stripANSI(render120x32(t, m3))
+	// With the module disabled too there is no model at all —
+	// and no crash: the footer reads "No model".
+	saveDisabledModules([]string{"commandcode"})
+	m4 := size120x32(t, New(t.TempDir()))
+	if m4.cur().model != "" {
+		t.Errorf("restarted model = %q, want empty (module disabled)", m4.cur().model)
+	}
+	view := stripANSI(render120x32(t, m4))
 	if !strings.Contains(view, "No model") {
 		t.Errorf("footer with no model must read \"No model\":\n%s", view)
 	}

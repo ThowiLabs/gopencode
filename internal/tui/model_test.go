@@ -23,8 +23,10 @@ func render120x32(t *testing.T, m Model) string {
 }
 
 func TestHomeScreen(t *testing.T) {
-	// No providers configured: the footer shows "No model"
-	// instead of a fake model.
+	// A fresh install has the compiled-in CommandCode provider,
+	// so the footer shows its default model instead of a fake
+	// model (or "No model", which only appears when the module
+	// is disabled).
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := New("/tmp/gopencode-work")
 	view := render120x32(t, m)
@@ -35,7 +37,8 @@ func TestHomeScreen(t *testing.T) {
 	for _, want := range []string{
 		"Ask anything…",
 		"Build",
-		"No model",
+		"poolside/laguna-s-2.1-free",
+		"Command Code",
 		"shift+tab",
 		"ctrl+p",
 		"0.1.0-stage1",
@@ -189,10 +192,11 @@ func TestSlashPopup(t *testing.T) {
 		t.Error("slash popup must not show an error")
 	}
 	// Filtered: "/mod" shows only the model commands (7 in ocd:
-	// models, effort, thinking, variants, automation, btw, review).
+	// models, effort, thinking, variants, automation, btw, review)
+	// plus "/modules".
 	m = typeText(t, m, "mod")
 	view = render120x32(t, m)
-	viewHas(t, view, "/models", "/effort", "/thinking", "/variants", "/automation", "/btw", "/review")
+	viewHas(t, view, "/models", "/modules", "/effort", "/thinking", "/variants", "/automation", "/btw", "/review")
 	if strings.Contains(view, "/agents") {
 		t.Error("filtered popup must not show /agents for \"/mod\"")
 	}
@@ -203,11 +207,12 @@ func TestSlashPopup(t *testing.T) {
 		t.Errorf("slashCommands has %d entries, want 49", got)
 	}
 	// Enter accepts the highlighted command: the models dialog opens.
-	// With no provider configured it is empty: no fake models, only
-	// the option to connect a provider.
+	// With no custom provider configured it lists the compiled-in
+	// CommandCode models: no fake models, only the option to
+	// connect a provider.
 	m = press(t, m, tea.KeyEnter)
 	view = render120x32(t, m)
-	viewHas(t, view, "Search models", "No models available", "connect integration")
+	viewHas(t, view, "Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration")
 	for _, fake := range []string{"Big Pickle", "Free models", "Seaglass", "Tidepool", "OpenCode"} {
 		if strings.Contains(view, fake) {
 			t.Errorf("models dialog must not show fake model %q", fake)
@@ -255,14 +260,23 @@ func TestModelsDialog(t *testing.T) {
 	m = typeText(t, m, "/models")
 	m = press(t, m, tea.KeyEnter)
 	view := render120x32(t, m)
-	// No provider configured: the list is empty — no fake models —
-	// only the empty note and the option to connect a provider.
-	viewHas(t, view, "Search models", "No models available", "connect integration")
+	// No custom provider configured: the list shows the
+	// compiled-in CommandCode models — no fake models — and the
+	// option to connect a provider.
+	viewHas(t, view, "Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration")
 	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K"} {
 		if strings.Contains(stripANSI(view), fake) {
 			t.Errorf("models dialog must not show %q", fake)
 		}
 	}
+	// With the module disabled the list is empty again: only the
+	// empty note and the option to connect a provider.
+	m.closeDialog()
+	m.setModuleDisabled("commandcode", true)
+	m = typeText(t, m, "/models")
+	m = press(t, m, tea.KeyEnter)
+	view = render120x32(t, m)
+	viewHas(t, view, "Search models", "No models available", "connect integration")
 	// ctrl+a opens "Connect an integration" from the empty dialog.
 	m = press(t, m, tea.KeyCtrlA)
 	view = render120x32(t, m)

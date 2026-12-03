@@ -450,8 +450,15 @@ func providerNeedsRefresh(p customProvider) bool {
 
 // refreshProviderCmdIfStale returns a background refresh for the
 // provider when its list is older than the TTL and no refresh is
-// already running for it, else nil.
+// already running for it, else nil. Module providers are skipped:
+// they have no OpenAI /v1/models endpoint — their catalog is
+// embedded, and refreshing it is the module's own job (phase 4);
+// refreshing them here would only ever record a failure and show
+// a spurious "refresh failed" note in /models.
 func (m *Model) refreshProviderCmdIfStale(p customProvider) tea.Cmd {
+	if p.ModuleID != "" {
+		return nil
+	}
 	if m.refreshing == nil {
 		m.refreshing = map[string]bool{}
 	}

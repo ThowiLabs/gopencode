@@ -478,8 +478,10 @@ func TestSubmitStartsAgentLoop(t *testing.T) {
 
 func TestSubmitWithoutProviderKeepsEcho(t *testing.T) {
 	m := tempConfigModel(t)
-	// The default free model has no saved provider: no endpoint to
-	// call, so the stage-1 echo stays.
+	// No provider: disable the compiled-in module, so the
+	// default model has no endpoint to call and the stage-1
+	// echo stays.
+	m.setModuleDisabled("commandcode", true)
 	m = typeText(t, m, "hello")
 	updated, _ := m.submit()
 	mm := updated.(Model)

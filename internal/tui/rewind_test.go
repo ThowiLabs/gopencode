@@ -1028,8 +1028,10 @@ func TestRewindSummarizeUpToHereEmptyRange(t *testing.T) {
 
 func TestRewindSummarizeNeedsProvider(t *testing.T) {
 	m, ckpt, _ := rewindDialogModel(t)
-	// No provider for the session's model: no command, just the
-	// notice (like /compact without a provider).
+	// No provider for the session's model: disable the
+	// compiled-in module, then no command, just the notice (like
+	// /compact without a provider).
+	m.setModuleDisabled("commandcode", true)
 	cmd := m.rewindSummarizeCmd("from", ckpt.ID)
 	if cmd != nil {
 		t.Fatal("rewindSummarizeCmd without a provider returned a command")

@@ -63,6 +63,11 @@ func (m *Model) ensureModuleProviders() {
 				}
 			}
 		}
+		// A key pasted in /auth (modulekeys.json) wins over the
+		// env var.
+		if k := loadModuleKey(p.ID()); k != "" {
+			apiKey = k
+		}
 		if prov == nil {
 			m.providers = append(m.providers, customProvider{
 				ID: p.ID(), Name: p.Name(), ModuleID: p.ID(),

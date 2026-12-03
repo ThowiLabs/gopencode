@@ -161,7 +161,11 @@ func TestEditProviderFormSavesNewURLAndRefreshesModels(t *testing.T) {
 	if p.LastRefresh.IsZero() {
 		t.Error("LastRefresh was not stamped on the edit save")
 	}
-	// The new list is persisted (providers.json) and shown.
+	// The new list is persisted (providers.json) and shown:
+	// filter to it, since the compiled-in CommandCode catalog
+	// (26 rows) pushes a second provider below the fold. The
+	// filter replaces the title, so check for it instead of
+	// "Search models".
 	saved := loadCustomProviders()
 	if len(saved) != 1 || len(saved[0].Models) != 3 || saved[0].BaseURL != srvB.URL+"/v1" {
 		t.Errorf("saved providers = %+v, want the new URL and models", saved)
@@ -169,8 +173,9 @@ func TestEditProviderFormSavesNewURLAndRefreshesModels(t *testing.T) {
 	if saved[0].LastRefresh.IsZero() {
 		t.Error("LastRefresh was not persisted in providers.json")
 	}
+	m = typeText(t, m, "acme")
 	view := stripANSI(render120x32(t, m))
-	for _, want := range []string{"Search models", "Acme", "acme-3", "acme-new"} {
+	for _, want := range []string{"acme", "Acme", "acme-3", "acme-new"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("models view missing %q after the edit refresh", want)
 		}
@@ -302,9 +307,14 @@ func TestBackgroundRefreshKeepsListWhenEndpointHasNoModels(t *testing.T) {
 		if p.refreshErr == "" {
 			t.Errorf("%s: no refresh error recorded", name)
 		}
-		// The list is still shown, with a clear note.
+		// The list is still shown, with a clear note: filter to
+		// it, since the compiled-in CommandCode catalog (26
+		// rows) pushes a second provider below the fold. The
+		// filter replaces the title, so check for it instead of
+		// "Search models".
+		m = typeText(t, m, "acme")
 		view := stripANSI(render120x32(t, m))
-		for _, want := range []string{"acme-1", "acme-2", "Acme", "Showing saved list", "refresh failed"} {
+		for _, want := range []string{"acme", "acme-1", "acme-2", "Acme", "Showing saved list", "refresh failed"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("%s: models view missing %q:\n%s", name, want, view)
 			}

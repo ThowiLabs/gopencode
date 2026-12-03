@@ -16,7 +16,7 @@ import (
 func (m *Model) clientForProvider(p *customProvider, sessionID string) module.ChatTransport {
 	if p.ModuleID != "" && m.modules != nil {
 		if mod, ok := m.modules.Provider(p.ModuleID); ok {
-			if tr, err := mod.NewTransport(p.APIKey, module.TransportOpts{SessionID: sessionID}); err == nil {
+			if tr, err := mod.NewTransport(p.APIKey, module.TransportOpts{SessionID: sessionID, WorkingDir: m.cwd}); err == nil {
 				return tr
 			}
 		}

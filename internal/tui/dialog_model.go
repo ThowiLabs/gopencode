@@ -512,6 +512,18 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
+	if m.dialog.kind == dialogModuleAuth {
+		// The paste-key prompt has no selectable rows. The key
+		// shows masked (• per rune, same length so the cursor
+		// math holds): a pasted key must never be readable on
+		// screen, like the provider form's API key field.
+		rows := m.moduleAuthRenderRows()
+		sel := make([]int, len(rows))
+		for i := range sel {
+			sel[i] = -1
+		}
+		return rows, sel
+	}
 	if m.dialog.kind == dialogExport {
 		return m.exportRenderRowsWithMap()
 	}
@@ -652,6 +664,15 @@ func (m *Model) runAction(action string) tea.Cmd {
 		// in place, and saving re-fetches its model list.
 		if p := m.findCustomProvider(strings.TrimPrefix(action, "edit-provider:")); p != nil {
 			m.openCustomProviderEditForm(*p)
+		}
+	case strings.HasPrefix(action, "module-auth:"):
+		// The auth dialog's row for a provider module opens
+		// the paste-key prompt (modules.go): the key is saved
+		// to modulekeys.json, never shown back.
+		if m.modules != nil {
+			if mod, ok := m.modules.Provider(strings.TrimPrefix(action, "module-auth:")); ok {
+				m.openModuleAuthDialog(mod.ID())
+			}
 		}
 	case action == "settings":
 		m.openDialog(dialogSettings)
@@ -1057,6 +1078,65 @@ func (m *Model) btwSubmit() {
 	m.btwCursor = 0
 	m.closeDialog()
 	m.append(Message{Role: "system", Body: "/btw is not available in this stage-1 skeleton (visual only)."})
+}
+
+// --- module-auth prompt (/auth paste-key flow, modules.go) ---------------
+
+// openModuleAuthDialog opens the paste-key prompt for a provider
+// module. The prompt always opens empty: the saved key (when
+// there is one) is never shown back, and pasting over it replaces
+// it.
+func (m *Model) openModuleAuthDialog(id string) {
+	m.moduleAuthID = id
+	m.moduleAuthValue = ""
+	m.moduleAuthCursor = 0
+	m.dialog = Dialog{kind: dialogModuleAuth}
+}
+
+// moduleAuthEdit applies one prompt key to the pasted key (same
+// keys as rename).
+func (m *Model) moduleAuthEdit(msg tea.KeyMsg) {
+	m.moduleAuthValue, m.moduleAuthCursor = promptEdit(m.moduleAuthValue, m.moduleAuthCursor, msg)
+}
+
+// moduleAuthSubmit saves the pasted key (an empty value clears
+// it, falling back to the module's env var), refreshes the
+// provider entry from env/paste, and closes the dialog. The key
+// itself never appears in the transcript: only that it was saved
+// or cleared.
+func (m *Model) moduleAuthSubmit() {
+	id := m.moduleAuthID
+	key := strings.TrimSpace(m.moduleAuthValue)
+	saveModuleKey(id, key)
+	name := id
+	if p := m.findCustomProvider(id); p != nil {
+		name = p.Name
+		// Recompute the entry's key from env/paste (a cleared
+		// key falls back to the env var, a pasted one wins).
+		p.APIKey = ""
+	}
+	m.ensureModuleProviders()
+	m.moduleAuthValue = ""
+	m.moduleAuthCursor = 0
+	m.closeDialog()
+	if key == "" {
+		m.append(Message{Role: "system", Body: name + " API key cleared — using the environment key when set."})
+	} else {
+		m.append(Message{Role: "system", Body: name + " API key saved."})
+	}
+	m.resize()
+}
+
+// moduleAuthRenderRows builds the paste-key prompt rows: the
+// PromptDialog with the key masked (• per rune, same length so
+// the cursor math holds).
+func (m *Model) moduleAuthRenderRows() []string {
+	masked := strings.Repeat("•", len([]rune(m.moduleAuthValue)))
+	name := m.moduleAuthID
+	if p := m.findCustomProvider(m.moduleAuthID); p != nil {
+		name = p.Name
+	}
+	return m.promptDialogRows(name+" API key", "Paste API key (user_...)", masked, m.moduleAuthCursor)
 }
 
 // promptDialogRows builds a PromptDialog's rows (ocd's DialogPrompt,

@@ -284,6 +284,9 @@ func TestInboxCancelDiscardsQueue(t *testing.T) {
 // in one deliverInbox call.
 func TestInboxEchoNoProvider(t *testing.T) {
 	m := tempConfigModel(t)
+	// No provider: disable the compiled-in module, so the queued
+	// messages are answered by the stage-1 echo right away.
+	m.setModuleDisabled("commandcode", true)
 	s := m.cur()
 	s.inbox = []string{"hello", "again"}
 	if cmd := m.deliverInbox(s); cmd != nil {

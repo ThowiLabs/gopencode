@@ -240,6 +240,7 @@ const (
 	dialogRewindActions    // /rewind action menu for one checkpoint (Select, Claude Code's menu)
 	dialogRewindConfirm    // /rewind confirmation (TextDialog, plan + warnings)
 	dialogModules          // /modules list (Select, no filter; Enter toggles)
+	dialogModuleAuth       // /auth paste-key prompt (PromptDialog, like rename)
 )
 
 // dialogRow is one selectable row in a dialog.
@@ -624,6 +625,25 @@ func (m *Model) authDef() []dialogSection {
 	}
 	custom = append(custom, dialogRow{label: "Add custom provider", action: "custom-provider"})
 	def = append(def, dialogSection{header: "Custom", rows: custom})
+	// Module providers: one row each, to paste the API key
+	// (never shown back — the detail only says whether a key is
+	// set). The row's action opens the paste prompt.
+	if m.modules != nil {
+		var mods []dialogRow
+		for _, mod := range m.modules.Providers() {
+			if m.isModuleDisabled(mod.ID()) {
+				continue
+			}
+			detail := "paste API key"
+			if p := m.findCustomProvider(mod.ID()); p != nil && p.APIKey != "" {
+				detail = "key set"
+			}
+			mods = append(mods, dialogRow{label: mod.Name(), detail: detail, action: "module-auth:" + mod.ID()})
+		}
+		if len(mods) > 0 {
+			def = append(def, dialogSection{header: "Modules", rows: mods})
+		}
+	}
 	return def
 }
 

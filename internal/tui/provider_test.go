@@ -260,9 +260,14 @@ func TestCustomProviderFormFlow(t *testing.T) {
 	if _, err := os.Stat(providersFile()); err != nil {
 		t.Errorf("providers.json not written: %v", err)
 	}
-	// The models dialog shows the provider's section.
+	// The models dialog shows the provider's section: filter to
+	// it, since the compiled-in CommandCode catalog (26 rows)
+	// pushes a second provider below the fold. The filter
+	// replaces the title, so check for it instead of
+	// "Search models".
+	m = typeText(t, m, "acme")
 	view := render120x32(t, m)
-	viewHas(t, view, "Search models", "Acme", "acme-1", "acme-2", "connect integration")
+	viewHas(t, view, "acme", "Acme", "acme-1", "acme-2", "connect integration")
 	// Select the first custom model: it becomes the active model
 	// (with its provider) and is recorded as most recent.
 	rows := m.dialogRows()

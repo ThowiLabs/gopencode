@@ -272,6 +272,83 @@ func saveAdvancedSettingsDoc(doc map[string]any) {
 	_ = os.Rename(tmp, path)
 }
 
+// --- module API keys (modulekeys.json) ----------------------------------
+//
+// Keys pasted in /auth for a provider module (CommandCode): one
+// entry per module id, {"commandcode": "user_..."}. A separate
+// file from providers.json (module providers are never written
+// there) and from settings.json (a key is a credential, not a
+// setting — and settings.json is the file users paste for
+// debugging). Written 0600, atomically like the other config
+// files. A pasted key wins over the module's env var; an empty
+// key deletes the entry, falling back to the env var.
+
+func moduleKeysFile() string {
+	if d := configDir(); d != "" {
+		return filepath.Join(d, "modulekeys.json")
+	}
+	return ""
+}
+
+// loadModuleKeys reads the pasted module keys (empty when the
+// file is missing or damaged, like the other loaders).
+func loadModuleKeys() map[string]string {
+	keys := map[string]string{}
+	path := moduleKeysFile()
+	if path == "" {
+		return keys
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return keys
+	}
+	var raw map[string]string
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return keys
+	}
+	for id, key := range raw {
+		if id != "" && key != "" {
+			keys[id] = key
+		}
+	}
+	return keys
+}
+
+// loadModuleKey returns the pasted key for a module, or "".
+func loadModuleKey(id string) string {
+	return loadModuleKeys()[id]
+}
+
+// saveModuleKey stores (or, when key is "", clears) the pasted
+// key for a module. Other modules' keys survive the save.
+func saveModuleKey(id, key string) {
+	if id == "" {
+		return
+	}
+	keys := loadModuleKeys()
+	if key == "" {
+		delete(keys, id)
+	} else {
+		keys[id] = key
+	}
+	path := moduleKeysFile()
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
 // loadPermissionsMode reads the agent permissions mode ("ask" when
 // unset or invalid).
 func loadPermissionsMode() string {

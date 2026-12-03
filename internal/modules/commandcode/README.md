@@ -1,0 +1,104 @@
+# CommandCode module (Go, static)
+
+A static Go port of
+[safzanpirani/pi-commandcode-provider](https://github.com/safzanpirani/pi-commandcode-provider)
+(MIT) as a gopencode module: it talks to the CLI's own
+`POST https://api.commandcode.ai/alpha/generate` endpoint, so the
+$1/mo Go plan works (the documented `/provider/v1/*` generation
+endpoints are Pro-only and answer the Go plan with
+`upgrade_required`).
+
+Pinned source: commit
+`8d59a6ea4a95a452aeae433ca77e7e1c0f8c69de` (main, 7 commits),
+verified against CLI **0.52.1** — `WireVersion = "0.52.1"`, sent as
+the `x-command-code-version` header. When the code and
+`docs/wire-protocol.md` differ, the code wins.
+
+## What it does
+
+- `module.go` — the `ProviderModule`: id `commandcode`, name
+  "Command Code", transport `alpha-generate`.
+- `catalog.go` + `models.json` — the embedded catalog: pi's 25
+  open-weight models (code values win over the README table:
+  DeepSeek max out is 131072, not 128K) plus **Laguna S 2.1 free**
+  (`poolside/laguna-s-2.1-free`, 256k) first — it is the default
+  model. Proprietary models (claude-*, gpt-*, google/gemini-*) are
+  intentionally omitted, like pi. Laguna's output limit (65536)
+  and reasoning flag (false) are the module's assumptions: pi does
+  not list Laguna, and no published limit was found; the gateway
+  clamps `max_tokens` to the model's true limit.
+- `alpha.go` — the transport: the envelope
+  `{config, memory, taste, skills, permissionMode, params}`,
+  `stream: true` always, headers `Authorization: Bearer`,
+  `x-cli-environment: production`, `x-command-code-version`,
+  `x-session-id` (per session) and `x-cmd-zdr: 1` when ZDR is
+  enabled (phase 4).
+- `ndjson.go` — the NDJSON event parser: reasoning/text/tool-input
+  deltas, `tool-call` fallback, doubled end-event dedupe,
+  `finish-step`/`finish`, usage (inputTokens is the total input
+  including cached), error events, no-terminal-event error.
+- `translate.go` — `openai.Message` → Vercel AI SDK `ModelMessage`
+  (system messages become `params.system`; reasoning is dropped on
+  send, like pi; consecutive tool results merge into one
+  `role:"tool"` message). Phase 2 declares no tools; phase 3
+  translates them.
+- `auth.go` — `GET /alpha/whoami` key verification (wired into the
+  paste flow in phase 4).
+
+## Auth
+
+A `user_...` key from Studio (commandcode.ai/settings). Two ways,
+in this order: a key pasted in `/auth` (saved to
+`~/.config/gopencode/modulekeys.json`, mode 0600, never shown back)
+wins over the `COMMANDCODE_API_KEY` env var. No `command-code` CLI
+is installed, `~/.commandcode/auth.json` is never read, no external
+binary runs, no Node/Bun.
+
+## Phases
+
+- Phase 2 (done): catalog + auth (env + paste) + text turn with
+  reasoning, fake NDJSON server in tests, tmux capture.
+- Phase 3: tool translation + `onToolCall` live delivery,
+  `IncompleteToolCalls` never executed, retries, error
+  classification (401/402/403 `MODEL_NOT_IN_PLAN`/429/5xx),
+  stream timeouts.
+- Phase 4: ZDR, reasoning-effort selection, `/modules` usage view
+  (`/alpha/billing/credits` + `/alpha/billing/subscriptions`),
+  catalog background refresh, browser login (or documented as
+  pending if the Studio callback protocol cannot be verified).
+
+## Honest risks (from pi's README/docs)
+
+- **Undocumented endpoint.** `/alpha/generate` can change without
+  notice; a schema drift shows up as 400s until the module is
+  updated (the pinned wire version is the first thing to check).
+- **Account risk.** This uses the CLI's internal endpoint with its
+  headers. Command Code's published "API access" feature requires
+  the Pro plan; using the internal endpoint may be considered
+  outside it and could flag or rate-limit the account.
+- **Cost is reported as $0** by pi. The Go plan applies per-model
+  multipliers that do not map to per-token pricing; the real
+  balance is `GET /alpha/billing/credits` (phase 4).
+- **Reasoning is heavy.** Reasoning-heavy models can cost 10–30×
+  the input on the Go plan.
+
+## Testing
+
+No API key exists in the VM, so no test here touches the real
+gateway: `*_test.go` uses an `httptest` fake server, and the tmux
+capture runs against a local fake NDJSON server with
+`COMMANDCODE_BASE_URL=http://127.0.0.1:18080` (a testing hook that
+mirrors the CLI's `--local`; only an explicit env var enables it).
+A real-key turn can only be tested by the user on his PC: pick
+Laguna S 2.1 free in `/models` and ask anything; a 401 means the
+key is wrong, a 403 `MODEL_NOT_IN_PLAN` means the model is outside
+the plan.
+
+## Removal
+
+- Runtime, no rebuild: disable in `/modules` or in `settings.json`
+  (`modules.disabled: ["commandcode"]`) — the provider disappears
+  from `/models` and `/auth`.
+- Source, definitive: delete `internal/modules/commandcode/` + its
+  import in `internal/modules/all.go` + rebuild (phase 5 verifies
+  this).

@@ -130,7 +130,7 @@ var slashCommands = []slashCommand{
 	{"rewind", "Undo file changes back to a checkpoint"},
 	{"sessions", "Switch session"},
 	{"settings", "Open settings"},
-	{"skill", "Install a skill"},
+	{"skill", "Install a skill or the default skills (/skill seed)"},
 	{"skills", "Skills"},
 	{"stats", "Usage statistics"},
 	{"status", "View status"},

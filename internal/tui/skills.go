@@ -423,13 +423,22 @@ func installSkill(workdir, src, dest string) (string, error) {
 	return fmt.Sprintf("Installed skill %q to %s (%s).", info.ID, destLabel, destDir), nil
 }
 
-// runSkillSlash runs /skill: only "install" exists so far —
-// /skill install <id|path> [global|project] copies a skill into
-// the global skills directory (or the project's). Anything else
-// prints the usage.
+// runSkillSlash runs /skill: "install" copies a skill into the
+// global (or project) skills directory, and "seed" installs the
+// bundled default skills (the ponytail seed set) on demand —
+// including any seed skill missing from disk — and reports what
+// was installed vs already present. Anything else prints the
+// usage.
 func (m *Model) runSkillSlash(args []string) tea.Cmd {
 	var body string
-	if len(args) >= 2 && args[0] == "install" {
+	if len(args) >= 1 && args[0] == "seed" {
+		// The catalog is rebuilt from disk on every turn
+		// (skillCatalogText in the system prompt), and /skills
+		// lists from disk too, so the installed skills are
+		// visible immediately with no restart.
+		rep, err := installSeedSkills(true)
+		body = seedInstallText(rep, err)
+	} else if len(args) >= 2 && args[0] == "install" {
 		dest := "global"
 		if len(args) >= 3 {
 			dest = args[2]
@@ -440,7 +449,7 @@ func (m *Model) runSkillSlash(args []string) tea.Cmd {
 			body = msg
 		}
 	} else {
-		body = "Usage: /skill install <id|path> [global|project]\n\nCopies a skill into the global skills directory (~/.config/gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md."
+		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.config/gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
 	}
 	m.appendToSession(m.cur(), Message{Role: "system", Body: body})
 	m.resize()

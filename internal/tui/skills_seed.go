@@ -24,6 +24,15 @@ package tui
 // so tests that build a Model never touch the real config and
 // never seed. EnsureSkillsSeeded is the exported entry point for
 // main; ensureSkillsSeeded is the testable core.
+//
+// The same install is available on demand as /skill seed
+// (runSkillSlash, skills.go): it installs whatever seed skill is
+// missing from disk — including one the mark already lists, which
+// is the recovery for a seed that failed or was deleted after
+// startup — reports installed vs already present in the session,
+// and updates the mark. The catalog is rebuilt from disk on every
+// turn (skillCatalogText), so the next turn sees the skills with
+// no restart.
 
 import (
 	"embed"
@@ -139,21 +148,71 @@ func copySeedDir(srcDir, dstDir string) error {
 	})
 }
 
-// ensureSkillsSeeded installs the seed skills (and commands) that
-// are not yet recorded as installed, then records the install. It
-// does nothing when the record already carries the current seed
-// version. It never fails startup: an error is returned for the
-// caller to ignore or log, and the record is still saved for the
-// skills that did install.
-func ensureSkillsSeeded() error {
+// seedInstallReport is what an on-demand seed install did, for
+// the /skill seed transcript message: which seed skills and
+// commands arrived now, and which were already on disk.
+type seedInstallReport struct {
+	SkillsInstalled   []string
+	SkillsPresent     []string
+	CommandsInstalled []string
+	CommandsPresent   []string
+}
+
+// seedInstallText renders a seedInstallReport the way /skill
+// install reports its result: one line per group, installed
+// first, then already present, plus a warning when part of the
+// install failed. An install that changed nothing says so
+// plainly.
+func seedInstallText(rep seedInstallReport, err error) string {
+	var lines []string
+	if len(rep.SkillsInstalled) > 0 {
+		lines = append(lines, fmt.Sprintf("Installed default skills (%d): %s.", len(rep.SkillsInstalled), strings.Join(rep.SkillsInstalled, ", ")))
+	}
+	if len(rep.SkillsPresent) > 0 {
+		lines = append(lines, fmt.Sprintf("Already installed (%d): %s.", len(rep.SkillsPresent), strings.Join(rep.SkillsPresent, ", ")))
+	}
+	if len(rep.CommandsInstalled) > 0 {
+		lines = append(lines, fmt.Sprintf("Installed default commands (%d): %s.", len(rep.CommandsInstalled), strings.Join(rep.CommandsInstalled, ", ")))
+	}
+	if len(rep.CommandsPresent) > 0 {
+		lines = append(lines, fmt.Sprintf("Commands already installed (%d): %s.", len(rep.CommandsPresent), strings.Join(rep.CommandsPresent, ", ")))
+	}
+	if err != nil {
+		lines = append(lines, "Warning: "+err.Error())
+	}
+	if len(lines) == 0 {
+		return "Default skills installed: nothing to do."
+	}
+	if len(rep.SkillsInstalled) > 0 || len(rep.CommandsInstalled) > 0 {
+		lines = append(lines, "They are available immediately — no restart needed; /skills lists them.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// installSeedSkills installs the seed skills and commands, then
+// records the install. recoverMissing is the difference between
+// startup and the explicit command:
+//
+//   - false (startup, via ensureSkillsSeeded): an id already
+//     recorded in the mark is skipped — a skill the user deleted
+//     stays deleted.
+//   - true (/skill seed): an id recorded in the mark but missing
+//     from disk (no SKILL.md) is installed again — the user asked
+//     for the defaults back.
+//
+// Either way a skill already on disk is never overwritten:
+// copySeedDir only fills in missing files, so the user's edits
+// survive. The mark is updated to the current version with all
+// seed ids (a stale mark is repaired), and the first error is
+// returned — the record is still saved for the skills that did
+// install, so a later run retries the rest.
+func installSeedSkills(recoverMissing bool) (seedInstallReport, error) {
+	var rep seedInstallReport
 	cfg := configDir()
 	if cfg == "" {
-		return fmt.Errorf("skills seed: no config directory available")
+		return rep, fmt.Errorf("skills seed: no config directory available")
 	}
 	mark, _ := loadSkillsSeedMark()
-	if mark.Version >= skillsSeedVersion {
-		return nil
-	}
 	installed := map[string]bool{}
 	for _, id := range mark.Installed {
 		installed[id] = true
@@ -164,16 +223,30 @@ func ensureSkillsSeeded() error {
 	skillsBase := filepath.Join(cfg, "skills")
 	var firstErr error
 	for _, id := range seedSkillIDs() {
-		if installed[id] {
+		dst := filepath.Join(skillsBase, id)
+		_, onDiskErr := os.Stat(filepath.Join(dst, "SKILL.md"))
+		onDisk := onDiskErr == nil
+		if !recoverMissing && installed[id] {
 			continue // deleted by the user, or already installed: never recreate
 		}
-		if err := copySeedDir(filepath.Join("skills_seed", "skills", id), filepath.Join(skillsBase, id)); err != nil {
+		if recoverMissing && onDisk {
+			// Already there: fill in any missing files (never
+			// overwriting), report as present.
+			if err := copySeedDir(filepath.Join("skills_seed", "skills", id), dst); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("skills seed: could not install %q: %w", id, err)
+			}
+			installed[id] = true
+			rep.SkillsPresent = append(rep.SkillsPresent, id)
+			continue
+		}
+		if err := copySeedDir(filepath.Join("skills_seed", "skills", id), dst); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("skills seed: could not install %q: %w", id, err)
 			}
 			continue // not recorded: a later run retries it
 		}
 		installed[id] = true
+		rep.SkillsInstalled = append(rep.SkillsInstalled, id)
 	}
 	// The seed commands go to the global commands directory, one
 	// file at a time, never overwriting the user's own.
@@ -181,6 +254,7 @@ func ensureSkillsSeeded() error {
 	for _, name := range seedCommandNames() {
 		dst := filepath.Join(commandsBase, name+".toml")
 		if _, err := os.Stat(dst); err == nil {
+			rep.CommandsPresent = append(rep.CommandsPresent, name)
 			continue
 		}
 		data, err := fs.ReadFile(skillsSeedFS, filepath.Join("skills_seed", "commands", name+".toml"))
@@ -196,9 +270,13 @@ func ensureSkillsSeeded() error {
 			}
 			continue
 		}
-		if err := os.WriteFile(dst, data, 0o644); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("skills seed: could not install command %q: %w", name, err)
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("skills seed: could not install command %q: %w", name, err)
+			}
+			continue
 		}
+		rep.CommandsInstalled = append(rep.CommandsInstalled, name)
 	}
 	var ids []string
 	for id := range installed {
@@ -206,7 +284,22 @@ func ensureSkillsSeeded() error {
 	}
 	sort.Strings(ids)
 	saveSkillsSeedMark(skillsSeedMark{Version: skillsSeedVersion, Installed: ids})
-	return firstErr
+	return rep, firstErr
+}
+
+// ensureSkillsSeeded installs the seed skills (and commands) that
+// are not yet recorded as installed, then records the install. It
+// does nothing when the record already carries the current seed
+// version. It never fails startup: an error is returned for the
+// caller to log, and the record is still saved for the skills that
+// did install.
+func ensureSkillsSeeded() error {
+	mark, _ := loadSkillsSeedMark()
+	if mark.Version >= skillsSeedVersion {
+		return nil
+	}
+	_, err := installSeedSkills(false)
+	return err
 }
 
 // EnsureSkillsSeeded is the exported first-run install, called

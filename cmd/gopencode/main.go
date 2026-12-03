@@ -63,8 +63,11 @@ func main() {
 	// skills are copied once to ~/.config/gopencode/skills as
 	// normal files (a deleted skill is never recreated; see
 	// internal/tui/skills_seed.go). Best effort: a failure leaves
-	// the TUI starting anyway.
-	_ = tui.EnsureSkillsSeeded()
+	// the TUI starting anyway, but it is no longer silent — the
+	// warning below names the on-demand retry, /skill seed.
+	if err := tui.EnsureSkillsSeeded(); err != nil {
+		fmt.Fprintf(os.Stderr, "gopencode: warning: default skills could not be installed: %v (retry with /skill seed)\n", err)
+	}
 	//
 	// NewWithPersistence opens the session store and rebuilds
 	// the tab strip from the persisted sessions; SaveSessions on

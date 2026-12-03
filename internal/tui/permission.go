@@ -281,15 +281,24 @@ func (m *Model) handlePermissionKey(msg tea.KeyMsg) bool {
 	switch msg.String() {
 	case "left", "h":
 		p.sel = (p.sel - 1 + len(p.options)) % len(p.options)
+		// The panel's body lines depend on the selection
+		// ("Always allow" shows its own lines): resize the
+		// viewport for the new dock height, or the frame
+		// outgrows the terminal (screenshot 374).
+		m.resize()
 		return true
 	case "right", "l":
 		p.sel = (p.sel + 1) % len(p.options)
+		m.resize()
 		return true
 	case "enter":
 		m.resolvePermission(p.options[p.sel])
 		return true
 	case "ctrl+f":
 		p.expanded = !p.expanded
+		// Fullscreen shows the full body: same resize, the
+		// panel height changes with it.
+		m.resize()
 		return true
 	case "esc", "ctrl+c":
 		if p.expanded {

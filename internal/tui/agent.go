@@ -1536,6 +1536,12 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 			})
 		}
 		setToolBusyPhase(s, ev.toolCall, summary)
+		// The phase change can add or drop the strip's "$ cmd"
+		// detail row: resize the viewport for the new strip
+		// length, or the frame outgrows the terminal and every
+		// repaint scrolls another stale copy of the strip and
+		// the footer into view (screenshot 374).
+		m.resize()
 		return tea.Batch(next(), m.deltaRefreshCmd(s))
 	case "toolCall":
 		// The model asked for a tool: attach the call to the
@@ -1572,7 +1578,13 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 			})
 		}
 		setToolBusyPhase(s, ev.toolCall, toolCallDisplay(ev.toolCall))
-		refresh()
+		// The phase change can add or drop the strip's "$ cmd"
+		// detail row: resize the viewport for the new strip
+		// length (resize refreshes too), or the frame outgrows
+		// the terminal and every repaint scrolls another stale
+		// copy of the strip and the footer into view
+		// (screenshot 374).
+		m.resize()
 		return next()
 	case "toolResult":
 		// Fill in the tool row's result (rendered inline, like

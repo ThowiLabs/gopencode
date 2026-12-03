@@ -346,6 +346,15 @@ func wrapSpans(spans []mdSpan, width int) []string {
 	if width < 1 {
 		width = 1
 	}
+	// A tab counts as zero cells for lipgloss but up to 8 on a
+	// real terminal (see segsToCells): expand it to two spaces
+	// first, as ocd does, or a row measured as fitting wraps
+	// and scrolls the frame on every repaint.
+	for i := range spans {
+		if strings.ContainsRune(spans[i].text, '\t') {
+			spans[i].text = strings.ReplaceAll(spans[i].text, "\t", "  ")
+		}
+	}
 	type piece struct {
 		text string
 		attr mdAttr

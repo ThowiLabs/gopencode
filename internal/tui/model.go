@@ -1912,6 +1912,11 @@ func wrapText(s string, width int) []string {
 	if width < 1 {
 		width = 1
 	}
+	// Tabs count as zero cells for lipgloss but up to 8 on a
+	// real terminal (see segsToCells): expand them first, as
+	// ocd does, or a row measured as fitting wraps and scrolls
+	// the frame on every repaint.
+	s = strings.ReplaceAll(s, "\t", "  ")
 	rendered := lipgloss.NewStyle().Width(width).Render(s)
 	return strings.Split(rendered, "\n")
 }
@@ -2092,7 +2097,21 @@ func (m Model) viewSession() ([]string, int) {
 	var rows []string
 	rows = append(rows, m.tabStrip())
 	vp := m.viewport.View()
-	for _, line := range strings.Split(vp, "\n") {
+	vpLines := strings.Split(vp, "\n")
+	// The frame must never outgrow the terminal: a taller frame
+	// scrolls the alternate screen on every repaint, and the
+	// renderer's line-skipping then leaves stale copies of the
+	// status strip and the footer behind (screenshot 374). The
+	// strip and the dock never shrink for it — the transcript
+	// viewport gives up its oldest rows instead (its bottom
+	// stays visible, like the renderer's own top-drop).
+	if trim := m.viewTrim(); trim > 0 {
+		if trim > len(vpLines) {
+			trim = len(vpLines)
+		}
+		vpLines = vpLines[trim:]
+	}
+	for _, line := range vpLines {
 		rows = append(rows, "  "+line+baseSpaces(maxInt(0, w-2-lipgloss.Width(line))))
 	}
 	rows = append(rows, m.statusStrip()...)
@@ -2103,6 +2122,21 @@ func (m Model) viewSession() ([]string, int) {
 		rows = append(rows, baseSpaces(w))
 	}
 	return rows, composerTop
+}
+
+// viewTrim is how many transcript rows the session view drops
+// from the top so the frame fits the terminal exactly: the tab
+// strip (1) plus the viewport plus the status strip plus the
+// dock must be at most the terminal height. Zero in every state
+// the layout already accounts for (resize keeps the viewport
+// sized for the current strip and dock); positive only when a
+// strip or dock row appeared without a resize.
+func (m Model) viewTrim() int {
+	trim := 1 + m.viewport.Height + len(m.statusStrip()) + len(m.dockRows()) - m.height
+	if trim < 0 {
+		return 0
+	}
+	return trim
 }
 
 // tabStrip is ocd's draw_strip in the session view: the tabs plus
@@ -2264,12 +2298,14 @@ func (m Model) scrolledUp() bool {
 
 // jumpRowY is the screen row of the "Jump to latest ↓" row, or -1
 // when it is not shown (piece 10): the tab strip (1) plus the
-// transcript viewport height.
+// transcript viewport height, minus the rows the view trim drops
+// from the top of the viewport when the frame would outgrow the
+// terminal (viewTrim).
 func (m Model) jumpRowY() int {
 	if !m.scrolledUp() {
 		return -1
 	}
-	return 1 + m.viewport.Height
+	return 1 + m.viewport.Height - m.viewTrim()
 }
 
 // jumpHit reports whether (x, y) is on the "Jump to latest ↓"
@@ -2298,6 +2334,11 @@ func truncateWidth(s string, width int) string {
 	if width < 1 {
 		return ""
 	}
+	// Tabs count as zero cells for lipgloss but up to 8 on a
+	// real terminal (see segsToCells): expand them first, or a
+	// title or path measured as fitting overflows its row and
+	// wraps.
+	s = strings.ReplaceAll(s, "\t", "  ")
 	if lipgloss.Width(s) <= width {
 		return s
 	}

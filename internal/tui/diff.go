@@ -542,6 +542,22 @@ func segsToCells(segs []hlSeg) []wrapCell {
 				// black bars on the right.
 				continue
 			}
+			if r == '\t' {
+				// Same class of bug, the other way round:
+				// lipgloss counts a tab as zero cells, but
+				// the terminal advances to the next
+				// multiple of 8 — up to 8 cells. A row the
+				// app measured as fitting (a shell line of
+				// `cat` on a tab-indented Go file) wraps
+				// onto a second physical row, so the frame
+				// scrolls on every 80 ms spinner repaint
+				// and stale copies of the status strip and
+				// the footer pile up on screen (screenshot
+				// 374). ocd renders a tab as two spaces,
+				// like highlightGoLine already does.
+				cells = append(cells, wrapCell{' ', s.fg, s.italic}, wrapCell{' ', s.fg, s.italic})
+				continue
+			}
 			cells = append(cells, wrapCell{r, s.fg, s.italic})
 		}
 	}

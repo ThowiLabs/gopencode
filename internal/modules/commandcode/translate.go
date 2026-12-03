@@ -147,9 +147,23 @@ func parseToolInput(args string) any {
 }
 
 // convertTools converts the loop's declared tools to the wire
-// shape. Phase 2: text + reasoning only — no tools are declared,
-// so the model answers with text. Phase 3 fills this in (name,
-// description, input_schema per tool).
+// shape: one {name, description, input_schema} per tool. The
+// gateway rewrites input_schema to Vercel's inputSchema itself.
+// A tool with no parameters still carries an object schema (the
+// gateway rejects a null input_schema). The result is never nil:
+// the envelope needs "tools": [], not null.
 func convertTools(tools []openai.Tool) []cmdTool {
-	return []cmdTool{}
+	out := make([]cmdTool, 0, len(tools))
+	for _, t := range tools {
+		schema := t.Function.Parameters
+		if schema == nil {
+			schema = map[string]any{"type": "object"}
+		}
+		out = append(out, cmdTool{
+			Name:        t.Function.Name,
+			Description: t.Function.Description,
+			InputSchema: schema,
+		})
+	}
+	return out
 }

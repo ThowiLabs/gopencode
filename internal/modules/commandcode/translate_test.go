@@ -82,15 +82,52 @@ func TestConvertMessagesSkipsEmpty(t *testing.T) {
 	}
 }
 
-func TestConvertToolsEmptyInPhase2(t *testing.T) {
+func TestConvertTools(t *testing.T) {
 	tools := convertTools([]openai.Tool{
-		{Type: "function", Function: openai.ToolFunction{Name: "read", Description: "Read a file"}},
+		{Type: "function", Function: openai.ToolFunction{
+			Name:        "read",
+			Description: "Read a file",
+			Parameters:  map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}},
+		}},
+		{Type: "function", Function: openai.ToolFunction{Name: "shell", Description: "Run a command"}},
 	})
 	if tools == nil {
 		t.Fatal("convertTools returned nil: the envelope needs tools: [], not null")
 	}
-	if len(tools) != 0 {
-		t.Fatalf("convertTools = %d tools in phase 2, want 0 (text + reasoning only)", len(tools))
+	if len(tools) != 2 {
+		t.Fatalf("convertTools = %d tools, want 2", len(tools))
+	}
+	if tools[0].Name != "read" || tools[0].Description != "Read a file" {
+		t.Fatalf("tools[0] = %+v, want name + description", tools[0])
+	}
+	schema, ok := tools[0].InputSchema.(map[string]any)
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("tools[0].InputSchema = %#v, want the JSON Schema object", tools[0].InputSchema)
+	}
+	// A tool with no parameters still carries an object schema
+	// (the gateway rejects a null input_schema).
+	schema, ok = tools[1].InputSchema.(map[string]any)
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("tools[1].InputSchema = %#v, want the default object schema", tools[1].InputSchema)
+	}
+	// The wire shape is snake_case: marshal one tool and check
+	// the keys.
+	raw, err := json.Marshal(tools[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wire["input_schema"]; !ok {
+		t.Fatalf("wire tool = %s, want input_schema (snake_case)", raw)
+	}
+	if _, ok := wire["inputSchema"]; ok {
+		t.Fatalf("wire tool = %s, must not carry camelCase inputSchema", raw)
+	}
+	if len(convertTools(nil)) != 0 || convertTools(nil) == nil {
+		t.Fatal("convertTools(nil) must be an empty non-nil slice")
 	}
 }
 

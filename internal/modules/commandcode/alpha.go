@@ -20,14 +20,26 @@ import (
 // The /alpha/generate transport (pi's streamCommandCode in
 // index.ts, docs/wire-protocol.md): POST the envelope, read the
 // NDJSON stream, map it onto what the agent loop understands
-// (onDelta per text fragment, Response at the end).
+// (onDelta per text fragment, onToolCall the moment a call
+// completes, Response at the end).
 //
-// Phase 2: text + reasoning only — no tools are declared (see
-// convertTools), no retries, no error classification, no stream
-// timeouts beyond ctx: those arrive in phase 3, which also wires
-// onToolCall delivery. A failed HTTP status returns pi's plain
-// "Command Code <status>: <detail>" error; a stream that ends
-// without a terminal event is an error, not a partial success.
+// Retries, error classification and stream timeouts mirror
+// internal/openai/client.go: a failed attempt is retried from
+// scratch, up to 10 retries, with exponential backoff from 2 s
+// capped at 10 s per gap and jitter, honouring a Retry-After the
+// gateway sent (capped at 15 minutes). Retried failures are rate
+// limits (429), provider failures (5xx), network errors and
+// streams cut without a terminal event; auth failures (401/403),
+// quota and plan failures (402, 403 MODEL_NOT_IN_PLAN), content
+// policy, invalid requests and context overflow are not retried.
+// OnRetry is called before each retry. A failed attempt's deltas
+// were already delivered through onDelta as they arrived, so
+// after a mid-reply retry the TUI holds the failed attempt's
+// partial text plus the new attempt's: the agent loop drops the
+// partial text when it handles the retry event (see OnRetry).
+// A stream that stalls (no reply progress for the first-token or
+// idle wait) ends with the partial reply and Truncated set,
+// instead of hanging forever.
 
 // alphaBaseURL is the gateway base URL (the CLI's --local and
 // --staging variants are not relevant here).
@@ -44,16 +56,30 @@ type AlphaClient struct {
 	sessionID string
 	workingDir string
 	// zdr sends the strict zero-data-retention header (phase 4:
-	// CMD_ZDR=1 / setting; always false in phase 2).
+	// CMD_ZDR=1 / setting; always false in phase 3).
 	zdr bool
 	// baseURL overrides alphaBaseURL (tests only: a fake server).
 	baseURL string
 	// httpClient overrides http.DefaultClient (tests only).
 	httpClient *http.Client
-	// onRetry is the retry hook (module.ChatTransport). Phase 2
-	// never retries, so it is stored but never called; phase 3
-	// calls it before each retry.
+	// onRetry is the retry hook (module.ChatTransport), called
+	// before each retry.
 	onRetry func(openai.RetryEvent)
+	// maxRetries caps the retries of one stream call after the
+	// first attempt (opencode: 10). Zero means the default;
+	// negative disables retries.
+	maxRetries int
+	// retryBaseDelay is the first backoff gap (opencode: 2 s).
+	// retryMaxDelay caps one backoff gap (opencode: 10 s). Zero
+	// means the default. Tests set them small.
+	retryBaseDelay time.Duration
+	retryMaxDelay  time.Duration
+	// firstTokenTimeout caps the wait for the first chunk
+	// (opencode: 300 s); idleTimeout caps the silence between
+	// chunks once started (opencode: 120 s). Zero means the
+	// default. Tests set them small.
+	firstTokenTimeout time.Duration
+	idleTimeout       time.Duration
 }
 
 // newAlphaClient builds the transport for a key and turn options.
@@ -86,12 +112,22 @@ func (c *AlphaClient) ChatCompletionStream(ctx context.Context, req openai.ChatR
 }
 
 // ChatCompletionStreamWithToolCalls posts one /alpha/generate
-// request and streams the reply. Text deltas go to onDelta as
-// they arrive; tool calls (none are declared in phase 2, so none
-// arrive) are collected into the returned Response — onToolCall
-// is not invoked in this phase (phase 3 delivers each call the
-// moment it completes). Cancelling ctx aborts the request and
-// returns ctx.Err().
+// request and streams the reply, retrying retryable failures
+// from scratch like the OpenAI client. Text deltas go to onDelta
+// as they arrive; a tool call is delivered through onToolCall
+// the moment its input closes in the stream — before the
+// terminal event — so the caller can dispatch its execution
+// while the stream is still running (opencode's step.ts). A call
+// is delivered at most once per request: across retries of the
+// same request a call already delivered is not delivered again
+// (its key is its id, or name+arguments when it has none), so a
+// retried stream cannot double-execute it. A call whose
+// arguments are not valid, complete JSON when the stream ends is
+// never delivered: it lands in Response.IncompleteToolCalls
+// instead (see Response). onToolCall runs on the goroutine
+// reading the stream, so it must not block on the stream itself;
+// starting a goroutine per call is the intended use. Cancelling
+// ctx aborts the request and returns ctx.Err().
 func (c *AlphaClient) ChatCompletionStreamWithToolCalls(ctx context.Context, req openai.ChatRequest, onDelta func(string), onToolCall func(openai.ToolCallEvent)) (openai.Response, error) {
 	if strings.TrimSpace(c.apiKey) == "" {
 		return openai.Response{}, fmt.Errorf("No Command Code API key. Set COMMANDCODE_API_KEY or paste a key in /auth")
@@ -100,9 +136,51 @@ func (c *AlphaClient) ChatCompletionStreamWithToolCalls(ctx context.Context, req
 	if err != nil {
 		return openai.Response{}, err
 	}
+	maxRetries := c.maxRetries
+	if maxRetries == 0 {
+		maxRetries = openai.DefaultMaxRetries
+	}
+	// delivered tracks the tool calls onToolCall already got, so
+	// a retried attempt cannot deliver (and execute) the same
+	// call twice. It lives for the whole request, across
+	// attempts; each attempt still accumulates its own stream
+	// from scratch.
+	delivered := map[string]bool{}
+	for attempt := 0; ; attempt++ {
+		resp, err := c.streamOnce(ctx, body, onDelta, onToolCall, delivered)
+		if err == nil {
+			return resp, nil
+		}
+		// Cancellation is never retried.
+		if ctx.Err() != nil {
+			return openai.Response{}, ctx.Err()
+		}
+		perr, ok := err.(*openai.ProviderError)
+		if !ok || !perr.Retryable() || attempt >= maxRetries {
+			return openai.Response{}, err
+		}
+		delay := c.alphaRetryDelay(attempt, perr.RetryAfter)
+		if c.onRetry != nil {
+			c.onRetry(openai.RetryEvent{Attempt: attempt + 1, Delay: delay, RetryAt: time.Now().Add(delay), Err: perr})
+		}
+		select {
+		case <-ctx.Done():
+			return openai.Response{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// streamOnce is one POST plus one stream, with no retries: the
+// retry loop in ChatCompletionStreamWithToolCalls calls it again
+// from scratch after a retryable failure. delivered is the
+// request-wide set of tool calls onToolCall already got (see
+// ChatCompletionStreamWithToolCalls): a call delivered in an
+// earlier attempt is not delivered again.
+func (c *AlphaClient) streamOnce(ctx context.Context, body []byte, onDelta func(string), onToolCall func(openai.ToolCallEvent), delivered map[string]bool) (openai.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+alphaEndpoint, bytes.NewReader(body))
 	if err != nil {
-		return openai.Response{}, fmt.Errorf("could not reach %s: %w", c.baseURL, err)
+		return openai.Response{}, alphaNetworkError(err, c.baseURL)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/x-ndjson")
@@ -122,59 +200,216 @@ func (c *AlphaClient) ChatCompletionStreamWithToolCalls(ctx context.Context, req
 		if ctx.Err() != nil {
 			return openai.Response{}, ctx.Err()
 		}
-		return openai.Response{}, fmt.Errorf("could not reach %s: %w", c.baseURL, err)
+		return openai.Response{}, alphaNetworkError(err, c.baseURL)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		// Phase 2: pi's plain error shape. Phase 3 classifies
-		// it (auth/quota/plan/rate-limit/overload) like
-		// internal/openai/errors.go.
+		// Classify the failure (auth, rate limit, overload,
+		// quota, plan…) so the retry loop and the TUI know
+		// what it was; the server's message is kept in the
+		// error, truncated.
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		detail = bytes.TrimSpace(detail)
-		if len(detail) > 0 {
-			return openai.Response{}, fmt.Errorf("Command Code %d: %s", resp.StatusCode, string(detail))
+		return openai.Response{}, classifyAlphaError(resp.StatusCode, string(detail), resp.Header)
+	}
+
+	// The body is read in a goroutine of its own, one line at a
+	// time, so the loop below can watch three things at once: the
+	// next line, the stall timer and the caller's context. A
+	// plain ReadString here would block the loop's goroutine
+	// forever on a server that stops sending but never closes —
+	// and the stall timer is what bounds that wait. Closing done
+	// (and the body, via the defer above) unblocks the reader
+	// right away.
+	type lineResult struct {
+		line string
+		err  error
+	}
+	lines := make(chan lineResult, 16)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		defer close(lines)
+		reader := bufio.NewReader(resp.Body)
+		for {
+			line, err := reader.ReadString('\n')
+			if line != "" {
+				select {
+				case lines <- lineResult{line: line}:
+				case <-done:
+					return
+				}
+			}
+			if err != nil {
+				select {
+				case lines <- lineResult{err: err}:
+				case <-done:
+				}
+				return
+			}
 		}
-		return openai.Response{}, fmt.Errorf("Command Code %d: %s", resp.StatusCode, resp.Status)
+	}()
+	firstTokenTimeout := c.firstTokenTimeout
+	if firstTokenTimeout <= 0 {
+		firstTokenTimeout = openai.DefaultFirstTokenTimeout
+	}
+	idleTimeout := c.idleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = openai.DefaultIdleTimeout
 	}
 	parser := &ndjsonParser{}
-	reader := bufio.NewReader(resp.Body)
 	lineNumber := 0
+	// The stall timer starts generous (a cold gateway may take
+	// a while before its first chunk) and shortens to the idle
+	// timeout once the reply has started making progress. Only
+	// a line that carries reply progress — text, reasoning, a
+	// tool-input event, a finish reason — restarts the wait: a
+	// heartbeat line or an unknown event proves the connection
+	// is alive, not that the model is replying, and must not
+	// hold the turn open forever.
+	timer := time.NewTimer(firstTokenTimeout)
+	defer timer.Stop()
+	resetTimer := func(d time.Duration) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
+	}
+	started := false
+	toolCallKey := func(call openai.ToolCall) string {
+		if call.ID != "" {
+			return "id:" + call.ID
+		}
+		return "args:" + call.Function.Name + "\x00" + call.Function.Arguments
+	}
+	deliver := func(call *pendingCall) {
+		tc := call.toolCall()
+		key := toolCallKey(tc)
+		if delivered[key] {
+			// A retried attempt re-streamed this call: it
+			// is already dispatched, do not execute it
+			// twice.
+			return
+		}
+		delivered[key] = true
+		if onToolCall != nil {
+			onToolCall(openai.ToolCallEvent{
+				Call:             tc,
+				ReasoningContent: parser.reasoning.String(),
+			})
+		}
+	}
+	// endOfStream decides the outcome when the body ends: a
+	// gateway error event is classified; a terminal event means
+	// the completed turn; a tool call left pending is an
+	// incomplete call (reported, never executed) instead of a
+	// retried cut stream; anything else is a cut stream, retried
+	// from scratch.
+	endOfStream := func() (openai.Response, error) {
+		if parser.err != nil {
+			return openai.Response{}, classifyAlphaStreamError(parser.err.Error())
+		}
+		if parser.sawTerminal {
+			return parser.response()
+		}
+		if parser.hasPendingCalls() {
+			parser.failPendingAsIncomplete()
+			return parser.responsePartial("Stream ended before the tool call arguments were complete."), nil
+		}
+		return openai.Response{}, alphaCutStreamError()
+	}
 	for {
-		line, err := reader.ReadString('\n')
-		if line != "" {
-			lineNumber++
-			trimmed := strings.TrimSpace(line)
-			if trimmed != "" {
-				ev, perr := parseNDJSONLine(trimmed, lineNumber)
-				if perr != nil {
-					return openai.Response{}, perr
+		select {
+		case <-ctx.Done():
+			// Cancelled (esc): abort, so the loop reports the
+			// turn as cancelled instead of hanging on the read.
+			return openai.Response{}, ctx.Err()
+		case <-timer.C:
+			// No reply progress for the whole wait: end the
+			// turn with what arrived instead of waiting
+			// forever. A tool call left pending when the
+			// stream stalls never got its closing boundary:
+			// it is incomplete, not executable, even if its
+			// arguments look finished already.
+			parser.failPendingAsIncomplete()
+			var notice string
+			if started {
+				notice = fmt.Sprintf("Stream stalled: no data for %s — the provider may still be loading. Showing the partial reply.", idleTimeout)
+			} else {
+				notice = fmt.Sprintf("No reply from the provider after %s — it may still be loading the model.", firstTokenTimeout)
+			}
+			return parser.responsePartial(notice), nil
+		case res, ok := <-lines:
+			if !ok {
+				// The reader is gone without an error
+				// result: the stream ended.
+				return endOfStream()
+			}
+			if res.err != nil {
+				if ctx.Err() != nil {
+					return openai.Response{}, ctx.Err()
 				}
-				// Text deltas stream to the TUI as they
-				// arrive (empty fragments skipped, like the
-				// OpenAI client); the parser accumulates the
-				// full reply for the Response.
-				if typ, _ := ev["type"].(string); typ == "text-delta" {
-					if text, ok := ev["text"].(string); ok && text != "" && onDelta != nil {
+				if res.err == io.EOF {
+					// The stream ended. A line without
+					// its trailing newline still arrived
+					// above (line != ""), so this is a
+					// clean end.
+					return endOfStream()
+				}
+				return openai.Response{}, alphaNetworkError(res.err, c.baseURL)
+			}
+			line := strings.TrimRight(res.line, "\r\n")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			lineNumber++
+			ev, perr := parseNDJSONLine(strings.TrimSpace(line), lineNumber)
+			if perr != nil {
+				return openai.Response{}, alphaUnreadableEventError(perr)
+			}
+			// Reply progress is a chunk carrying text,
+			// reasoning, a tool-input event or a finish
+			// reason. An event with none of those (start,
+			// start-step, an unknown event) is real NDJSON
+			// traffic but no reply progress, so it does not
+			// restart the idle wait.
+			typ, _ := ev["type"].(string)
+			progress := false
+			switch typ {
+			case "text-delta":
+				if text, ok := ev["text"].(string); ok && text != "" {
+					progress = true
+					if onDelta != nil {
 						onDelta(text)
 					}
 				}
-				parser.handleEvent(ev)
-				if parser.err != nil {
-					return openai.Response{}, parser.err
+			case "reasoning-delta":
+				if text, ok := ev["text"].(string); ok && text != "" {
+					progress = true
 				}
+			case "tool-input-start", "tool-input-delta", "tool-input-end", "tool-call":
+				progress = true
+			case "finish-step", "finish", "error":
+				progress = true
 			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
+			if completed := parser.handleEvent(ev); completed != nil {
+				deliver(completed)
 			}
-			if ctx.Err() != nil {
-				return openai.Response{}, ctx.Err()
+			if parser.err != nil {
+				return openai.Response{}, classifyAlphaStreamError(parser.err.Error())
 			}
-			return openai.Response{}, fmt.Errorf("could not read Command Code stream: %w", err)
+			if progress {
+				started = true
+				resetTimer(idleTimeout)
+			}
+			if parser.sawTerminal {
+				return parser.response()
+			}
 		}
 	}
-	return parser.response()
 }
 
 // sessionIDOrRandom is the x-session-id header: the turn's

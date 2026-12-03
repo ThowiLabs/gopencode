@@ -59,8 +59,15 @@ type pendingCall struct {
 	complete bool
 }
 
-// handleEvent folds one decoded NDJSON event into the parser.
-func (p *ndjsonParser) handleEvent(ev map[string]any) {
+// handleEvent folds one decoded NDJSON event into the parser
+// and returns the tool call that just completed on this event,
+// if any: a call whose input closed (tool-input-end or tool-call
+// with a full object, or accumulated deltas that parse as a
+// complete JSON object). The caller delivers a returned call
+// through onToolCall the moment it completes, like the OpenAI
+// client. A call that ends with invalid JSON returns nil: it is
+// recorded incomplete and never delivered (see response).
+func (p *ndjsonParser) handleEvent(ev map[string]any) *pendingCall {
 	if p.byID == nil {
 		p.byID = map[string]*pendingCall{}
 	}
@@ -77,7 +84,7 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 	case "tool-input-start":
 		id := toolEventID(ev)
 		if id == "" {
-			return
+			return nil
 		}
 		if _, ok := p.byID[id]; !ok {
 			call := &pendingCall{id: id, name: toolEventName(ev)}
@@ -88,7 +95,7 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 		id := toolEventID(ev)
 		call, ok := p.byID[id]
 		if !ok || id == "" {
-			return
+			return nil
 		}
 		if delta, ok := ev["delta"].(string); ok {
 			call.jsonBuf.WriteString(delta)
@@ -96,7 +103,7 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 	case "tool-input-end", "tool-call":
 		id := toolEventID(ev)
 		if id == "" {
-			return
+			return nil
 		}
 		call, ok := p.byID[id]
 		if !ok {
@@ -106,6 +113,21 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 			call = &pendingCall{id: id, name: toolEventName(ev)}
 			p.byID[id] = call
 			p.calls = append(p.calls, call)
+		}
+		if call.ended {
+			// A doubled end event (tool-input-end followed
+			// by the redundant tool-call event): only a full
+			// input object on this event can still rescue a
+			// call the first end left incomplete; otherwise
+			// it is a duplicate, not delivered twice.
+			if !call.complete {
+				if input, ok := eventObject(ev, "input", "args"); ok {
+					call.input = input
+					call.complete = true
+					return call
+				}
+			}
+			return nil
 		}
 		// A full input object on the event wins over the
 		// accumulated deltas (pi prefers event.input ?? args).
@@ -120,11 +142,10 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 			}
 		}
 		call.ended = true
-		// A doubled end event (tool-input-end followed by the
-		// redundant tool-call event) re-parses the same input
-		// onto the same call: idempotent, so no dedupe set is
-		// needed here — phase 3's onToolCall delivery tracks
-		// delivered ids itself.
+		if call.complete {
+			return call
+		}
+		return nil
 	case "finish-step", "finish":
 		p.sawTerminal = true
 		if usage, ok := ev["usage"].(map[string]any); ok {
@@ -152,6 +173,7 @@ func (p *ndjsonParser) handleEvent(ev map[string]any) {
 		// text-start/end and unknown events carry no reply
 		// content: ignored.
 	}
+	return nil
 }
 
 // toolEventID resolves a tool event's call id: "id" on the
@@ -251,6 +273,49 @@ func (p *ndjsonParser) hasCalls() bool {
 	return len(p.calls) > 0
 }
 
+// hasPendingCalls reports whether a tool call was seen but its
+// input never closed (no tool-input-end / tool-call event).
+func (p *ndjsonParser) hasPendingCalls() bool {
+	for _, call := range p.calls {
+		if !call.ended {
+			return true
+		}
+	}
+	return false
+}
+
+// failPendingAsIncomplete marks every un-ended call as ended
+// without a complete input: the stream was cut or stalled before
+// a boundary closed them, so — like opencode, whose parser never
+// emits a tool-call event for them — none may execute, even one
+// whose arguments happen to look like valid JSON already.
+func (p *ndjsonParser) failPendingAsIncomplete() {
+	for _, call := range p.calls {
+		if !call.ended {
+			call.ended = true
+		}
+	}
+}
+
+// toolCall converts one assembled call to the loop's shape: the
+// arguments are the parsed input object re-encoded (or "{}" when
+// there is none — an unfinished call's partial JSON is never
+// re-sent as a string).
+func (call *pendingCall) toolCall() openai.ToolCall {
+	args, _ := json.Marshal(call.input)
+	if call.input == nil {
+		args = []byte("{}")
+	}
+	return openai.ToolCall{
+		ID:   call.id,
+		Type: "function",
+		Function: openai.FunctionCall{
+			Name:      call.name,
+			Arguments: string(args),
+		},
+	}
+}
+
 // response builds the completed turn from the parsed stream: the
 // text, the reasoning, the finished tool calls (valid, closed
 // JSON) and the unfinished ones — which were NOT executed and
@@ -264,40 +329,47 @@ func (p *ndjsonParser) response() (openai.Response, error) {
 	if !p.sawTerminal {
 		return openai.Response{}, fmt.Errorf("Command Code stream ended before a terminal event")
 	}
+	return p.buildResponse(false, ""), nil
+}
+
+// responsePartial builds the turn as it stands when the stream
+// ended early (a stall timeout, or EOF without a terminal event
+// but with a tool call pending): the text so far, the calls that
+// did complete, and the pending ones as incomplete — never
+// executed. Truncated is set and the notice explains why the
+// reply is partial.
+func (p *ndjsonParser) responsePartial(notice string) openai.Response {
+	return p.buildResponse(true, notice)
+}
+
+// buildResponse assembles the Response from the accumulated
+// stream: finished calls go to ToolCalls, unfinished ones to
+// IncompleteToolCalls.
+func (p *ndjsonParser) buildResponse(truncated bool, notice string) openai.Response {
 	resp := openai.Response{
 		Text:             p.text.String(),
 		FinishReason:     p.finishReason,
 		PromptTokens:     p.promptTokens,
 		CompletionTokens: p.completionTokens,
 		ReasoningContent: p.reasoning.String(),
+		Truncated:        truncated,
+		Notice:           notice,
 	}
 	if resp.FinishReason == "" {
 		resp.FinishReason = "stop"
 	}
 	for _, call := range p.calls {
-		args, _ := json.Marshal(call.input)
-		if call.input == nil {
-			args = []byte("{}")
-		}
-		toolCall := openai.ToolCall{
-			ID:   call.id,
-			Type: "function",
-			Function: openai.FunctionCall{
-				Name:      call.name,
-				Arguments: string(args),
-			},
-		}
 		if call.ended && call.complete {
-			resp.ToolCalls = append(resp.ToolCalls, toolCall)
+			resp.ToolCalls = append(resp.ToolCalls, call.toolCall())
 		} else {
 			// The stream ended with this call's arguments
 			// not valid, complete JSON: never executed, and
 			// the loop ends the turn naming it instead of
 			// retrying or inventing arguments.
-			resp.IncompleteToolCalls = append(resp.IncompleteToolCalls, toolCall)
+			resp.IncompleteToolCalls = append(resp.IncompleteToolCalls, call.toolCall())
 		}
 	}
-	return resp, nil
+	return resp
 }
 
 // parseNDJSONLine decodes one NDJSON line into an event object.

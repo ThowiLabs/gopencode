@@ -25,6 +25,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -124,14 +125,14 @@ func (s *stubExecutor) recorded() []openai.ToolCall {
 // two-part split itself is covered by
 // TestLoopSystemPromptTwoParts /
 // TestLoopSystemPromptOnePartWithoutInstructions.
-func collectLoop(t *testing.T, client *openai.Client, model, mode string, history []openai.Message, exec ToolExecutor) []agentEvent {
+func collectLoop(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor) []agentEvent {
 	return collectLoopWindow(t, client, model, mode, history, exec, 0)
 }
 
 // collectLoopWindow is collectLoop with an explicit context window
 // (0 = unknown): the loop's compaction budget and max_tokens
 // scale to it.
-func collectLoopWindow(t *testing.T, client *openai.Client, model, mode string, history []openai.Message, exec ToolExecutor, window int) []agentEvent {
+func collectLoopWindow(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor, window int) []agentEvent {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)

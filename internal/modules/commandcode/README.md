@@ -58,10 +58,17 @@ binary runs, no Node/Bun.
 
 - Phase 2 (done): catalog + auth (env + paste) + text turn with
   reasoning, fake NDJSON server in tests, tmux capture.
-- Phase 3: tool translation + `onToolCall` live delivery,
-  `IncompleteToolCalls` never executed, retries, error
-  classification (401/402/403 `MODEL_NOT_IN_PLAN`/429/5xx),
-  stream timeouts.
+- Phase 3 (done): tool translation (`input_schema` per tool) +
+  `onToolCall` live delivery (deduped across retries) +
+  `IncompleteToolCalls` never executed (loop-level behaviour
+  already in the agent loop) + retries (10, 2 s base, 10 s cap,
+  jitter, Retry-After, `OnRetry` hook) + error classification
+  returning `*openai.ProviderError` (401/402/403
+  `MODEL_NOT_IN_PLAN`→quota/429/5xx, never retry auth/quota/
+  plan) + stream timeouts (first token 300 s, idle 120 s).
+  Verified with a fake NDJSON server in tmux: a read + shell
+  tool round executed by the real executor, results fed back,
+  final text.
 - Phase 4: ZDR, reasoning-effort selection, `/modules` usage view
   (`/alpha/billing/credits` + `/alpha/billing/subscriptions`),
   catalog background refresh, browser login (or documented as

@@ -1,0 +1,1733 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/openai"
+)
+
+// Stage 2, step 1: the provider client + the minimal agent loop.
+//
+// The loop runs in a goroutine (a tea.Cmd only waits for its
+// events) and talks to the custom provider of the session's model
+// (internal/tui/provider.go) through internal/openai. It sends the
+// system prompt + the session's history, streams the reply into
+// the transcript, and — when the model asks for a tool call — runs
+// it and feeds the result back as a tool message, repeating until
+// the model answers with plain text.
+//
+// Step 1 has no real tools yet (read/bash land in step 2): the
+// request declares none, so a real provider answers with text.
+// The tool path is still fully wired — a tool call that arrives
+// anyway (the tests' fake server returns them) goes through
+// ToolExecutor — and step 2 hooks in at exactly one place:
+// Model.agentTools. Set it to an executor that knows "read" and
+// "shell" and the loop will call it for every tool call, with no
+// other change. Until then the default executor answers that the
+// tool is not available yet, so the model falls back to text.
+//
+// Step 2: the loop declares read and shell in the request
+// (agentToolsForMode, tools.go) and startAgentLoop builds a real
+// executor per turn with that turn's permission gate; the hook in
+// Model.agentTools stays as an override (tests set it).
+
+// maxAgentIterations caps the tool-call rounds of one turn.
+//
+// Opencode itself has NO default limit: an agent's `steps` is
+// optional config, and unset it runs until the model stops or the
+// user interrupts. Gopencode keeps a safety default in the range
+// opencode's docs suggest for agents that do real work (20–30) —
+// and, like opencode, reaching it does NOT error the turn: the
+// loop makes one final text-only request (maxStepsPrompt, no tools
+// declared) and ends with the model's summary.
+//
+// The cap is configurable (wave 5): settings.json "maxSteps"
+// (loadMaxSteps, prefs.go), changeable on the Advanced settings
+// screen, passed to runAgentLoop as maxSteps (0 = this default).
+const maxAgentIterations = 30
+
+// maxStepsPrompt is opencode's MAX_STEPS_PROMPT
+// (packages/core/src/session/runner/max-steps.ts): the message
+// appended as an assistant turn when the step limit is reached,
+// so the model summarizes in text instead of calling more tools.
+const maxStepsPrompt = `CRITICAL - MAXIMUM STEPS REACHED
+
+The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.
+
+STRICT REQUIREMENTS:
+1. Do NOT make any tool calls (no reads, writes, edits, searches, or any other tools)
+2. MUST provide a text response summarizing work done so far
+3. This constraint overrides ALL other instructions, including any user requests for edits or tool use
+
+Response must include:
+- Statement that maximum steps for this agent have been reached
+- Summary of what has been accomplished so far
+- List of any remaining tasks that were not completed
+- Recommendations for what should be done next
+
+Any attempt to use tools is a critical violation. Respond with text ONLY.`
+
+// agentPromptInfo is what the system prompt says about this run:
+// the model (opencode's "# Your Model" identity block) and the
+// environment (working directory, OS, date — opencode's env block,
+// so the model never has to guess the platform or where ~ is).
+type agentPromptInfo struct {
+	ModelName  string // display name, e.g. "auto"
+	ProviderID string // custom provider id, e.g. "auto free"
+	ModelID    string // bare model id, e.g. "auto"
+	Workdir    string // session working directory
+}
+
+// agentSystemPrompt is the system prompt for the session's agent
+// mode: the opencode prompt (agentSystemPromptBase) plus, when
+// the binary was built with one, the embedded custom instructions
+// (custom_prompt.go) as a trailing "# Custom instructions"
+// section, plus the project's instruction files (AGENTS.md /
+// CLAUDE.md, instructions.go) as a second system part —
+// opencode's system: [agent prompt, Instructions]. With no custom
+// prompt embedded (the default build) and no instruction files
+// the result is exactly the opencode prompt, byte for byte.
+//
+// The custom section also reaches task subagents: their prompt
+// (subagentSystemPrompt, tools_agent.go) is built from this
+// function, so a variant's limits bind the subagents too — and so
+// do the instruction files, since they ride on this function.
+//
+// This joined string is kept for callers that need one prompt
+// (tests, the subagent preamble); the loop sends the parts
+// separately (agentSystemPromptParts).
+func agentSystemPrompt(mode string, info agentPromptInfo) string {
+	return systemPromptWithInstructions(agentSystemPromptWithCustom(mode, info, customPromptText()), info.Workdir)
+}
+
+// agentSystemPromptParts is agentSystemPrompt split the way
+// opencode sends it (model-request.ts baseTranscript: system is
+// an array, [agent prompt, instructions], empty parts dropped):
+// the first part is the agent prompt (harness + custom
+// instructions), the second — only when the project has
+// instruction files — is the instructions block. Joined with
+// "\n\n" (systemPromptWithInstructions) the parts give exactly
+// agentSystemPrompt, so the text the model sees is unchanged;
+// only the wire shape matches opencode now: two system messages
+// instead of one.
+func agentSystemPromptParts(mode string, info agentPromptInfo) []string {
+	parts := []string{agentSystemPromptWithCustom(mode, info, customPromptText())}
+	if block := instructionsBlock(info.Workdir); block != "" {
+		parts = append(parts, block)
+	}
+	return parts
+}
+
+// agentSystemPromptBase is the opencode prompt itself, without any
+// custom instructions. It ports opencode/ocd's real prompt (assets/prompt/system/
+// default.txt + crates/oc-core/src/prompt.rs system_parts): the
+// harness prompt verbatim (with gopencode in place of OpenCode),
+// opencode's tool-guidance lines for the tools offered, the model
+// identity block, and the environment block. Build is the coding
+// agent; Plan investigates and proposes a plan without changing
+// anything (ocd's plan mode).
+//
+// One deliberate addition over opencode: a "# Tools" section that
+// lists every offered tool with its name, description and
+// parameters in text, plus the instruction to call tools through
+// native function calling and never describe commands in text or
+// emit JSON action blocks. Opencode itself carries the full tool
+// definitions only in the API tools parameter; small models behind
+// generic OpenAI-compatible endpoints ignore that parameter and
+// describe commands in text instead, so gopencode spells the tools
+// out in the prompt too — same information, both channels.
+func agentSystemPromptBase(mode string, info agentPromptInfo) string {
+	var b strings.Builder
+	b.WriteString("You are an AI agent running in gopencode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n")
+	b.WriteString("\n# Harness\n")
+	b.WriteString("- Responses are rendered as GitHub-flavored Markdown.\n")
+	b.WriteString("- Prefer parallelizing independent tool calls.\n")
+	b.WriteString(toolGuidanceLines(mode))
+	b.WriteString("\n# Your Model\n")
+	b.WriteString("- Name: " + info.ModelName + "\n")
+	b.WriteString("- Provider ID: " + info.ProviderID + "\n")
+	b.WriteString("- Model ID: " + info.ModelID + "\n")
+	b.WriteString("\n# Environment\n")
+	b.WriteString("- Working directory: " + info.Workdir + "\n")
+	b.WriteString("- Operating system: " + runtime.GOOS + "\n")
+	b.WriteString("- Date: " + time.Now().Format("2006-01-02") + "\n")
+	b.WriteString("\n# Tools\n")
+	b.WriteString("You have the following tools. Call them using native function calling with the exact names and parameters below.\n")
+	for _, tool := range agentToolsForMode(mode) {
+		fmt.Fprintf(&b, "- **%s**: %s Parameters: %s.\n", tool.Function.Name, tool.Function.Description, toolParametersText(tool))
+	}
+	b.WriteString("- To do work, call a tool. Do not describe the command in text, do not ask whether to run it, and do not emit JSON action blocks (such as {\"action\": ..., \"action_input\": ...}) or any other text format for tool calls — only native function calls execute anything.\n")
+	b.WriteString("- After each tool result, keep going until the task is done, then summarize briefly what changed.\n")
+	if mode == "plan" {
+		b.WriteString("\n# Plan mode\n")
+		b.WriteString("Investigate the user's codebase and propose a concrete plan, step by step. Do not make changes and do not run commands that modify anything: research and planning only. Use the read tool to inspect files. Answer with the plan as markdown.\n")
+	}
+	b.WriteString("\n# Communication\n")
+	b.WriteString("- Use clear file paths when referring to files.\n")
+	b.WriteString("- Keep responses clear and concise, and avoid unnecessary technical jargon.\n")
+	b.WriteString("\n# Working in codebases\n")
+	b.WriteString("- Keep changes consistent with the structure, naming, style, and patterns of the surrounding code.\n")
+	b.WriteString("- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.\n")
+	return b.String()
+}
+
+// toolGuidanceLines is opencode's ${OPENCODE_TOOL_GUIDANCE}
+// (session/system-prompt.ts render): one short guidance line per
+// offered tool that has one — shell, write and edit. The lines
+// are opencode's, verbatim; a tool that is not offered (plan
+// mode) contributes no line.
+func toolGuidanceLines(mode string) string {
+	if mode == "plan" {
+		return ""
+	}
+	return "- Prefer dedicated tools over shell commands; fall back to the shell when a tool cannot do what you need.\n" +
+		"- Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse.\n" +
+		"- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.\n" +
+		"- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.\n"
+}
+
+// toolParametersText renders one tool's parameters as compact
+// prose for the prompt's Tools section: "name (type, required) —
+// description; ...". It reads the same schema agentToolsForMode
+// declares in the API request, so the prompt and the request can
+// never disagree about a tool.
+func toolParametersText(tool openai.Tool) string {
+	params, ok := tool.Function.Parameters.(map[string]any)
+	if !ok {
+		return ""
+	}
+	props, _ := params["properties"].(map[string]any)
+	required := map[string]bool{}
+	if req, ok := params["required"].([]string); ok {
+		for _, name := range req {
+			required[name] = true
+		}
+	}
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		typ, _ := prop["type"].(string)
+		desc, _ := prop["description"].(string)
+		part := name + " (" + typ
+		if required[name] {
+			part += ", required"
+		}
+		part += ")"
+		if desc != "" {
+			// The schema descriptions already end with a period;
+			// the list adds its own, so strip it to avoid "..".
+			part += " — " + strings.TrimSuffix(desc, ".")
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ToolExecutor runs one tool call and returns its result text.
+// The result (or "error: …" when Execute returns an error) is fed
+// back to the model as the tool message, so a failing tool is
+// something the model sees and can react to, not a dead end.
+//
+// STEP 2 HOOK: implement this interface for "read" and "shell"
+// (and later tools) and assign it to Model.agentTools. The loop
+// calls Execute for every tool call the model makes; nothing else
+// needs to change.
+type ToolExecutor interface {
+	Execute(ctx context.Context, call openai.ToolCall) (string, error)
+}
+
+// unavailableToolExecutor is the step-1 executor: no tools exist
+// yet, so every call is answered with a plain-text result saying
+// so, and the model falls back to answering with text.
+type unavailableToolExecutor struct{}
+
+func (unavailableToolExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
+	return fmt.Sprintf("tool %q is not available yet in gopencode (stage 2 step 1 has no tools); answer with text instead", call.Function.Name), nil
+}
+
+// reasoningState is the replay state of one streamed round: the
+// thinking text the server sent (under the wire field it used),
+// the structured entries and the opaque state, if any. It is the
+// shape the next request replays (openai.Message carries the same
+// fields); empty when the server sent no reasoning, in which case
+// nothing is recorded or replayed.
+type reasoningState struct {
+	content string
+	field   string
+	details []json.RawMessage
+	opaque  string
+}
+
+// empty reports whether the server sent no reasoning at all.
+func (r reasoningState) empty() bool {
+	return r.content == "" && len(r.details) == 0 && r.opaque == ""
+}
+
+// reasoningFromResponse reads the replay state out of a completed
+// stream (openai.Response carries the accumulator's result).
+func reasoningFromResponse(resp openai.Response) reasoningState {
+	return reasoningState{
+		content: resp.ReasoningContent,
+		field:   resp.ReasoningField,
+		details: resp.ReasoningDetails,
+		opaque:  resp.ReasoningOpaque,
+	}
+}
+
+// agentEvent is one thing the loop reports to the TUI: a streamed
+// text fragment, a tool call (and its result), or the end of the
+// turn (done, error, cancelled). gen drops stale events from a
+// turn that was interrupted or superseded.
+type agentEvent struct {
+	gen       int
+	sessionID string
+	kind      string // "delta", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title"
+	text      string // delta: fragment; done: full reply text; title: the generated title
+	toolCall  openai.ToolCall
+	result    string  // toolResult: the tool's result text
+	err       error   // error: why the turn failed; interrupted: the denial that stopped it
+	tokens    float64 // usage: accumulated output tokens of the turn so far; done: the turn total, 0 when unknown
+	notice    string  // done: why the stream ended early ("" when clean)
+	// retry: the attempt that just failed (1-based) and the epoch
+	// ms the next attempt starts, from the client's RetryEvent.
+	retryAttempt int
+	retryAt      int64
+	// reasoning is the thinking the round's stream carried
+	// (toolCall, done): the TUI stores it for the next turn's
+	// history, so the model does not lose it between rounds and
+	// turns (see recordSessionReasoning).
+	reasoning reasoningState
+	// compacted is a compaction event: summary is the checkpoint
+	// text and compacted is how many history messages it
+	// summarized (0 when there was nothing to summarize).
+	summary   string
+	compacted int
+	// rewindSummarized is a /rewind summarize event (rewind.go):
+	// summary is the checkpoint text and [sumStart, sumEnd) is
+	// the range of history messages it replaces; sumKind is
+	// "from" (summarized from the checkpoint on) or "to"
+	// (summarized up to the checkpoint).
+	sumStart int
+	sumEnd   int
+	sumKind  string
+}
+
+// agentEventMsg carries one agent event into Update.
+type agentEventMsg struct{ ev agentEvent }
+
+// waitAgentEventCmd waits for the next event of a running turn.
+// It is re-armed after every non-terminal event; the loop's
+// goroutine sends on a buffered channel, so a turn the TUI
+// stopped listening to (interrupted) never blocks the loop.
+func waitAgentEventCmd(sessionID string, ch chan agentEvent) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return agentEventMsg{ev: agentEvent{sessionID: sessionID, kind: "cancelled"}}
+		}
+		return agentEventMsg{ev: ev}
+	}
+}
+
+// toolCallKey identifies a tool call for the loop's dispatch
+// dedupe: its id when the provider sent one, else its name and
+// arguments. Two deliveries of the same call (a retried attempt
+// re-streaming it) share the key, so the call never runs twice.
+func toolCallKey(call openai.ToolCall) string {
+	if call.ID != "" {
+		return "id:" + call.ID
+	}
+	return "args:" + call.Function.Name + "\x00" + call.Function.Arguments
+}
+
+// incompleteToolCallsError is the turn-ending error for tool
+// calls the stream left unfinished: opencode's
+// tool.input-incomplete (publish-stream-event.ts
+// INPUT_FAILURES). The finish reason distinguishes arguments
+// cut off by the output limit ("length") from arguments that
+// simply never completed; either way the calls were not
+// executed, and the message says to reissue them with complete
+// arguments instead of inventing any.
+func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) error {
+	msg := "tool.input-incomplete: tool call arguments were not completed and were not executed. Reissue the call with complete arguments."
+	if finishReason == "length" {
+		msg = "tool.input-incomplete: the tool call was not executed because the output token limit (stop reason: length) was reached before you could complete the arguments. Break large payloads into smaller tool calls and reissue the call with complete arguments."
+	}
+	var names []string
+	for _, call := range calls {
+		name := call.Function.Name
+		if call.ID != "" {
+			name += " (" + call.ID + ")"
+		}
+		if args := strings.TrimSpace(call.Function.Arguments); args != "" {
+			const excerptLimit = 512
+			if len(args) > excerptLimit {
+				args = args[:excerptLimit] + "…[truncated]"
+			}
+			name += " arguments: " + args
+		}
+		names = append(names, name)
+	}
+	return fmt.Errorf("%s (%s)", msg, strings.Join(names, "; "))
+}
+
+// runAgentLoop is the minimal agent loop (pure Go, no TUI): one
+// chat completion per round, tool calls executed and fed back
+// until the model answers with plain text. It emits events through
+// emit and returns when the turn ends (done, error or cancelled);
+// it never touches the Bubble Tea model itself — the TUI applies
+// the events in Update. sysPrompts are the turn's system parts,
+// sent as one system message each, in order — opencode's system:
+// [agent prompt, instructions] (model-request.ts baseTranscript),
+// built by the caller from agentSystemPromptParts; a single part
+// (a subagent) is one message. maxSteps caps the tool-call rounds
+// (0 = the default, maxAgentIterations).
+func runAgentLoop(ctx context.Context, client *openai.Client, model string, window int, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
+	if maxSteps <= 0 {
+		maxSteps = maxAgentIterations
+	}
+	// The compaction budget scales to the model's real window
+	// (compactionBudget): a small local window compacts early
+	// with a small keep, instead of waiting for the 170k
+	// threshold a 200k window uses.
+	threshold, keep := compactionBudget(window)
+	messages := make([]openai.Message, 0, len(history)+len(sysPrompts)+1)
+	for _, sp := range sysPrompts {
+		if sp == "" {
+			continue
+		}
+		messages = append(messages, openai.Message{Role: "system", Content: sp})
+	}
+	// sysLen is how many leading messages are system parts: the
+	// compaction paths below swap only the history after them.
+	sysLen := len(messages)
+	// The history a caller hands in is sanitized the same way
+	// as the history agentHistory builds: the task subagent
+	// starts from a single user message carrying the prompt the
+	// model gave it, and an empty prompt would 400 the
+	// subagent's first request exactly like an empty tool result
+	// 400s the parent's.
+	for i := range history {
+		if history[i].Role != "assistant" {
+			history[i].Content = nonEmptyMessageContent(history[i].Content)
+		}
+	}
+	messages = append(messages, history...)
+	// lengthStreak counts consecutive replies cut by the output
+	// token limit (finish_reason "length"): after
+	// maxLengthContinuations the turn fails instead of looping
+	// (see the length handling below). overflowAttempts counts
+	// the shrink-and-retry rounds since the last successful
+	// round, and rejectedSize is the estimated size of the
+	// first request this turn that overflowed (the shrink steps
+	// target shares of it).
+	lengthStreak := 0
+	overflowAttempts := 0
+	rejectedSize := 0
+	// turnTokens accumulates the output tokens of every round
+	// (wave 5, piece 4): the stream reports usage per request,
+	// and the strip shows the running total live ("↓ N tokens")
+	// instead of only the last round's count at the end. Only
+	// completion tokens are summed — prompt tokens re-count the
+	// whole history each round, so adding them would count the
+	// same prompt many times over.
+	turnTokens := 0
+	for iter := 0; iter < maxSteps; iter++ {
+		if err := ctx.Err(); err != nil {
+			emit(agentEvent{kind: "cancelled"})
+			return
+		}
+		// Automatic compaction (opencode's session-compaction
+		// auto trigger): when the request about to go out is
+		// near the context window, summarize the older history
+		// into a checkpoint first, so the turn continues
+		// instead of overflowing. It fires only when
+		// compaction would actually drop something: the
+		// system prompt alone can exceed a small window's
+		// threshold (a 4k window), and re-summarizing the
+		// checkpoint on every round would burn a summary
+		// request per round without shrinking anything. The
+		// loop swaps its own history and emits "compacted" so
+		// the TUI mirrors the swap in the transcript. A
+		// failed compaction — or nothing to drop — does not
+		// stop the turn: the request goes out as-is, and the
+		// overflow path below handles a rejection.
+		if estimateTokensForMessages(messages) > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
+			if newHistory, summary, dropped, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keep, window); cerr == nil && dropped > 0 {
+				messages = append(append([]openai.Message{}, messages[:sysLen]...), newHistory...)
+				emit(agentEvent{kind: "compacted", summary: summary, compacted: dropped})
+			}
+		}
+		// max_tokens is fitted to the room the prompt leaves
+		// in the window when the window is known (opencode's
+		// OutputLimit: 1% headroom, never below 1k); with no
+		// known window it keeps the 32k fallback.
+		maxTokens := 32000
+		if window > 0 {
+			maxTokens = openai.OutputLimit(&openai.ModelLimits{Context: window}, &openai.InputTokens{Estimated: estimateTokensForMessages(messages)})
+		}
+		// The request mirrors opencode's OpenAI lowering
+		// (protocols/openai-chat.ts fromRequest): max_tokens is
+		// always sent (32_000 when the model has no catalog
+		// limit) and usage is always requested on streams.
+		//
+		// The round's context: a permission denial cancels it,
+		// so a tool still waiting on the permission panel (or a
+		// shell still running) unblocks at once instead of
+		// holding the turn — opencode's stopTools. The stream
+		// itself runs on it too, so a denial mid-stream stops
+		// the request instead of dispatching more calls into a
+		// turn that is already over.
+		roundCtx, roundCancel := context.WithCancel(ctx)
+		// deniedErr is the round's first PermissionDeniedError
+		// (user reject or deny rule), if any: the turn stops
+		// on it (STEP_INTERRUPTED) instead of feeding the
+		// refusal back for the model to retry. Guarded by
+		// roundMu; read it through denied() — the fallback
+		// dispatch below runs while the execution goroutines
+		// may still be writing it.
+		var deniedErr error
+		//
+		// Streaming tool dispatch (opencode's step.ts: a
+		// tool-call event forks its execution fiber as it
+		// streams in, and each result is published as it
+		// finishes). The client's onToolCall fires the moment
+		// a call's arguments close in the stream — before
+		// [DONE] — and dispatch starts its execution right
+		// there, in parallel with the other calls of the
+		// round (only the shell serializes, inside the
+		// executor, one persistent shell per turn). Each
+		// toolResult event goes out as its call finishes, so
+		// the transcript shows results arriving one by one
+		// while the stream is still running; the tool
+		// messages for the next request are still assembled
+		// in tool_calls order, as the API requires. The
+		// dispatch itself runs on the stream goroutine (the
+		// client's callback), so roundCalls is only appended
+		// there; the execution goroutines only write
+		// roundResults, under roundMu.
+		var roundMu sync.Mutex
+		denied := func() error {
+			roundMu.Lock()
+			defer roundMu.Unlock()
+			return deniedErr
+		}
+		var roundCalls []openai.ToolCall
+		roundResults := map[int]string{}
+		var roundWg sync.WaitGroup
+		dispatch := func(call openai.ToolCall, reasoning reasoningState) {
+			idx := len(roundCalls)
+			roundCalls = append(roundCalls, call)
+			emit(agentEvent{kind: "toolCall", toolCall: call, reasoning: reasoning})
+			roundWg.Add(1)
+			go func(idx int, call openai.ToolCall) {
+				defer roundWg.Done()
+				result, execErr := exec.Execute(roundCtx, call)
+				roundMu.Lock()
+				switch {
+				case execErr != nil && IsPermissionDenied(execErr):
+					// A refusal (user reject or deny rule) stops
+					// the turn: opencode's DeclinedError →
+					// STEP_INTERRUPTED. The declined call is
+					// shown as declined, not as a tool error
+					// the model could retry, and the round
+					// context cancels the tools still pending.
+					if deniedErr == nil {
+						deniedErr = execErr
+					}
+					var deniedCall *PermissionDeniedError
+					if errors.As(execErr, &deniedCall) && deniedCall.Rule == "" {
+						result = "The user declined this tool call"
+					} else {
+						result = execErr.Error()
+					}
+					roundResults[idx] = result
+					roundMu.Unlock()
+					roundCancel()
+				case execErr != nil && IsPermissionCorrected(execErr):
+					// A rejection WITH feedback is a tool
+					// error carrying the feedback (opencode's
+					// CorrectedError): the model continues
+					// the turn with the correction instead of
+					// retrying the same call blind.
+					result = "error: " + execErr.Error()
+					roundResults[idx] = result
+					roundMu.Unlock()
+				case execErr != nil:
+					if roundCtx.Err() != nil {
+						// Cancelled because a sibling call
+						// was denied (or the turn was
+						// cancelled): opencode's "Tool
+						// execution interrupted".
+						result = "Tool execution interrupted"
+					} else {
+						result = "error: " + execErr.Error()
+					}
+					roundResults[idx] = result
+					roundMu.Unlock()
+				default:
+					roundResults[idx] = result
+					roundMu.Unlock()
+				}
+				emit(agentEvent{kind: "toolResult", toolCall: call, result: result})
+			}(idx, call)
+		}
+		// appendRoundMessages appends the round's assistant
+		// message (with its tool calls and replayed reasoning)
+		// and the tool result messages to the request history —
+		// the OpenAI API requires a tool message to follow an
+		// assistant message with tool_calls. It is used both by
+		// the normal tool-round path below and by the overflow
+		// recovery, which must keep the settled calls' results
+		// in the history before compacting.
+		appendRoundMessages := func(text string, r reasoningState) {
+			if len(roundCalls) == 0 {
+				return
+			}
+			messages = append(messages, openai.Message{Role: "assistant", Content: text, ToolCalls: roundCalls, ReasoningContent: r.content, ReasoningField: r.field, ReasoningDetails: r.details, ReasoningOpaque: r.opaque})
+			roundMu.Lock()
+			results := make([]string, len(roundCalls))
+			for i := range roundCalls {
+				results[i] = roundResults[i]
+			}
+			roundMu.Unlock()
+			for i, call := range roundCalls {
+				messages = append(messages, openai.Message{Role: "tool", Content: nonEmptyMessageContent(results[i]), ToolCallID: call.ID})
+			}
+		}
+		resp, err := client.ChatCompletionStreamWithToolCalls(roundCtx, openai.ChatRequest{
+			Model:         model,
+			Messages:      messages,
+			Tools:         agentToolsForMode(mode),
+			MaxTokens:     maxTokens,
+			StreamOptions: &openai.StreamOptions{IncludeUsage: true},
+		}, func(text string) {
+			emit(agentEvent{kind: "delta", text: text})
+		}, func(ev openai.ToolCallEvent) {
+			dispatch(ev.Call, reasoningState{
+				content: ev.ReasoningContent,
+				field:   ev.ReasoningField,
+				details: ev.ReasoningDetails,
+				opaque:  ev.ReasoningOpaque,
+			})
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				emit(agentEvent{kind: "cancelled"})
+				return
+			}
+			// A stream failure after calls were already
+			// dispatched (opencode's step joins its tool
+			// fibers before deciding the outcome): let the
+			// running tools settle, so their results reach
+			// the transcript before the error does. A tool
+			// waiting on permission unblocks when the user
+			// answers or cancels the turn (esc closes the
+			// gate), so this cannot hang past that. A
+			// denial aborts the stream through roundCtx: the
+			// failure here is the cancelled request, not a
+			// provider error — the turn is interrupted,
+			// not errored.
+			roundWg.Wait()
+			roundCancel()
+			if denied := denied(); denied != nil {
+				emit(agentEvent{kind: "interrupted", err: denied})
+				return
+			}
+			// Context overflow (opencode compacts on overflow):
+			// the request was too long for the model's window.
+			// Each retry shrinks the request further — first
+			// a compaction with a smaller keep, then the
+			// progressive transcript levels, then a clip of a
+			// single giant tool result — targeting opencode's
+			// SHRINK_STEPS shares of the first rejected
+			// request's size. Only when all four steps still
+			// overflow does the turn end with a clear error.
+			// The round's settled calls keep their results in
+			// the history first, so no call is left without
+			// its result and the retry still sees what the
+			// tools returned.
+			if isOverflowError(err) {
+				if rejectedSize == 0 {
+					rejectedSize = estimateTokensForMessages(messages)
+				}
+				if overflowAttempts >= maxOverflowRecoveries {
+					emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request is still too long for this model's context window after compacting the conversation %d times. Shorten the conversation or switch models.", maxOverflowRecoveries)})
+					return
+				}
+				appendRoundMessages(resp.Text, reasoningFromResponse(resp))
+				step := overflowShrinkSteps[overflowAttempts]
+				target := int(float64(rejectedSize) * step)
+				keepStep := int(float64(keep) * step)
+				// A tiny keep floor keeps the tail usable
+				// for real windows, but it must never
+				// exceed the keep itself: a keep of 20
+				// tokens compacts to 20, not 256.
+				if floor := min(256, keep); keepStep < floor {
+					keepStep = floor
+				}
+				newMessages, summary, dropped, changed, cerr := recoverFromOverflow(ctx, client, model, messages, sysLen, window, threshold, keepStep, target)
+				if !changed {
+					if cerr != nil {
+						emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request exceeded this model's context window and compacting the conversation failed (%v)", cerr)})
+					} else {
+						emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request exceeded this model's context window and there is nothing left to compact: %w", err)})
+					}
+					return
+				}
+				messages = newMessages
+				overflowAttempts++
+				// A levels-only shrink has no transcript
+				// mirror (the transcript keeps the full tool
+				// outputs for display); only a real
+				// compaction emits the event.
+				if dropped > 0 {
+					emit(agentEvent{kind: "compacted", summary: summary, compacted: dropped})
+				}
+				continue
+			}
+			emit(agentEvent{kind: "error", err: err})
+			return
+		}
+		// A round completed: a later overflow in this turn gets
+		// a fresh shrink ladder.
+		overflowAttempts, rejectedSize = 0, 0
+		// The round reported usage: accumulate it into the
+		// turn total and report it live, so the strip shows the
+		// running count ("↓ N tokens") while the turn is still
+		// going. A server that sends no usage reports 0 and
+		// nothing is shown (busy.go only renders it when > 0).
+		if resp.CompletionTokens > 0 {
+			turnTokens += resp.CompletionTokens
+			emit(agentEvent{kind: "usage", tokens: float64(turnTokens)})
+		}
+		if len(resp.IncompleteToolCalls) > 0 {
+			// Opencode's tool.input-incomplete
+			// (publish-stream-event.ts INPUT_FAILURES): the
+			// stream ended with these calls' arguments not
+			// valid, complete JSON, so they were never
+			// executed — and they are not retried, nor are
+			// arguments invented for them. The turn ends
+			// with an error naming them, after the calls
+			// that did run have settled.
+			roundWg.Wait()
+			roundCancel()
+			if ctx.Err() != nil {
+				emit(agentEvent{kind: "cancelled"})
+				return
+			}
+			if denied := denied(); denied != nil {
+				emit(agentEvent{kind: "interrupted", err: denied})
+				return
+			}
+			emit(agentEvent{kind: "error", err: incompleteToolCallsError(resp.IncompleteToolCalls, resp.FinishReason)})
+			return
+		}
+		// Fallback: a call the completed response carries
+		// that the stream never dispatched (a client path
+		// that returned without a closing boundary) is
+		// dispatched now, as the old loop did after [DONE],
+		// rather than dropped. A call already dispatched
+		// — including one delivered in an earlier, retried
+		// attempt — is skipped by its id (or name+arguments
+		// when it has none), so it never runs twice.
+		for _, call := range resp.ToolCalls {
+			if denied() != nil {
+				// The turn is already stopping on a denial:
+				// run no more tools of this round.
+				break
+			}
+			dispatched := false
+			for _, done := range roundCalls {
+				if toolCallKey(done) == toolCallKey(call) {
+					dispatched = true
+					break
+				}
+			}
+			if !dispatched {
+				dispatch(call, reasoningFromResponse(resp))
+			}
+		}
+		roundWg.Wait()
+		roundCancel()
+		if err := ctx.Err(); err != nil {
+			emit(agentEvent{kind: "cancelled"})
+			return
+		}
+		if denied := denied(); denied != nil {
+			// A call was refused: opencode's STEP_INTERRUPTED.
+			// The turn stops here — no further rounds, no
+			// retry of the refused call, and the refusal is
+			// never fed back as a tool message, so the model
+			// cannot see it and retry the same call. The
+			// calls that did finish keep their results in
+			// the transcript (their toolResult events already
+			// went out); the denied call shows as declined.
+			emit(agentEvent{kind: "interrupted", err: denied})
+			return
+		}
+		if len(roundCalls) > 0 {
+			// The assistant turn that made the calls goes back
+			// into the history with its calls, so the next
+			// request (and the next turn's history) carries
+			// them — the OpenAI API requires a tool message to
+			// follow an assistant message with tool_calls. Its
+			// reasoning goes back with it, so the next round's
+			// request replays it (opencode's
+			// lowerAssistantMessage): a reasoning model must
+			// not lose its thinking between rounds. With no
+			// reasoning the fields stay empty and the message
+			// is exactly as before. A tool round is progress:
+			// it breaks a streak of length truncations.
+			appendRoundMessages(resp.Text, reasoningFromResponse(resp))
+			lengthStreak = 0
+			continue
+		}
+		// Output limit (opencode's runner/llm.ts
+		// CONTINUE_AFTER_OUTPUT_LIMIT): the reply was cut by
+		// the output token limit, so the turn does not end —
+		// the partial reply stays in the history and a
+		// continuation prompt asks the model to pick up where
+		// it stopped. The "continued" event tells the TUI to
+		// start a fresh assistant message for the resumed
+		// text, so it does not merge into the truncated one.
+		// After maxLengthContinuations consecutive truncations
+		// the turn fails with a clear error instead of
+		// looping.
+		if resp.FinishReason == "length" {
+			lengthStreak++
+			if lengthStreak >= maxLengthContinuations {
+				roundCancel()
+				emit(agentEvent{kind: "error", err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+				return
+			}
+			messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ReasoningContent: resp.ReasoningContent, ReasoningField: resp.ReasoningField, ReasoningDetails: resp.ReasoningDetails, ReasoningOpaque: resp.ReasoningOpaque})
+			messages = append(messages, openai.Message{Role: "user", Content: continueAfterOutputLimit})
+			roundCancel()
+			emit(agentEvent{kind: "continued"})
+			continue
+		}
+		roundCancel()
+		emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp)})
+		return
+	}
+	// The round cap is reached: opencode's final step
+	// (runner/llm.ts + max-steps.ts). The tools are taken away —
+	// this request declares none, so the model cannot call any —
+	// and the max-steps prompt is appended as an assistant
+	// message, so the model summarizes in text and the turn ends
+	// with a done instead of an error. Only a failure of this
+	// last request (or an empty reply from it) is an error, and
+	// it says so plainly.
+	messages = append(messages, openai.Message{Role: "assistant", Content: maxStepsPrompt})
+	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
+		Model:         model,
+		Messages:      messages,
+		MaxTokens:     32000,
+		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
+	}, func(text string) {
+		emit(agentEvent{kind: "delta", text: text})
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			emit(agentEvent{kind: "cancelled"})
+			return
+		}
+		emit(agentEvent{kind: "error", err: fmt.Errorf("agent reached the maximum of %d tool rounds without a final answer (maximum steps reached): %w", maxSteps, err)})
+		return
+	}
+	if strings.TrimSpace(resp.Text) == "" {
+		emit(agentEvent{kind: "error", err: fmt.Errorf("agent stopped after %d tool rounds without a final answer (maximum steps reached)", maxSteps)})
+		return
+	}
+	turnTokens += resp.CompletionTokens
+	emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp)})
+}
+
+// --- TUI wiring ------------------------------------------------------------
+
+// providerForModel finds the custom provider of a session model id
+// ("provider/model", the shape sessionIDForKey builds): the saved
+// provider whose id is the part before "/" and whose model list
+// contains the part after it. The free models ("opencode/…") have
+// no saved provider, so they never match.
+func (m *Model) providerForModel(modelID string) (*customProvider, bool) {
+	i := strings.Index(modelID, "/")
+	if i < 0 {
+		return nil, false
+	}
+	provID, id := modelID[:i], modelID[i+1:]
+	for j := range m.providers {
+		if m.providers[j].ID != provID {
+			continue
+		}
+		for _, mid := range m.providers[j].Models {
+			if mid == id {
+				p := m.providers[j]
+				return &p, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// sessionReasoning keeps, per session id, the reasoning of each
+// assistant message in the transcript, in transcript order:
+// entries[i] belongs to the i-th assistant message. The
+// transcript itself (tui.Message) has no reasoning field, so the
+// replay state lives here until the session store lands. It is
+// only touched from Update — handleAgentEvent records it,
+// agentHistory reads it — never from the loop goroutine, so no
+// locking. Entries are only stored for reasoning the server
+// actually sent; a session with no reasoning model has no entry
+// at all. (Entries of a deleted session are not reclaimed yet:
+// that cleanup belongs with session deletion, in session.go.)
+var sessionReasoning = map[string][]reasoningState{}
+
+// assistantMessageIndex returns the position of msg among the
+// assistant messages of s (0-based), or -1 when msg is not one of
+// the session's messages. Empty assistant messages count: they
+// are skipped by agentHistory but still occupy a position, so the
+// stored entries stay aligned with the transcript.
+func assistantMessageIndex(s *Session, msg *Message) int {
+	idx := 0
+	for i := range s.messages {
+		if s.messages[i].Role != "assistant" {
+			continue
+		}
+		if &s.messages[i] == msg {
+			return idx
+		}
+		idx++
+	}
+	return -1
+}
+
+// recordSessionReasoning stores the reasoning of one assistant
+// message of a session (see sessionReasoning), at its
+// assistant-message index. Empty reasoning is never stored, and
+// an index < 0 stores nothing.
+func recordSessionReasoning(s *Session, idx int, r reasoningState) {
+	if s == nil || idx < 0 || r.empty() {
+		return
+	}
+	entries := sessionReasoning[s.id]
+	for len(entries) <= idx {
+		entries = append(entries, reasoningState{})
+	}
+	entries[idx] = r
+	sessionReasoning[s.id] = entries
+}
+
+// nonEmptyMessageContent is the second layer of the llama.cpp
+// guard (the first is the executor normalizing empty tool
+// results to emptyToolResult): no non-assistant message may
+// reach the wire with empty content, because llama.cpp rejects
+// the whole request with 400 and the client's
+// `json:"content,omitempty"` drops the field entirely. It covers
+// tool results saved before the executor fix (a persisted
+// session can still carry an empty tool Detail), the task
+// subagent's prompt, and any future non-assistant content that
+// arrives empty — user messages included, even though submit()
+// never lets one through today. Assistant messages are never
+// passed through it: an assistant message with tool_calls and
+// no text is a valid OpenAI shape, and llama.cpp only requires
+// content on non-assistant messages.
+func nonEmptyMessageContent(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return emptyToolResult
+	}
+	return s
+}
+
+// agentHistory builds the chat history for a turn from the
+// session's in-memory transcript (SQLite persistence lands in
+// step 3; until then the transcript IS the history). User and
+// assistant text map straight across; tool rows map to tool
+// messages with their call id, so the model sees what its tools
+// returned. Rows that cannot map are skipped: a tool row without
+// a call id (the stage-1 sample transcript has none) and an
+// assistant row with neither text nor calls.
+func (m Model) agentHistory(s *Session) []openai.Message {
+	var out []openai.Message
+	assistantIdx := 0
+	for _, msg := range s.messages {
+		switch msg.Role {
+		case "user":
+			out = append(out, openai.Message{Role: "user", Content: nonEmptyMessageContent(msg.Body)})
+		case "compaction":
+			// A checkpoint from an earlier compaction: it goes
+			// back as a user message carrying the summary, so
+			// the model resumes with the condensed context
+			// (opencode's <conversation-checkpoint>).
+			out = append(out, openai.Message{Role: "user", Content: checkpointMessageContent(msg.Detail)})
+		case "assistant":
+			// The index counts every assistant message,
+			// including the empty ones skipped below, so it
+			// stays aligned with sessionReasoning (see
+			// assistantMessageIndex).
+			idx := assistantIdx
+			assistantIdx++
+			if msg.Body == "" && len(msg.toolCalls) == 0 {
+				continue
+			}
+			outMsg := openai.Message{Role: "assistant", Content: msg.Body, ToolCalls: msg.toolCalls}
+			// Replay the reasoning this message's round
+			// carried, when the server sent any: the model
+			// keeps its thinking across turns of the session.
+			if entries := sessionReasoning[s.id]; idx < len(entries) {
+				r := entries[idx]
+				outMsg.ReasoningContent = r.content
+				outMsg.ReasoningField = r.field
+				outMsg.ReasoningDetails = r.details
+				outMsg.ReasoningOpaque = r.opaque
+			}
+			out = append(out, outMsg)
+		case "tool":
+			if msg.toolCallID == "" {
+				continue
+			}
+			out = append(out, openai.Message{Role: "tool", Content: nonEmptyMessageContent(msg.Detail), ToolCallID: msg.toolCallID})
+		}
+	}
+	return out
+}
+
+// modelNameFor is modelName for any session, not just the active
+// one (agent events arrive for background tabs too).
+func (m Model) modelNameFor(s *Session) string {
+	if k, ok := m.lookupKnownModel(prefsKeyForSession(s.model)); ok {
+		return k.name
+	}
+	if i := strings.Index(s.model, "/"); i >= 0 {
+		return s.model[i+1:]
+	}
+	return s.model
+}
+
+// sessionByID returns the session with this id, or nil.
+func (m *Model) sessionByID(id string) *Session {
+	for i := range m.sessions {
+		if m.sessions[i].id == id {
+			return &m.sessions[i]
+		}
+	}
+	return nil
+}
+
+// startAgentLoop starts a turn for the active session against its
+// custom provider, or returns nil when the session's model has no
+// provider (the free models: submit falls back to the stage-1
+// echo). It marks the session running — the status strip shows the
+// "Waiting for <model>…" spinner — appends the empty assistant
+// message the deltas will fill, and launches the loop goroutine.
+// The returned command waits for the first event; Update re-arms
+// it after every event until the turn ends.
+func (m *Model) startAgentLoop() tea.Cmd {
+	return m.startAgentLoopFor(m.cur())
+}
+
+// startAgentLoopFor starts a turn for the given session, which is
+// not necessarily the active one: a steered inbox turn
+// (deliverInbox in inbox.go) starts on the session that queued
+// it, even when the user switched tabs while its turn ran.
+func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
+	p, ok := m.providerForModel(s.model)
+	if !ok {
+		return nil
+	}
+	if m.agentChans == nil {
+		m.agentChans = map[string]chan agentEvent{}
+	}
+	if m.agentCancel == nil {
+		m.agentCancel = map[string]context.CancelFunc{}
+	}
+	if m.agentGen == nil {
+		m.agentGen = map[string]int{}
+	}
+	if m.agentPermGate == nil {
+		m.agentPermGate = map[string]*permissionGate{}
+	}
+	m.agentGen[s.id]++
+	gen := m.agentGen[s.id]
+	ctx, cancel := context.WithCancel(context.Background())
+	m.agentCancel[s.id] = cancel
+	ch := make(chan agentEvent, 64)
+	m.agentChans[s.id] = ch
+
+	history := m.agentHistory(s)
+	mode := s.mode
+	// The request's model is the bare model id: the provider's
+	// own namespace has no "provider/" prefix.
+	reqModel := s.model
+	if i := strings.Index(reqModel, "/"); i >= 0 {
+		reqModel = reqModel[i+1:]
+	}
+	// The system prompt carries the model identity and the
+	// environment (opencode's "# Your Model" and env blocks), so
+	// the model knows its own id, the provider, the OS and the
+	// working directory instead of guessing them. It goes out as
+	// opencode's two system parts ([agent prompt, instructions],
+	// agentSystemPromptParts).
+	sysPrompts := agentSystemPromptParts(mode, agentPromptInfo{
+		ModelName:  reqModel,
+		ProviderID: p.ID,
+		ModelID:    reqModel,
+		Workdir:    m.cwd,
+	})
+	// Step 2: the turn's tools. The override hook (tests) wins;
+	// otherwise a real executor is built for this turn with the
+	// turn's permission gate and the turn's ask function — the
+	// full policy (permission_policy.go): read-only tools never
+	// prompt, sensitive files and destructive shell are denied
+	// outright (even in full access), and anything else asks
+	// through the gate.
+	gate := newPermissionGate()
+	m.agentPermGate[s.id] = gate
+	exec := m.agentTools
+	if exec == nil {
+		exec = newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
+	}
+	client := openai.NewClient(p.BaseURL, p.APIKey)
+	// Rewind: this turn's checkpoint tracker (rewind.go). It is
+	// created before the streaming assistant message is
+	// appended, so keep counts the messages up to and including
+	// the user message that started the turn; the executor gets
+	// it so the file tools can snapshot before they change a
+	// file. A previous tracker (a turn that never finalized)
+	// is closed first.
+	m.finalizeRewindTurn(s)
+	s.rewindTurn = newRewindTurn(s.id, m.cwd, rewindUserText(s), len(s.messages))
+	// The task tool needs to call the model back for its subagent:
+	// give the real executor the turn's client and model, and
+	// the model's context window (manual "Ctx window" field
+	// when set, else the meta.n_ctx the provider reported for
+	// this model, else 0 = unknown, and the opencode-sized
+	// defaults apply). The loop gets the same window, so its
+	// compaction budget and max_tokens fit the real window.
+	window := p.ContextWindowFor(reqModel)
+	if re, ok := exec.(*realToolExecutor); ok {
+		re.setClient(client, reqModel)
+		re.setContextWindow(window)
+		re.setSession(s.id)
+		re.rewind = s.rewindTurn
+		// Background shell jobs (background.go) are shared with
+		// the Model, so they outlive the turn and /background
+		// lists them, and their completion notices land in this
+		// session.
+		if m.bgJobs == nil {
+			m.bgJobs = newBackgroundRegistry()
+		}
+		re.bg = m.bgJobs
+		re.bgSession = s.id
+	}
+	// emit reports one loop event to the TUI (the same channel
+	// waitAgentEventCmd reads); the loop goroutine never touches
+	// the model itself.
+	emit := func(ev agentEvent) {
+		ev.gen = gen
+		ev.sessionID = s.id
+		select {
+		case ch <- ev:
+		case <-ctx.Done():
+			// Nobody is listening any more (interrupted):
+			// drop the event instead of blocking the loop.
+		}
+	}
+	// The client's retries surface in the TUI: OnRetry fires
+	// before each retry, so the status strip shows "Retrying in
+	// Ns (attempt N)…" while the backoff runs. The next chunk
+	// flips the phase back to Thinking, and done/error/cancelled
+	// clear it — the phase can never stick on "retrying" past
+	// the turn.
+	client.OnRetry = func(re openai.RetryEvent) {
+		emit(agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli()})
+	}
+
+	s.running = true
+	s.busySecs = 0
+	s.interruptArmed = false
+	s.busyPhase = ""
+	s.busyTitle = ""
+	s.busyMore = 0
+	s.busyCmd = ""
+	s.busyTokens = 0
+	s.busyTokensEst = false
+	// The streaming reply: an empty assistant message the deltas
+	// fill in. An empty assistant message renders nothing (the
+	// markdown renderer returns no lines for ""), so the
+	// transcript shows the reply growing line by line. Text that
+	// arrives after a tool round does not fill this one: it goes
+	// in a fresh assistant message after the tool rows
+	// (deltaAssistant), so the final answer renders below them.
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	m.resize()
+
+	go runAgentLoop(ctx, client, reqModel, window, mode, sysPrompts, loadMaxSteps(), history, exec, emit)
+	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitAgentEventCmd(s.id, ch), waitPermAskCmd(gate))
+}
+
+// cancelAgent stops the running turn of a session (the second esc
+// while running): the loop's context is cancelled, so its request
+// aborts and it reports "cancelled". The generation is bumped so
+// any event already in flight is dropped. The permission gate is
+// closed too, so a tool waiting for permission unblocks instead of
+// hanging on a turn that is already over.
+func (m *Model) cancelAgent(sessionID string) {
+	if m.agentCancel != nil {
+		if cancel, ok := m.agentCancel[sessionID]; ok && cancel != nil {
+			cancel()
+		}
+		delete(m.agentCancel, sessionID)
+	}
+	delete(m.agentChans, sessionID)
+	m.closePermGate(sessionID)
+	if m.agentGen != nil {
+		m.agentGen[sessionID]++
+	}
+}
+
+// dropAgentStream forgets a finished turn's channel and cancel
+// function (the loop already returned, so no generation bump is
+// needed: no further event can arrive). The permission gate is
+// closed so its waiting command exits.
+func (m *Model) dropAgentStream(sessionID string) {
+	delete(m.agentCancel, sessionID)
+	delete(m.agentChans, sessionID)
+	m.closePermGate(sessionID)
+}
+
+// closePermGate closes a turn's permission gate (once) and forgets
+// it, so the wait command exits and later asks fail fast.
+func (m *Model) closePermGate(sessionID string) {
+	if m.agentPermGate != nil {
+		if gate, ok := m.agentPermGate[sessionID]; ok && gate != nil {
+			gate.close()
+		}
+		delete(m.agentPermGate, sessionID)
+	}
+}
+
+// streamingAssistant returns the streaming assistant message of a
+// session: the last assistant message (the one startAgentLoop
+// appended). It is the message tool calls attach to, and the one
+// dropEmptyStreamingAssistant cleans up.
+func streamingAssistant(s *Session) *Message {
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if s.messages[i].Role == "assistant" {
+			return &s.messages[i]
+		}
+	}
+	return nil
+}
+
+// deltaAssistant returns the assistant message streamed text
+// fills. Text that arrives before any tool call fills the
+// streaming message startAgentLoop appended; text that arrives
+// AFTER a tool round belongs to a fresh assistant message
+// appended after the tool rows, so the transcript stays
+// chronological (opencode: user → assistant with tool_calls →
+// tool results → assistant with the final text). Without the
+// split, the final answer would land in the first message and
+// render ABOVE the tool calls.
+func (m *Model) deltaAssistant(s *Session) *Message {
+	asst := streamingAssistant(s)
+	if asst == nil {
+		return nil
+	}
+	if len(asst.toolCalls) == 0 {
+		return asst
+	}
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	return streamingAssistant(s)
+}
+
+// dropEmptyStreamingAssistant removes the streaming assistant
+// message when the turn ended with nothing in it: no text and no
+// tool calls (an error before the first token, or an empty reply).
+// A message with tool calls is kept: it carries them for the next
+// turn's history.
+func (m *Model) dropEmptyStreamingAssistant(s *Session) {
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if s.messages[i].Role != "assistant" {
+			continue
+		}
+		if s.messages[i].Body == "" && len(s.messages[i].toolCalls) == 0 {
+			s.messages = append(s.messages[:i], s.messages[i+1:]...)
+		}
+		return
+	}
+}
+
+// appendToSession appends a message to a session (not necessarily
+// the active one) and refreshes the view when it is the active
+// one. Agent events land on background tabs too; only the shown
+// tab re-renders.
+func (m *Model) appendToSession(s *Session, msg Message) {
+	wasEmpty := len(s.messages) == 0
+	s.messages = append(s.messages, msg)
+	if wasEmpty {
+		m.resize()
+	}
+	if m.cur() == s {
+		m.refresh()
+	}
+}
+
+// deltaCoalesceWindow is the minimum gap between transcript
+// re-renders while streaming: deltas inside the window share one
+// render, so a burst of deltas costs one refresh instead of one
+// per delta. 80 ms matches the spinner tick, so the streamed text
+// still grows on every frame the user can see.
+const deltaCoalesceWindow = 80 * time.Millisecond
+
+// deltaFlushMsg fires when the coalescing window passes and a
+// deferred streamed render is due.
+type deltaFlushMsg struct{}
+
+// deltaRefreshCmd renders the streamed text now, or defers the
+// render to the end of the coalescing window when deltas arrive
+// faster than it. The text itself is already in the message by
+// the time this runs (handleAgentEvent appends it first), so
+// deferring only delays the paint, never the content.
+func (m *Model) deltaRefreshCmd(s *Session) tea.Cmd {
+	if m.cur() != s {
+		return nil // background tab: renders when switched to
+	}
+	if m.deltaFlushPending && m.deltaFlushSession == s.id {
+		return nil // a flush is already scheduled for this turn
+	}
+	if m.deltaFlushPending || time.Since(m.lastDeltaRender) >= deltaCoalesceWindow {
+		// No flush pending for this session and the window has
+		// passed — or a flush is pending for another session,
+		// which this render must not drop: render now.
+		m.lastDeltaRender = time.Now()
+		m.refresh()
+		return nil
+	}
+	m.deltaFlushPending = true
+	m.deltaFlushSession = s.id
+	return tea.Tick(deltaCoalesceWindow-time.Since(m.lastDeltaRender), func(time.Time) tea.Msg {
+		return deltaFlushMsg{}
+	})
+}
+
+// handleAgentEvent applies one loop event to its session. It
+// returns the command to keep listening, or nil when the turn is
+// over. Stale events (an interrupted turn's leftovers) are dropped.
+func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
+	// "title" is not a turn event: it is the async completion of
+	// a title request launched by an earlier turn, so it is not
+	// bound to that turn's generation — a new turn started while
+	// the request was in flight must not drop it. Its staleness
+	// is guarded where it is applied (applyGeneratedTitle
+	// re-checks the custom title), and the session lookup below.
+	// "compacted" and "compactError" are the same kind of
+	// straggler: a manual /compact has no turn generation, and a
+	// compaction the loop emitted just before the turn was
+	// interrupted still applies — its transcript swap drops a
+	// prefix by count, so later messages (a new turn's) are
+	// never touched. "rewindSummarized" and
+	// "rewindSummaryError" are the same: a /rewind summarize
+	// action has no turn generation either.
+	if ev.kind != "title" && ev.kind != "compacted" && ev.kind != "compactError" && ev.kind != "rewindSummarized" && ev.kind != "rewindSummaryError" && ev.gen != m.agentGen[ev.sessionID] {
+		return nil
+	}
+	s := m.sessionByID(ev.sessionID)
+	if s == nil {
+		return nil
+	}
+	ch, listening := m.agentChans[s.id]
+	next := func() tea.Cmd {
+		if !listening {
+			return nil
+		}
+		return waitAgentEventCmd(s.id, ch)
+	}
+	refresh := func() {
+		if m.cur() == s {
+			m.refresh()
+		}
+	}
+	switch ev.kind {
+	case "delta":
+		// Streamed text fills the delta assistant message: the
+		// streaming one before any tool call, a fresh one after
+		// the tool rows once a round has run. The phase flips to
+		// Thinking once text arrives (the strip showed "Waiting
+		// for <model>…" until then). Empty deltas carry nothing.
+		if ev.text != "" {
+			if asst := m.deltaAssistant(s); asst != nil {
+				asst.Body += ev.text
+			}
+		}
+		s.busyPhase = "thinking"
+		return tea.Batch(next(), m.deltaRefreshCmd(s))
+	case "toolCall":
+		// The model asked for a tool: attach the call to the
+		// streaming assistant message (the next turn's history
+		// needs it) and add the tool row, like ocd shows a tool
+		// call. The phase becomes Preparing <tool>… while it
+		// runs. The round's reasoning belongs to the message
+		// that carries the call: record it before the tool row
+		// is appended (the append may reallocate the
+		// transcript, so the index is taken first).
+		reasonIdx := -1
+		if asst := streamingAssistant(s); asst != nil {
+			reasonIdx = assistantMessageIndex(s, asst)
+		}
+		recordSessionReasoning(s, reasonIdx, ev.reasoning)
+		if asst := streamingAssistant(s); asst != nil {
+			asst.toolCalls = append(asst.toolCalls, ev.toolCall)
+		}
+		m.appendToSession(s, Message{
+			Role: "tool", Title: ev.toolCall.Function.Name,
+			Body:       toolCallDisplay(ev.toolCall),
+			toolCallID: ev.toolCall.ID,
+		})
+		s.busyPhase = "preparing"
+		s.busyTitle = ev.toolCall.Function.Name
+		refresh()
+		return next()
+	case "toolResult":
+		// Fill in the tool row's result (rendered inline, like
+		// ocd's grep "(3 matches)" / bash output).
+		for i := len(s.messages) - 1; i >= 0; i-- {
+			if s.messages[i].Role == "tool" && s.messages[i].toolCallID == ev.toolCall.ID {
+				s.messages[i].Detail = ev.result
+				break
+			}
+		}
+		refresh()
+		return next()
+	case "retry":
+		// The client's OnRetry fired: the last attempt failed
+		// and the next one starts at ev.retryAt. The strip
+		// shows "Retrying in Ns (attempt N)…" while the
+		// backoff runs (busy.go); the next delta flips the
+		// phase back to Thinking, and done/error/cancelled
+		// clear it. A failed attempt's partial text must not
+		// survive: the retry starts the reply from scratch, so
+		// the current round's message goes back to empty
+		// (client.go: "the agent loop drops the partial text
+		// when it handles the retry event"). That message is
+		// the streaming one, when it carries no tool calls —
+		// the text before a round's calls, or the fresh message
+		// after the tool rows. A streaming message WITH calls
+		// belongs to an earlier round, and its round's fresh
+		// message does not exist yet when no delta arrived:
+		// nothing to clear, and no message is appended for it
+		// (deltaAssistant would append one).
+		if asst := streamingAssistant(s); asst != nil && len(asst.toolCalls) == 0 {
+			asst.Body = ""
+		}
+		s.busyPhase = "retrying"
+		s.busyRetryAt = ev.retryAt
+		s.busyRetryAttempt = int64(ev.retryAttempt)
+		refresh()
+		return next()
+	case "compacted":
+		// The loop (automatic threshold / overflow recovery)
+		// or a manual /compact summarized the older history
+		// into a checkpoint: mirror the swap in the transcript
+		// — the dropped prefix goes, the checkpoint message
+		// takes its place — and say so, with the count, so the
+		// user sees why the context shrank. The checkpoint
+		// persists with the session, so a reopened session
+		// still carries it. A dropped count of 0 means there
+		// was nothing to summarize (the whole history is the
+		// current exchange): no checkpoint, just the notice.
+		if ev.compacted == 0 {
+			s.busyPhase = ""
+			m.appendToSession(s, Message{Role: "system", Body: "Nothing to compact yet."})
+			refresh()
+			return next()
+		}
+		if applyCompactionToTranscript(s, ev.summary, ev.compacted) {
+			m.appendToSession(s, Message{Role: "system", Body: compactNotice(ev.compacted)})
+			// The checkpoint persists with the session — but
+			// only when the session already has a durable id:
+			// persistSession migrates a legacy id ("s1", …) to
+			// a durable one, and mid-turn that would break the
+			// running turn's event routing (its events carry
+			// the old id). A legacy session is migrated and
+			// saved by the turn-end "done" handler instead, so
+			// the checkpoint still lands in the store.
+			if isDurableSessionID(s.id) {
+				m.persistSession(s)
+			}
+		} else {
+			m.appendToSession(s, Message{Role: "system", Body: "Context was compacted, but the transcript changed meanwhile so the checkpoint was not applied."})
+		}
+		if s.running {
+			s.busyPhase = "compacting"
+		} else {
+			s.busyPhase = ""
+		}
+		refresh()
+		return next()
+	case "compactError":
+		// A manual /compact failed (the summary request
+		// errored): say so plainly, no checkpoint.
+		s.busyPhase = ""
+		reason := "Compaction failed"
+		if ev.err != nil {
+			reason = "Compaction failed: " + ev.err.Error()
+		}
+		m.appendToSession(s, Message{Role: "system", Body: reason})
+		refresh()
+		return next()
+	case "rewindSummarized":
+		// One of /rewind's summarize actions (rewind.go): the
+		// model summarized one side of a checkpoint — replace
+		// that range with the checkpoint and say so; files on
+		// disk are never touched. A zero range means there was
+		// nothing to summarize (the whole range is the current
+		// exchange): no checkpoint, just the notice.
+		if ev.sumEnd <= ev.sumStart {
+			s.busyPhase = ""
+			m.appendToSession(s, Message{Role: "system", Body: "Nothing to summarize."})
+			refresh()
+			return next()
+		}
+		if applySummaryRangeToTranscript(s, ev.summary, ev.sumStart, ev.sumEnd) {
+			label := "from here"
+			if ev.sumKind == "to" {
+				label = "up to here"
+			}
+			m.appendToSession(s, Message{Role: "system", Body: fmt.Sprintf("Summarized %d messages %s into a checkpoint.", ev.sumEnd-ev.sumStart, label)})
+			// The checkpoint persists with the session — but
+			// only when the session already has a durable id
+			// (see the "compacted" handler above).
+			if isDurableSessionID(s.id) {
+				m.persistSession(s)
+			}
+		} else {
+			m.appendToSession(s, Message{Role: "system", Body: "The conversation changed meanwhile so the summary was not applied."})
+		}
+		s.busyPhase = ""
+		refresh()
+		return next()
+	case "rewindSummaryError":
+		// A /rewind summarize failed (the summary request
+		// errored): say so plainly, no checkpoint.
+		s.busyPhase = ""
+		reason := "Summarize failed"
+		if ev.err != nil {
+			reason = "Summarize failed: " + ev.err.Error()
+		}
+		m.appendToSession(s, Message{Role: "system", Body: reason})
+		refresh()
+		return next()
+	case "continued":
+		// The reply was cut by the output token limit and the
+		// loop continues it (opencode's
+		// CONTINUE_AFTER_OUTPUT_LIMIT): the partial reply stays
+		// in the streaming message, and the continuation fills
+		// a fresh assistant message below it, so the resumed
+		// text does not merge into the truncated one.
+		m.appendToSession(s, Message{Role: "assistant", Body: ""})
+		return next()
+	case "usage":
+		// The loop reports the turn's accumulated output tokens
+		// after each round (wave 5, piece 4): the status strip
+		// shows the running total live ("↓ N tokens", busy.go)
+		// instead of only the last round's count at the end.
+		if ev.tokens > 0 {
+			s.busyTokens = ev.tokens
+		}
+		refresh()
+		return next()
+	case "done":
+		// The turn ended with a final answer. A reply that
+		// arrived with no streamed deltas (a server that only
+		// sends the text in the last chunk) still lands in the
+		// transcript from the done event — in the delta
+		// assistant message, so text after a tool round goes
+		// after the tool rows, not above them.
+		if ev.text != "" {
+			if asst := m.deltaAssistant(s); asst != nil && asst.Body == "" {
+				asst.Body = ev.text
+			}
+		}
+		// The final round's reasoning belongs to the message
+		// that carries the final text — the last assistant
+		// message, when it has text and no tool calls (a
+		// message with calls belongs to an earlier round, and
+		// an empty one is dropped below, so neither keeps it).
+		if asst := streamingAssistant(s); asst != nil && asst.Body != "" && len(asst.toolCalls) == 0 {
+			recordSessionReasoning(s, assistantMessageIndex(s, asst), ev.reasoning)
+		}
+		if ev.tokens > 0 {
+			s.busyTokens = ev.tokens
+		}
+		s.running = false
+		s.busyPhase = ""
+		m.dropEmptyStreamingAssistant(s)
+		// A stream that ended early (stalled server, connection
+		// cut without [DONE]) says so in the transcript, right
+		// after the partial reply, so the user knows why the
+		// answer stops where it does.
+		if ev.notice != "" {
+			m.appendToSession(s, Message{Role: "system", Body: ev.notice})
+		}
+		m.appendToSession(s, Message{Role: "footer", Body: m.modelNameFor(s)})
+		m.dropAgentStream(s.id)
+		// The turn ended cleanly: save the session, then steer
+		// any message queued while it ran (inbox.go) as a new
+		// turn in the same session — the footer above stays with
+		// the finished turn, and the steered turn saves itself
+		// when it ends.
+		m.persistSession(s)
+		// The turn ended cleanly: its checkpoint finalizes
+		// (rewind.go) before any queued message steers into a
+		// new turn — persistSession above may have migrated
+		// the session id, and the tracker follows that move.
+		m.finalizeRewindTurn(s)
+		steer := m.deliverInbox(s)
+		m.resize()
+		// The first exchange of the session is over: its title
+		// is generated now, asynchronously, without blocking
+		// the TUI (titleGenCmd returns nil when no title is
+		// due). The turn is over either way.
+		if titleCmd := m.titleGenCmd(s); titleCmd != nil {
+			if steer != nil {
+				return tea.Batch(steer, titleCmd)
+			}
+			return titleCmd
+		}
+		return steer
+	case "title":
+		// The async title request finished (see titleGenCmd):
+		// apply it unless the user renamed meanwhile (or the
+		// title is empty / identical, which
+		// applyGeneratedTitle also rejects). No listening to
+		// re-arm: the turn is long over.
+		if applyGeneratedTitle(s, ev.text) {
+			refresh()
+		}
+		return nil
+	case "error":
+		s.running = false
+		s.busyPhase = ""
+		m.dropEmptyStreamingAssistant(s)
+		m.appendToSession(s, Message{Role: "system", Body: "Agent error: " + ev.err.Error()})
+		m.dropAgentStream(s.id)
+		// Files may have changed before the error: the turn's
+		// checkpoint finalizes so /rewind can undo them.
+		m.finalizeRewindTurn(s)
+		m.resize()
+		return nil
+	case "interrupted":
+		// The turn stopped because a tool call was refused:
+		// the user rejected it at the prompt, or a deny rule
+		// refused it (opencode's STEP_INTERRUPTED, "Step
+		// interrupted"). Nothing more runs — no further
+		// rounds, no retry of the refused call — and the
+		// refusal was never fed back as a tool message, so
+		// the model cannot retry it. The calls that did
+		// finish keep their results in the transcript; the
+		// denied call shows as declined. The turn ends like
+		// an error (no footer, no persist, no inbox steer),
+		// and the agent is ready for the user's next message.
+		s.running = false
+		s.busyPhase = ""
+		m.dropEmptyStreamingAssistant(s)
+		reason := "Step interrupted"
+		if ev.err != nil {
+			reason = "Step interrupted: " + ev.err.Error()
+		}
+		m.appendToSession(s, Message{Role: "system", Body: reason})
+		m.dropAgentStream(s.id)
+		// Files may have changed before the refusal: the turn's
+		// checkpoint finalizes so /rewind can undo them.
+		m.finalizeRewindTurn(s)
+		m.resize()
+		return nil
+	default: // "cancelled" (and anything unknown): stop quietly.
+		s.running = false
+		s.busyPhase = ""
+		m.dropAgentStream(s.id)
+		// Files may have changed before the cancel: the turn's
+		// checkpoint finalizes so /rewind can undo them.
+		m.finalizeRewindTurn(s)
+		m.resize()
+		return nil
+	}
+}
+
+// titleGenLaunched marks the sessions whose title generation has
+// already been launched, so a second turn finishing while the
+// first title request is still in flight does not launch a
+// duplicate — one attempt per session, ever (a failed attempt is
+// swallowed like opencode swallows title failures, and the
+// session simply keeps "New session"). Only touched from Update
+// (the done case launches, here), never from a goroutine.
+var titleGenLaunched = map[string]bool{}
+
+// titleGenCmd returns the command that generates the session's
+// title after its first exchange, or nil when no title is due.
+// The generation runs in the command (a Bubble Tea worker
+// goroutine, not the UI goroutine) and reports back as a "title"
+// agent event, which Update routes here — so the title lands on
+// the UI goroutine, never from a background goroutine.
+//
+// A title is due only while the session is still untitled:
+// never renamed by the user (shouldGenerateTitle) and still
+// carrying the default "New session" title (opencode's isUntitled
+// equivalent: the generated title replaces the default, so a
+// session that already has one never regenerates). The request
+// uses the session's own provider and model, asks from the first
+// user message alone, and carries no tools and no system prompt
+// (title.go). With no provider there is no client to ask, so
+// nothing launches and the turn is unaffected.
+func (m *Model) titleGenCmd(s *Session) tea.Cmd {
+	if s == nil || !shouldGenerateTitle(s) || s.title != "New session" {
+		return nil
+	}
+	first := sessionFirstUserMessage(s)
+	if first == "" {
+		return nil
+	}
+	if titleGenLaunched[s.id] {
+		return nil
+	}
+	p, ok := m.providerForModel(s.model)
+	if !ok {
+		return nil
+	}
+	// The request's model is the bare model id: the provider's
+	// own namespace has no "provider/" prefix.
+	reqModel := s.model
+	if i := strings.Index(reqModel, "/"); i >= 0 {
+		reqModel = reqModel[i+1:]
+	}
+	titleGenLaunched[s.id] = true
+	gen := m.agentGen[s.id]
+	client := openai.NewClient(p.BaseURL, p.APIKey)
+	return func() tea.Msg {
+		title, err := generateSessionTitle(context.Background(), client, reqModel, first, "", nil)
+		if err != nil || title == "" {
+			// Silent, like opencode: a failed title attempt
+			// leaves the session untitled. A nil message is
+			// ignored by Bubble Tea.
+			return nil
+		}
+		return agentEventMsg{ev: agentEvent{gen: gen, sessionID: s.id, kind: "title", text: title}}
+	}
+}

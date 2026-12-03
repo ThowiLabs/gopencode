@@ -1,0 +1,324 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// isolateConfig points the config dir at a temp dir, so New /
+// NewWithPersistence never touch the real ~/.config/gopencode.
+func isolateConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+}
+
+// TestNewDoesNotOpenStore: the plain constructor stays in-memory
+// only — no store, no warning — so the existing tests never touch
+// the disk and the stage-1 skeleton stays visual-only.
+func TestNewDoesNotOpenStore(t *testing.T) {
+	isolateConfig(t)
+	m := New(t.TempDir())
+	if m.sessionStore != nil {
+		t.Error("New opened a session store, want in-memory only")
+	}
+	if m.persistWarn != "" {
+		t.Errorf("persistWarn = %q, want empty", m.persistWarn)
+	}
+}
+
+// TestNewWithPersistenceLoadsSessions: a store with two sessions
+// with transcripts (and one empty row) rebuilds the tab strip on
+// startup — oldest first, the most recently updated active —
+// with the full transcript, and the empty row is skipped.
+func TestNewWithPersistenceLoadsSessions(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st2, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st2.Close() })
+	a := samplePersistSession()
+	a.title = "Alpha"
+	b := samplePersistSession()
+	b.title = "Beta"
+	empty := samplePersistSession()
+	empty.title = "Empty"
+	empty.messages = nil
+	if err := PersistSession(st2, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st2, b); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st2, empty); err != nil {
+		t.Fatal(err)
+	}
+	if err := CloseSessionStore(st2); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewWithPersistence(t.TempDir(), path)
+	if m.sessionStore == nil {
+		t.Fatal("NewWithPersistence did not open the store")
+	}
+	defer m.SaveSessions()
+	if len(m.sessions) != 2 {
+		t.Fatalf("got %d tabs, want 2 (the empty row is skipped)", len(m.sessions))
+	}
+	if m.sessions[0].title != "Alpha" || m.sessions[1].title != "Beta" {
+		t.Fatalf("tabs = %q, %q, want Alpha then Beta", m.sessions[0].title, m.sessions[1].title)
+	}
+	if m.active != 1 {
+		t.Errorf("active = %d, want 1 (the most recently updated session)", m.active)
+	}
+	if len(m.cur().messages) != len(b.messages) {
+		t.Fatalf("active tab has %d messages, want %d", len(m.cur().messages), len(b.messages))
+	}
+	if m.cur().messages[0].Body != "Create index.html on the Desktop" {
+		t.Errorf("first message = %q, want the persisted user message", m.cur().messages[0].Body)
+	}
+	if m.cur().messages[2].toolCallID != "call_write1" {
+		t.Errorf("tool call id = %q, want call_write1 (tool calls round-trip)", m.cur().messages[2].toolCallID)
+	}
+}
+
+// TestNewWithPersistenceEmptyStore: with nothing stored, the
+// fresh "New session" tab from New stays.
+func TestNewWithPersistenceEmptyStore(t *testing.T) {
+	isolateConfig(t)
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	m := NewWithPersistence(t.TempDir(), path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 1 || m.sessions[0].title != "New session" {
+		t.Fatalf("sessions = %+v, want the single fresh tab", m.sessions)
+	}
+	if len(m.sessions[0].messages) != 0 {
+		t.Fatalf("fresh tab has %d messages, want 0", len(m.sessions[0].messages))
+	}
+}
+
+// TestNewWithPersistenceBadPath: the store cannot be opened
+// (a file blocks its directory) — the model still works in
+// memory and records a discreet warning instead of crashing.
+func TestNewWithPersistenceBadPath(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "afile"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "afile", "sessions.db")
+	m := NewWithPersistence(t.TempDir(), path)
+	if m.sessionStore != nil {
+		t.Error("store opened under an impossible path, want nil")
+		defer m.SaveSessions()
+	}
+	if m.persistWarn == "" {
+		t.Error("persistWarn is empty, want a discreet storage warning")
+	}
+	if len(m.sessions) != 1 {
+		t.Fatalf("sessions = %d, want the fresh tab still there", len(m.sessions))
+	}
+	// The warning shows in the status strip (the session view):
+	// the home view has no strip, so send one message first.
+	m.append(Message{Role: "user", Body: "hello"})
+	if view := stripANSI(render120x32(t, m)); !strings.Contains(view, "sessions not saved") {
+		t.Errorf("view missing the storage warning:\n%s", view)
+	}
+}
+
+// TestPersistSessionMigratesLegacyID: the first save gives a
+// legacy in-memory id ("s1") a durable one and stores the row.
+func TestPersistSessionMigratesLegacyID(t *testing.T) {
+	isolateConfig(t)
+	m := New(t.TempDir())
+	st := openTestPersistStore(t)
+	m.sessionStore = st
+	if m.cur().id != "s1" {
+		t.Fatalf("initial session id = %q, want s1", m.cur().id)
+	}
+	m.append(Message{Role: "user", Body: "hello"})
+	m.persistSession(m.cur())
+	if !isDurableSessionID(m.cur().id) {
+		t.Fatalf("id after persist = %q, want a durable ses_ id", m.cur().id)
+	}
+	got, err := LoadPersistedSession(st, m.cur().id)
+	if err != nil {
+		t.Fatalf("LoadPersistedSession: %v", err)
+	}
+	if len(got.messages) != 1 || got.messages[0].Body != "hello" {
+		t.Fatalf("stored messages = %+v, want the user message", got.messages)
+	}
+}
+
+// TestSaveSessionsPersistsEchoTranscript: quitting saves the
+// transcript of a session that never ran an agent turn (the
+// stage-1 echo path has no done handler), and closes the store.
+func TestSaveSessionsPersistsEchoTranscript(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(dir)
+	m.sessionStore = st
+	m.append(Message{Role: "user", Body: "echo me"})
+	m.append(Message{Role: "assistant", Body: stage1EchoReply})
+	m.append(Message{Role: "footer", Body: "test-model"})
+	m.SaveSessions()
+	// The id migrated to a durable one on save: read it after.
+	id := m.cur().id
+	if m.sessionStore != nil {
+		t.Error("SaveSessions did not close the store")
+	}
+	// Reopen and check the transcript survived the quit.
+	st2, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	got, err := LoadPersistedSession(st2, id)
+	if err != nil {
+		t.Fatalf("LoadPersistedSession(%q): %v — the id should have migrated on save", id, err)
+	}
+	if len(got.messages) != 3 {
+		t.Fatalf("stored transcript has %d messages, want 3", len(got.messages))
+	}
+	// Saving again with no store is a safe no-op.
+	m.SaveSessions()
+}
+
+// TestSaveSessionsSkipsEmptyTabs: a tab with no messages is not
+// stored (ocd only persists a session once it has a message).
+func TestSaveSessionsSkipsEmptyTabs(t *testing.T) {
+	isolateConfig(t)
+	m := New(t.TempDir())
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sessionStore = st
+	m.SaveSessions()
+	// SaveSessions closed the store: reopen it to list.
+	st2, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	list, err := ListPersistedSessions(st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("empty tab was stored: %+v", list)
+	}
+}
+
+// TestDeleteSessionRemovesStoredRow: deleting a tab drops its
+// stored row, so it does not come back on the next startup.
+func TestDeleteSessionRemovesStoredRow(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "Keep me"
+	b := samplePersistSession()
+	b.title = "Delete me"
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dir, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 2 {
+		t.Fatalf("got %d tabs, want 2", len(m.sessions))
+	}
+	m.deleteSession(b.id)
+	list, err := ListPersistedSessions(m.sessionStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != a.id {
+		t.Fatalf("stored sessions after delete = %+v, want only Alpha", list)
+	}
+	if len(m.sessions) != 1 || m.sessions[0].id != a.id {
+		t.Fatalf("tabs after delete = %+v, want only Alpha", m.sessions)
+	}
+}
+
+// TestRenameSubmitPersistsTitle: renaming a stored session
+// updates its row, so the new title survives a restart.
+func TestRenameSubmitPersistsTitle(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dir, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 1 {
+		t.Fatalf("got %d tabs, want 1", len(m.sessions))
+	}
+	m.openRenameDialogFor(0)
+	m.renameValue = "Renamed title"
+	m.renameSubmit()
+	got, err := LoadPersistedSession(m.sessionStore, a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.title != "Renamed title" || !got.customTitle {
+		t.Fatalf("stored title = %q (custom %v), want Renamed title", got.title, got.customTitle)
+	}
+}
+
+// TestPersistWarnClearsOnSuccess: a failed save warns, and the
+// next successful save clears the warning.
+func TestPersistWarnClearsOnSuccess(t *testing.T) {
+	isolateConfig(t)
+	m := New(t.TempDir())
+	st := openTestPersistStore(t)
+	m.sessionStore = st
+	m.append(Message{Role: "user", Body: "hello"})
+	// Break the store underneath the model (close it), then save.
+	st.Close()
+	m.persistSession(m.cur())
+	if m.persistWarn == "" {
+		t.Fatal("persistWarn is empty after a failed save")
+	}
+	// A fresh store at the same path saves fine and clears it.
+	st2, err := OpenSessionStore(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st2.Close() })
+	m.sessionStore = st2
+	m.persistSession(m.cur())
+	if m.persistWarn != "" {
+		t.Errorf("persistWarn = %q after a successful save, want it cleared", m.persistWarn)
+	}
+}

@@ -1,0 +1,493 @@
+// Package store is gopencode's durable session storage: a pure-Go
+// SQLite database (modernc.org/sqlite, no CGO) that ports opencode's
+// session persistence (packages/core/src/session/sql.ts, store.ts):
+//
+//   - opencode keeps sessions in a `session_v2` table (id, title,
+//     model JSON, timestamps, ...) and their messages in
+//     `session_message` (session_id, seq, type, data JSON) with a
+//     unique (session_id, seq) index, ordered by time_updated.
+//   - session ids are `ses_` + a descending identifier (packages/
+//     schema/src/session-id.ts + identifier.ts): 12 hex chars of the
+//     bit-inverted millisecond timestamp (so newer ids sort first)
+//     plus 14 random base62 chars.
+//
+// gopencode keeps the same shape, trimmed to what the TUI stores
+// today: sessions (id, title, custom title, model, mode, created,
+// updated) and messages (session_id, seq order, role, title, body,
+// detail, tool_call_id, tool_calls JSON, patch, files JSON).
+// Tables the original has for other subsystems (inbox, compaction,
+// blobs, instructions) are out of scope here; they get their own
+// tables when those pieces land.
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// SessionRow is one row of the sessions table.
+type SessionRow struct {
+	ID          string
+	Title       string
+	CustomTitle bool
+	Model       string
+	Mode        string // "build" or "plan"
+	Created     time.Time
+	Updated     time.Time
+}
+
+// DiffFile is one file of an edit/patch tool message's file list
+// (the TUI's unexported diffFile, in a storable shape).
+type DiffFile struct {
+	Path      string `json:"path"`
+	Status    string `json:"status"` // "added" | "deleted" | "modified"
+	Patch     string `json:"patch"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+// MessageRow is one row of the session_messages table. ToolCalls is
+// the openai.ToolCall list of an assistant message, kept as JSON so
+// the agent loop can rebuild the chat history for the next turn
+// (the same reason the TUI keeps them on the message).
+type MessageRow struct {
+	Role       string
+	Title      string // tool name, for Role == "tool"
+	Body       string
+	Detail     string
+	ToolCallID string
+	ToolCalls  []ToolCall
+	Patch      string // unified diff, for edit/patch tool messages
+	Files      []DiffFile
+}
+
+// ToolCall is one function call the model asked for, in the same
+// JSON shape as openai.ToolCall (kept here so the store does not
+// depend on the openai package; the TUI adapter converts).
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function FunctionCall `json:"function"`
+}
+
+// FunctionCall is the called function: name + arguments JSON.
+type FunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// SessionSummary is one row of ListSessions: the session plus a
+// short preview (first user message) and the message count, for
+// the session list dialog.
+type SessionSummary struct {
+	SessionRow
+	Preview      string
+	MessageCount int
+}
+
+// Store is an open sessions database.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS sessions (
+  id           TEXT PRIMARY KEY,
+  title        TEXT NOT NULL DEFAULT 'New session',
+  custom_title INTEGER NOT NULL DEFAULT 0,
+  model        TEXT NOT NULL DEFAULT '',
+  mode         TEXT NOT NULL DEFAULT 'build',
+  created      INTEGER NOT NULL,
+  updated      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_messages (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,
+  role         TEXT NOT NULL,
+  title        TEXT NOT NULL DEFAULT '',
+  body         TEXT NOT NULL DEFAULT '',
+  detail       TEXT NOT NULL DEFAULT '',
+  tool_call_id TEXT NOT NULL DEFAULT '',
+  tool_calls   TEXT NOT NULL DEFAULT '[]',
+  patch        TEXT NOT NULL DEFAULT '',
+  files        TEXT NOT NULL DEFAULT '[]',
+  UNIQUE(session_id, seq)
+);
+CREATE INDEX IF NOT EXISTS session_messages_session_seq_idx
+  ON session_messages(session_id, seq);
+`
+
+// Open opens (creating it and its parent directory when needed)
+// the SQLite database at path and applies the schema. The file
+// lives next to the other gopencode state (see
+// tui.DefaultSessionsDBPath): ~/.config/gopencode/sessions.db
+// (%APPDATA%\gopencode\sessions.db on Windows).
+func Open(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("store: empty database path")
+	}
+	if dir := filepath.Dir(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("store: create database directory: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: pragmas: %w", err)
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: schema: %w", err)
+	}
+	return &Store{db: db, path: path}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Path is the database file path.
+func (s *Store) Path() string { return s.path }
+
+// NewSessionID mints a durable session id in opencode's shape:
+// "ses_" + 12 hex chars of the bit-inverted millisecond timestamp
+// (newer ids sort before older ones, like opencode's descending
+// identifiers) + 14 random base62 chars. Two ids minted in the
+// same millisecond differ in the random suffix; a per-process
+// counter keeps ids minted in the same millisecond in creation
+// order, as in the original.
+func NewSessionID() string {
+	return "ses_" + descendingID()
+}
+
+var (
+	idChars  = []byte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+	idLastMs int64
+	idCtr    int64
+)
+
+func descendingID() string {
+	now := time.Now().UnixMilli()
+	if now != idLastMs {
+		idLastMs = now
+		idCtr = 0
+	}
+	idCtr++
+	// opencode: current = timestamp * 0x1000 + counter, then
+	// bitwise-inverted; the top 48 bits are written as 12 hex
+	// chars, followed by 14 random base62 chars (26 total).
+	cur := uint64(now)<<12 | uint64(idCtr)
+	inv := ^cur
+	var b strings.Builder
+	b.Grow(26)
+	for i := 5; i >= 0; i-- {
+		fmt.Fprintf(&b, "%02x", byte(inv>>uint(8*i)))
+	}
+	var rnd [14]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		// crypto/rand failing is fatal for uniqueness; fall back
+		// to time-based bytes rather than returning an error
+		// from an id mint.
+		for i := range rnd {
+			rnd[i] = byte(time.Now().UnixNano() >> uint(8*(i%8)))
+		}
+	}
+	for _, c := range rnd {
+		b.WriteByte(idChars[int(c)%len(idChars)])
+	}
+	return b.String()
+}
+
+// CreateSession inserts a new session row. An empty ID is minted
+// (NewSessionID); zero Created/Updated become now. Title defaults
+// to "New session" when empty.
+func (s *Store) CreateSession(row SessionRow) (SessionRow, error) {
+	if row.ID == "" {
+		row.ID = NewSessionID()
+	}
+	now := time.Now()
+	if row.Created.IsZero() {
+		row.Created = now
+	}
+	if row.Updated.IsZero() {
+		row.Updated = row.Created
+	}
+	if row.Title == "" {
+		row.Title = "New session"
+	}
+	if row.Mode == "" {
+		row.Mode = "build"
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO sessions(id, title, custom_title, model, mode, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
+		row.Created.UnixMilli(), row.Updated.UnixMilli(),
+	)
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
+	}
+	return row, nil
+}
+
+// SaveSession upserts the session row and replaces its messages
+// with msgs, in order, in one transaction — the whole transcript
+// is rewritten on every save, like opencode's message rows are
+// written per turn (a full rewrite is simpler and the transcript
+// is small). Updated becomes now.
+func (s *Store) SaveSession(row SessionRow, msgs []MessageRow) error {
+	if row.ID == "" {
+		return errors.New("store: save session with empty id")
+	}
+	now := time.Now()
+	if row.Created.IsZero() {
+		row.Created = now
+	}
+	row.Updated = now
+	if row.Title == "" {
+		row.Title = "New session"
+	}
+	if row.Mode == "" {
+		row.Mode = "build"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: save session: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(
+		`INSERT INTO sessions(id, title, custom_title, model, mode, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   title=excluded.title, custom_title=excluded.custom_title,
+		   model=excluded.model, mode=excluded.mode,
+		   created=excluded.created, updated=excluded.updated`,
+		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
+		row.Created.UnixMilli(), row.Updated.UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("store: save session: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM session_messages WHERE session_id = ?`, row.ID); err != nil {
+		return fmt.Errorf("store: save session messages: %w", err)
+	}
+	for i, m := range msgs {
+		tc, err := json.Marshal(m.ToolCalls)
+		if err != nil {
+			return fmt.Errorf("store: save session messages: %w", err)
+		}
+		if tc == nil {
+			tc = []byte("[]")
+		}
+		fl, err := json.Marshal(m.Files)
+		if err != nil {
+			return fmt.Errorf("store: save session messages: %w", err)
+		}
+		if fl == nil {
+			fl = []byte("[]")
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO session_messages
+			   (session_id, seq, role, title, body, detail, tool_call_id, tool_calls, patch, files)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			row.ID, i, m.Role, m.Title, m.Body, m.Detail, m.ToolCallID,
+			string(tc), m.Patch, string(fl),
+		); err != nil {
+			return fmt.Errorf("store: save session messages: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save session: %w", err)
+	}
+	return nil
+}
+
+// LoadSession returns the session row and its messages in order.
+// ErrNotFound is returned when the id does not exist.
+func (s *Store) LoadSession(id string) (SessionRow, []MessageRow, error) {
+	row, err := s.getSession(id)
+	if err != nil {
+		return SessionRow{}, nil, err
+	}
+	rows, err := s.db.Query(
+		`SELECT role, title, body, detail, tool_call_id, tool_calls, patch, files
+		   FROM session_messages WHERE session_id = ? ORDER BY seq ASC`, id)
+	if err != nil {
+		return SessionRow{}, nil, fmt.Errorf("store: load messages: %w", err)
+	}
+	defer rows.Close()
+	var msgs []MessageRow
+	for rows.Next() {
+		var m MessageRow
+		var tcJSON, flJSON string
+		if err := rows.Scan(&m.Role, &m.Title, &m.Body, &m.Detail, &m.ToolCallID, &tcJSON, &m.Patch, &flJSON); err != nil {
+			return SessionRow{}, nil, fmt.Errorf("store: load messages: %w", err)
+		}
+		if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
+			return SessionRow{}, nil, fmt.Errorf("store: load messages: bad tool_calls JSON: %w", err)
+		}
+		if err := json.Unmarshal([]byte(flJSON), &m.Files); err != nil {
+			return SessionRow{}, nil, fmt.Errorf("store: load messages: bad files JSON: %w", err)
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return SessionRow{}, nil, fmt.Errorf("store: load messages: %w", err)
+	}
+	return row, msgs, nil
+}
+
+// ErrNotFound is returned by LoadSession/DeleteSession when the
+// session id does not exist.
+var ErrNotFound = errors.New("store: session not found")
+
+func (s *Store) getSession(id string) (SessionRow, error) {
+	var row SessionRow
+	var custom int
+	var created, updated int64
+	err := s.db.QueryRow(
+		`SELECT id, title, custom_title, model, mode, created, updated
+		   FROM sessions WHERE id = ?`, id,
+	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &created, &updated)
+	if err == sql.ErrNoRows {
+		return SessionRow{}, ErrNotFound
+	}
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("store: get session: %w", err)
+	}
+	row.CustomTitle = custom != 0
+	row.Created = time.UnixMilli(created)
+	row.Updated = time.UnixMilli(updated)
+	return row, nil
+}
+
+// ListSessions returns every session, newest updated first
+// (opencode's list order), with a preview (the first user message,
+// truncated) and the message count. The preview is "" when the
+// session has no user message yet.
+func (s *Store) ListSessions() ([]SessionSummary, error) {
+	rows, err := s.db.Query(
+		`SELECT id, title, custom_title, model, mode, created, updated,
+		        (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = sessions.id),
+		        (SELECT body FROM session_messages m
+		          WHERE m.session_id = sessions.id AND m.role = 'user'
+		          ORDER BY m.seq ASC LIMIT 1)
+		   FROM sessions ORDER BY updated DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []SessionSummary
+	for rows.Next() {
+		var sum SessionSummary
+		var custom int
+		var created, updated int64
+		var preview sql.NullString
+		if err := rows.Scan(&sum.ID, &sum.Title, &custom, &sum.Model, &sum.Mode,
+			&created, &updated, &sum.MessageCount, &preview); err != nil {
+			return nil, fmt.Errorf("store: list sessions: %w", err)
+		}
+		sum.CustomTitle = custom != 0
+		sum.Created = time.UnixMilli(created)
+		sum.Updated = time.UnixMilli(updated)
+		if preview.Valid {
+			sum.Preview = truncatePreview(preview.String)
+		}
+		out = append(out, sum)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list sessions: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteSession removes the session and its messages (the
+// messages go with it via ON DELETE CASCADE). ErrNotFound when
+// the id does not exist.
+func (s *Store) DeleteSession(id string) error {
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: delete session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete session: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RenameSession sets the session title and marks it custom (the
+// list then shows just the title, like ocd's display_title), and
+// bumps updated so the renamed session sorts to the top.
+func (s *Store) RenameSession(id, title string) error {
+	res, err := s.db.Exec(
+		`UPDATE sessions SET title = ?, custom_title = 1, updated = ?
+		  WHERE id = ?`, title, time.Now().UnixMilli(), id)
+	if err != nil {
+		return fmt.Errorf("store: rename session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: rename session: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Touch updates a session's updated timestamp without touching
+// anything else (a save that only reorders the list).
+func (s *Store) Touch(id string) error {
+	res, err := s.db.Exec(`UPDATE sessions SET updated = ? WHERE id = ?`,
+		time.Now().UnixMilli(), id)
+	if err != nil {
+		return fmt.Errorf("store: touch session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: touch session: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// truncatePreview keeps the first line of a message, at most 80
+// runes, for the session list.
+func truncatePreview(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	r := []rune(s)
+	if len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return s
+}

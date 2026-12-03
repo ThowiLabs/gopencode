@@ -38,6 +38,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -447,7 +448,7 @@ func clipSummaryTranscript(msgs []openai.Message) []openai.Message {
 // summarized. dropped == 0 (with a nil error) means there was
 // nothing to compact: the whole history is the current exchange.
 // It uses the package-global threshold/keep (unknown window).
-func compactHistory(ctx context.Context, client *openai.Client, model string, history []openai.Message) (newHistory []openai.Message, summary string, dropped int, err error) {
+func compactHistory(ctx context.Context, client module.ChatTransport, model string, history []openai.Message) (newHistory []openai.Message, summary string, dropped int, err error) {
 	return compactHistoryWithBudget(ctx, client, model, history, compactionThresholdTokens, compactionKeepTokens, 0)
 }
 
@@ -470,7 +471,7 @@ func capSummary(summary string) string {
 // compactHistoryWithBudget is compactHistory with an explicit
 // budget: threshold/keep from compactionBudget(window), and window
 // (0 = unknown) for sizing the summary request itself.
-func compactHistoryWithBudget(ctx context.Context, client *openai.Client, model string, history []openai.Message, threshold, keep, window int) (newHistory []openai.Message, summary string, dropped int, err error) {
+func compactHistoryWithBudget(ctx context.Context, client module.ChatTransport, model string, history []openai.Message, threshold, keep, window int) (newHistory []openai.Message, summary string, dropped int, err error) {
 	dropped = splitCompactionHistory(history, keep)
 	if dropped <= 0 {
 		return history, "", 0, nil
@@ -503,7 +504,7 @@ func compactHistoryWithBudget(ctx context.Context, client *openai.Client, model 
 // clipping drops its oldest messages from the summary request —
 // the range is still replaced wholesale, so the checkpoint may
 // cover messages the summarizer never read.
-func compactHistoryRange(ctx context.Context, client *openai.Client, model string, history []openai.Message, start, end int) (newHistory []openai.Message, summary string, dropped int, err error) {
+func compactHistoryRange(ctx context.Context, client module.ChatTransport, model string, history []openai.Message, start, end int) (newHistory []openai.Message, summary string, dropped int, err error) {
 	if start < 0 || end > len(history) || start >= end {
 		return history, "", 0, nil
 	}
@@ -532,7 +533,7 @@ func compactHistoryRange(ctx context.Context, client *openai.Client, model strin
 // fitted to the window when known (a terse structured summary
 // needs at most ~1/8 of the window, at least 512 tokens, at most
 // 4096); with no known window it keeps the turn's 32,000.
-func summarizeHistory(ctx context.Context, client *openai.Client, model string, transcript []openai.Message, update bool, window int) (string, error) {
+func summarizeHistory(ctx context.Context, client module.ChatTransport, model string, transcript []openai.Message, update bool, window int) (string, error) {
 	msgs := make([]openai.Message, 0, len(transcript)+2)
 	msgs = append(msgs, openai.Message{Role: "system", Content: compactionSummarySystemPrompt})
 	msgs = append(msgs, transcript...)
@@ -595,7 +596,7 @@ const maxOverflowRecoveries = 4
 // failure does not stop the levels: they can still shrink the
 // request. When nothing changed, err carries the compaction
 // failure when there was one.
-func recoverFromOverflow(ctx context.Context, client *openai.Client, model string, messages []openai.Message, sysLen, window, threshold, keepStep, target int) (newMessages []openai.Message, summary string, dropped int, changed bool, err error) {
+func recoverFromOverflow(ctx context.Context, client module.ChatTransport, model string, messages []openai.Message, sysLen, window, threshold, keepStep, target int) (newMessages []openai.Message, summary string, dropped int, changed bool, err error) {
 	newMessages = messages
 	if newHistory, s, d, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keepStep, window); cerr == nil && d > 0 {
 		summary, dropped = s, d
@@ -854,7 +855,7 @@ func (m *Model) manualCompact() tea.Cmd {
 	if i := strings.Index(reqModel, "/"); i >= 0 {
 		reqModel = reqModel[i+1:]
 	}
-	client := openai.NewClient(p.BaseURL, p.APIKey)
+	client := m.clientForProvider(p, s.id)
 	// No turn is running, so minting the durable id now is
 	// safe — and it lets the "compacted" handler persist the
 	// checkpoint right away instead of waiting for the next

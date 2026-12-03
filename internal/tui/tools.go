@@ -49,6 +49,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -554,8 +555,8 @@ type realToolExecutor struct {
 	// tool fibers), and the handlers are written for that.
 	shellMu sync.Mutex
 	shell   *persistentShell
-	client  *openai.Client // set by startAgentLoop; nil in tests
-	model   string         // bare model id of the turn
+	client  module.ChatTransport // set by startAgentLoop; nil in tests
+	model   string               // bare model id of the turn
 	// contextWindow is the model's context window in tokens
 	// (0 = unknown), set alongside the client when the turn
 	// starts, so a task subagent's own loop scales its
@@ -595,8 +596,10 @@ func (e *realToolExecutor) bgSessionID() string {
 }
 
 // setClient gives the executor the turn's provider client and model
-// (for tools that call the model back, like task).
-func (e *realToolExecutor) setClient(client *openai.Client, model string) {
+// (for tools that call the model back, like task). The client is
+// the turn's ChatTransport (module.ChatTransport), not a concrete
+// OpenAI client, so task subagents can run on module providers.
+func (e *realToolExecutor) setClient(client module.ChatTransport, model string) {
 	e.client = client
 	e.model = model
 }

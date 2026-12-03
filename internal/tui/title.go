@@ -60,6 +60,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -182,7 +183,7 @@ func cleanTitle(raw string) string {
 // with nothing usable, and ("", err) on a transport/provider
 // error — the caller treats both as "keep the current title"
 // (opencode swallows title failures silently).
-func generateSessionTitle(ctx context.Context, client *openai.Client, model, firstUser, currentTitle string, history []openai.Message) (string, error) {
+func generateSessionTitle(ctx context.Context, client module.ChatTransport, model, firstUser, currentTitle string, history []openai.Message) (string, error) {
 	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
 		Model:         model,
 		Messages:      []openai.Message{{Role: "user", Content: buildTitlePrompt(firstUser, currentTitle, history)}},

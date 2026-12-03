@@ -351,6 +351,13 @@ func NewClient(baseURL, apiKey string) *Client {
 	return &Client{BaseURL: baseURL, APIKey: apiKey}
 }
 
+// SetOnRetry installs the retry hook (see OnRetry). It is the
+// module.ChatTransport spelling of the field, so callers that
+// only know the interface can install the hook.
+func (c *Client) SetOnRetry(fn func(RetryEvent)) {
+	c.OnRetry = fn
+}
+
 // ChatCompletionsURL is the chat completions endpoint for this
 // base URL: {base}/v1/chat/completions, or {base}/chat/completions
 // when the base already ends in /v1 (same rule as the /v1/models

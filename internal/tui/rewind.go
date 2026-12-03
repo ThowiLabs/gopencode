@@ -77,8 +77,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
 // rewindMaxFileBytes is the largest file snapshotted (1 MiB).
@@ -1074,7 +1072,7 @@ func (m *Model) rewindSummarizeCmd(mode, id string) tea.Cmd {
 	if i := strings.Index(reqModel, "/"); i >= 0 {
 		reqModel = reqModel[i+1:]
 	}
-	client := openai.NewClient(p.BaseURL, p.APIKey)
+	client := m.clientForProvider(p, s.id)
 	// No turn is running, so minting the durable id now is
 	// safe — and it lets the "rewindSummarized" handler persist
 	// the checkpoint right away instead of waiting for the next

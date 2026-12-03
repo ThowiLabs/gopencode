@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -397,7 +398,7 @@ func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) erro
 // built by the caller from agentSystemPromptParts; a single part
 // (a subagent) is one message. maxSteps caps the tool-call rounds
 // (0 = the default, maxAgentIterations).
-func runAgentLoop(ctx context.Context, client *openai.Client, model string, window int, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
+func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
 	if maxSteps <= 0 {
 		maxSteps = maxAgentIterations
 	}
@@ -1103,7 +1104,7 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	if exec == nil {
 		exec = newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
 	}
-	client := openai.NewClient(p.BaseURL, p.APIKey)
+	client := m.clientForProvider(p, s.id)
 	// Rewind: this turn's checkpoint tracker (rewind.go). It is
 	// created before the streaming assistant message is
 	// appended, so keep counts the messages up to and including
@@ -1155,9 +1156,9 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	// flips the phase back to Thinking, and done/error/cancelled
 	// clear it — the phase can never stick on "retrying" past
 	// the turn.
-	client.OnRetry = func(re openai.RetryEvent) {
+	client.SetOnRetry(func(re openai.RetryEvent) {
 		emit(agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli()})
-	}
+	})
 
 	s.running = true
 	s.busySecs = 0
@@ -1719,7 +1720,7 @@ func (m *Model) titleGenCmd(s *Session) tea.Cmd {
 	}
 	titleGenLaunched[s.id] = true
 	gen := m.agentGen[s.id]
-	client := openai.NewClient(p.BaseURL, p.APIKey)
+	client := m.clientForProvider(p, s.id)
 	return func() tea.Msg {
 		title, err := generateSessionTitle(context.Background(), client, reqModel, first, "", nil)
 		if err != nil || title == "" {

@@ -95,7 +95,11 @@ type Model struct {
 	// them out without a rebuild.
 	modules         *module.Registry
 	disabledModules map[string]bool
-	sessAll         bool // session list scope: all projects (state.json)
+	// moduleUsage is the /modules usage dialog's state
+	// (modules.go): the fetch in flight, or the body lines once
+	// it lands.
+	moduleUsage *moduleUsageView
+	sessAll     bool // session list scope: all projects (state.json)
 	// modelsPriority is the favorite snapshot taken when the
 	// models dialog opened (ocd sorts by it; toggling a favorite
 	// inside the dialog does not reorder the list).
@@ -548,6 +552,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.prefs.save()
 			}
 		}
+		return m, nil
+	case moduleUsageMsg:
+		// A background usage fetch finished. A result for a
+		// dialog that is gone (or for another module) is
+		// dropped. Otherwise the dialog fills in: the body
+		// lines, or the error when the credits read itself
+		// failed.
+		if m.moduleUsage == nil || msg.moduleID != m.moduleUsage.moduleID {
+			return m, nil
+		}
+		m.moduleUsage.loading = false
+		if msg.err != nil {
+			m.moduleUsage.err = msg.err.Error()
+			return m, nil
+		}
+		m.moduleUsage.err = ""
+		m.moduleUsage.lines = moduleUsageLines(msg.usage)
 		return m, nil
 	case agentEventMsg:
 		// One event from the running agent loop (stage 2 step 1):
@@ -1007,6 +1028,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "ctrl+f":
 				if m.dialog.kind == dialogModels {
 					m.toggleModelFavorite()
+				}
+				return m, nil
+			case "ctrl+t":
+				// The /modules list (modules.go): toggle the
+				// selected module. The dialog stays open so
+				// the state flip is visible.
+				if m.dialog.kind == dialogModules && m.modules != nil {
+					if id := m.selectedModuleID(); id != "" {
+						if _, ok := m.modules.Provider(id); ok {
+							m.setModuleDisabled(id, !m.isModuleDisabled(id))
+						}
+					}
 				}
 				return m, nil
 			case "ctrl+a":

@@ -8,6 +8,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
 // Dialog state wiring: which dialog is open, what it shows, and what
@@ -169,17 +171,25 @@ func (m *Model) currentDialog() *listDialog {
 	case dialogModules:
 		// /modules (modules.go): the compiled-in modules, one
 		// row each — name, version, origin and state. Enter
-		// toggles the module (disable/enable without a rebuild).
-		// With no modules registered the dialog says so: the app
-		// is unchanged when no module is compiled in.
+		// opens the usage view for a provider module that
+		// reports one; ctrl+t toggles the module (disable/
+		// enable without a rebuild). With no modules registered
+		// the dialog says so: the app is unchanged when no
+		// module is compiled in.
 		d := &listDialog{
 			title: "Search modules", headerRight: "esc", indent: 4,
-			list:          flattenList(m.modulesDef()),
+			list: flattenList(m.modulesDef()),
+			footer: &dialogFooter{
+				left:  []footerPart{{text: "usage"}, {text: " enter", muted: true}},
+				right: []footerPart{{text: "toggle"}, {text: " ctrl+t", muted: true}},
+			},
 			maxVisible:    10,
 			trailingBlank: true,
 		}
 		d.empty = "No modules installed"
 		return d
+	case dialogModuleUsage:
+		return m.moduleUsageDialog()
 	case dialogTheme:
 		def := themesDef()
 		for i := range def[0].rows {
@@ -639,13 +649,29 @@ func (m *Model) runAction(action string) tea.Cmd {
 		}
 		m.closeDialog()
 	case strings.HasPrefix(action, "toggle-module:"):
-		// The /modules list (modules.go): Enter toggles the
+		// The /modules list (modules.go): ctrl+t toggles the
 		// module. The dialog stays open so the state flip is
 		// visible; the next render rebuilds the rows.
 		id := strings.TrimPrefix(action, "toggle-module:")
 		if m.modules != nil {
 			if _, ok := m.modules.Provider(id); ok {
 				m.setModuleDisabled(id, !m.isModuleDisabled(id))
+			}
+		}
+	case strings.HasPrefix(action, "module-usage:"):
+		// The /modules list (modules.go): Enter on a provider
+		// module opens its usage view. The fetch runs in the
+		// background (the returned command) and the dialog
+		// fills in when it lands; until then it says it is
+		// fetching.
+		id := strings.TrimPrefix(action, "module-usage:")
+		if m.modules != nil {
+			if mod, ok := m.modules.Provider(id); ok {
+				if _, ok := mod.(module.UsageFetcher); ok {
+					m.moduleUsage = &moduleUsageView{moduleID: id, moduleName: mod.Name(), loading: true}
+					m.openDialog(dialogModuleUsage)
+					return m.fetchModuleUsageCmd(id)
+				}
 			}
 		}
 	case action == "models":

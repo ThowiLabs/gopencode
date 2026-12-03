@@ -50,6 +50,20 @@ the `x-command-code-version` header. When the code and
   translates them.
 - `auth.go` — `GET /alpha/whoami` key verification (wired into the
   paste flow in phase 4).
+- `billing.go` — the `/modules` usage view (phase 4): `GET
+  /alpha/whoami?limits=1` (its org id scopes the rest), then
+  `GET /alpha/billing/credits` + `/alpha/billing/subscriptions`
+  concurrently, then `GET /alpha/usage/summary?since=<period
+  start>`. Enter on the module row opens the view (ctrl+t
+  toggles instead); losing the credits read loses the answer,
+  losing the subscription or summary read is recorded, not
+  fatal. The monthly row is labelled **estimated** when its
+  denominator comes from the plan-grant table (Go $10, Provider
+  $15, Pro $30/$80, GOAT $70, Max $150, Ultra $300, Teams Pro
+  $40); the off-plan pool is drawn only when both halves were
+  reported. The endpoint shapes come from the CLI bundle via
+  two independent secondary sources and were not verified
+  against a live account.
 - `refresh.go` — catalog background refresh (phase 4): `GET
   /provider/v1/models` (readable with a `user_...` key) filters
   the embedded catalog to the ids the server returns and applies
@@ -91,9 +105,9 @@ binary runs, no Node/Bun.
   gateway's own choice), sent as `params.reasoning_effort`
   only for a tier the model declares. Catalog background
   refresh done (`GET /provider/v1/models`, TTL 5 min, list
-  never emptied on failure). Still to do: the `/modules`
-  usage view (`/alpha/billing/credits` +
-  `/alpha/billing/subscriptions`), browser login.
+  never emptied on failure). `/modules` usage view done
+  (Enter on the module row, ctrl+t toggles). Still to do:
+  browser login.
 
 ## Honest risks (from pi's README/docs)
 

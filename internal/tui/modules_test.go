@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
@@ -421,6 +423,11 @@ func TestCommandCodeRegisteredByDefault(t *testing.T) {
 	for _, row := range m.dialogRows() {
 		if row.label == "Command Code" && strings.Contains(row.detail, "v0.52.1") {
 			found = true
+			// Enter opens the usage view (it reports one);
+			// ctrl+t toggles instead.
+			if row.action != "module-usage:commandcode" {
+				t.Fatalf("/modules Command Code action = %q, want module-usage:commandcode", row.action)
+			}
 		}
 	}
 	if !found {
@@ -597,5 +604,184 @@ func TestModuleCatalogRefreshSkipped(t *testing.T) {
 	plain := customProvider{ID: "plain", Name: "Plain", BaseURL: "http://127.0.0.1:9", APIKey: "k"}
 	if cmd := m.refreshModuleCatalogCmdIfStale(plain); cmd != nil {
 		t.Error("refresh cmd for a non-module provider, want nil")
+	}
+}
+
+// --- /modules usage view (billing.go, phase 4) ----------------------
+
+// fakeBillingServer serves the usage overlay with the researched
+// shapes (see billing_test.go): whoami with org, credits with
+// balances and limited windows, an active Go subscription, and a
+// summary for the period. creditsStatus overrides the credits
+// answer (a failure loses the whole view).
+func fakeBillingServer(t *testing.T, creditsStatus int) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/alpha/whoami":
+			fmt.Fprint(w, `{"org":{"id":"org_1","login":"acme"},"user":{"userName":"ada"}}`)
+		case "/alpha/billing/credits":
+			if creditsStatus != 0 {
+				w.WriteHeader(creditsStatus)
+				fmt.Fprint(w, "boom")
+				return
+			}
+			fmt.Fprint(w, `{"credits":{"planId":"individual-go","monthlyCredits":4,"purchasedCredits":1,"freeCredits":0.5},
+				"windowLimits":{"limited":true,
+				"fiveHour":{"used":1.2,"cap":5,"resetAt":1796000000000},
+				"weekly":{"used":3,"cap":20,"resetAt":1796600000000}}}`)
+		case "/alpha/billing/subscriptions":
+			fmt.Fprint(w, `{"data":{"planId":"individual-go","status":"active",
+				"currentPeriodStart":"2026-12-01T00:00:00Z","currentPeriodEnd":"2027-01-01T00:00:00Z"}}`)
+		case "/alpha/usage/summary":
+			fmt.Fprint(w, `{"totalCost":6.5,"totalCount":42}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func TestModuleUsageLines(t *testing.T) {
+	u := &module.Usage{
+		Account: "acme", PlanID: "individual-go", PlanName: "Go", PlanGrant: 10,
+		Status:           "active",
+		MonthlyRemaining: 4, PurchasedRemaining: 1, FreeRemaining: 0.5,
+		WindowsLimited: true, FiveHourUsed: 1.2, FiveHourCap: 5, WeeklyUsed: 3, WeeklyCap: 20,
+		Spent: 6.5, SpentKnown: true, Requests: 42, PoolUsedPct: 54.17, PoolKnown: true,
+	}
+	lines := strings.Join(moduleUsageLines(u), "\n")
+	for _, want := range []string{
+		"Account: acme", "Plan: Go", "Status: active",
+		"Monthly credits: $4.00 remaining of $10 (estimated)",
+		"Purchased credits: $1.00 remaining",
+		"Free credits: $0.50 remaining",
+		"5-hour window: $1.20 used of $5.00",
+		"Weekly window: $3.00 used of $20.00",
+		"Spent this period: $6.50 over 42 requests",
+		"Off-plan pool: 54% used",
+	} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("usage lines missing %q:\n%s", want, lines)
+		}
+	}
+	// No grant to size the plan: the monthly row draws no
+	// denominator and no estimate label.
+	u2 := &module.Usage{PlanID: "individual-future", MonthlyRemaining: 4}
+	lines2 := strings.Join(moduleUsageLines(u2), "\n")
+	if !strings.Contains(lines2, "Plan: individual-future") || !strings.Contains(lines2, "Monthly credits: $4.00 remaining") {
+		t.Errorf("usage lines for an unsized plan:\n%s", lines2)
+	}
+	if strings.Contains(lines2, "estimated") {
+		t.Errorf("usage lines label an unsized plan estimated:\n%s", lines2)
+	}
+	// No windows, no summary: those rows are not drawn.
+	if strings.Contains(lines2, "window") || strings.Contains(lines2, "Spent") || strings.Contains(lines2, "pool") {
+		t.Errorf("usage lines draw rows for unreported data:\n%s", lines2)
+	}
+}
+
+func TestModuleUsageView(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	srv := fakeBillingServer(t, 0)
+	defer srv.Close()
+	t.Setenv("COMMANDCODE_BASE_URL", srv.URL)
+	m := New("/tmp/gopencode-work")
+	cmd := m.runAction("module-usage:commandcode")
+	if cmd == nil {
+		t.Fatal("module-usage returned no fetch command")
+	}
+	if m.dialog.kind != dialogModuleUsage {
+		t.Fatalf("dialog = %v, want dialogModuleUsage", m.dialog.kind)
+	}
+	if m.moduleUsage == nil || !m.moduleUsage.loading {
+		t.Fatal("usage dialog is not in the loading state")
+	}
+	msg, ok := cmd().(moduleUsageMsg)
+	if !ok {
+		t.Fatalf("fetch cmd returned %T, want moduleUsageMsg", cmd())
+	}
+	if msg.err != nil {
+		t.Fatalf("fetch: %v", msg.err)
+	}
+	m2, _ := m.Update(msg)
+	m = m2.(Model)
+	if m.moduleUsage.loading || m.moduleUsage.err != "" {
+		t.Fatalf("usage view loading=%v err=%q, want loaded", m.moduleUsage.loading, m.moduleUsage.err)
+	}
+	lines := strings.Join(m.moduleUsage.lines, "\n")
+	for _, want := range []string{
+		"Account: acme", "Plan: Go",
+		"Monthly credits: $4.00 remaining of $10 (estimated)",
+		"5-hour window: $1.20 used of $5.00",
+		"Spent this period: $6.50 over 42 requests",
+		"Off-plan pool: 54% used",
+	} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("usage view missing %q:\n%s", want, lines)
+		}
+	}
+	view := stripANSI(render120x32(t, m))
+	if !strings.Contains(view, "Command Code usage") {
+		t.Errorf("rendered usage dialog missing the title:\n%s", view)
+	}
+}
+
+func TestModuleUsageFetchFailure(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	srv := fakeBillingServer(t, http.StatusInternalServerError)
+	defer srv.Close()
+	t.Setenv("COMMANDCODE_BASE_URL", srv.URL)
+	m := New("/tmp/gopencode-work")
+	cmd := m.runAction("module-usage:commandcode")
+	if cmd == nil {
+		t.Fatal("module-usage returned no fetch command")
+	}
+	msg, ok := cmd().(moduleUsageMsg)
+	if !ok {
+		t.Fatalf("fetch cmd returned %T, want moduleUsageMsg", cmd())
+	}
+	if msg.err == nil {
+		t.Fatal("fetch with credits failing = no error, want one")
+	}
+	m2, _ := m.Update(msg)
+	m = m2.(Model)
+	if m.moduleUsage.err == "" {
+		t.Error("usage dialog shows no error after a failed fetch")
+	}
+	view := stripANSI(render120x32(t, m))
+	if !strings.Contains(view, "Could not read usage") {
+		t.Errorf("rendered usage dialog missing the error:\n%s", view)
+	}
+}
+
+func TestModuleToggleKey(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m := New("/tmp/gopencode-work")
+	m.openDialog(dialogModules)
+	if m.isModuleDisabled("commandcode") {
+		t.Fatal("commandcode starts disabled")
+	}
+	// Enter opens the usage view, it does not toggle.
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModuleUsage {
+		t.Fatalf("Enter in /modules opened %v, want the usage dialog", m.dialog.kind)
+	}
+	m.openDialog(dialogModules)
+	m = press(t, m, tea.KeyCtrlT)
+	if !m.isModuleDisabled("commandcode") {
+		t.Error("ctrl+t in /modules did not disable the module")
+	}
+	if p := m.findCustomProvider("commandcode"); p != nil {
+		t.Error("disabled module still has a provider entry")
+	}
+	m = press(t, m, tea.KeyCtrlT)
+	if m.isModuleDisabled("commandcode") {
+		t.Error("second ctrl+t in /modules did not re-enable the module")
+	}
+	if p := m.findCustomProvider("commandcode"); p == nil {
+		t.Error("re-enabled module has no provider entry")
 	}
 }

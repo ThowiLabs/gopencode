@@ -3,6 +3,7 @@ package module
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // ModelInfo describes one model a provider module offers: its id
@@ -101,6 +102,71 @@ type ProviderModule interface {
 	NewTransport(apiKey string, opts TransportOpts) (ChatTransport, error)
 	// AuthMethods lists how the user can provide the key.
 	AuthMethods() []AuthMethod
+}
+
+// UsageFetcher is implemented by provider modules that can
+// report plan and credit usage (CommandCode's
+// /alpha/billing/credits + /alpha/billing/subscriptions +
+// /alpha/usage/summary): FetchUsage returns the aggregated view
+// for /modules, or an error when the credits read itself fails
+// (losing the credits read loses the answer; a failed
+// subscriptions or summary read is recorded on the Usage
+// instead of failing it).
+type UsageFetcher interface {
+	FetchUsage(ctx context.Context, apiKey string) (*Usage, error)
+}
+
+// Usage is the aggregated plan/credit view one FetchUsage
+// returns: the plan and billing period when a subscription was
+// read, the credit balances, the 5-hour and weekly windows when
+// limited, and the period spend when the usage summary was read.
+// A zero value means "not reported" (absent is not zero: a
+// monthly row the grant table cannot size is shown without a
+// denominator, and a pool the summary did not report is not
+// drawn at all).
+type Usage struct {
+	// Account is the org login or user name, when whoami knew it.
+	Account string
+	// PlanID is the subscription's plan id ("individual-go").
+	PlanID string
+	// PlanName is the display name ("Go"); "" when unknown.
+	PlanName string
+	// PlanGrant is the plan's monthly credit grant in USD
+	// (0 when the plan cannot be sized: the monthly row is
+	// then an estimate-free remainder).
+	PlanGrant float64
+	// Status is the subscription status ("active").
+	Status string
+	// PeriodStart/PeriodEnd bound the billing period.
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	// MonthlyRemaining / PurchasedRemaining / FreeRemaining are
+	// the credit balances in USD.
+	MonthlyRemaining   float64
+	PurchasedRemaining float64
+	FreeRemaining      float64
+	// WindowsLimited reports whether the 5-hour/weekly caps apply.
+	WindowsLimited bool
+	FiveHourUsed   float64
+	FiveHourCap    float64
+	FiveHourReset  time.Time
+	WeeklyUsed     float64
+	WeeklyCap      float64
+	WeeklyReset    time.Time
+	// Spent is the period spend in USD (SpentKnown when the
+	// summary was read); Requests is the period request count.
+	Spent      float64
+	SpentKnown bool
+	Requests   int64
+	// PoolUsedPct is the off-plan pool usage percent
+	// (0-100, PoolKnown when both halves were reported).
+	PoolUsedPct float64
+	PoolKnown   bool
+	// SubscriptionsErr / SummaryErr record a failed optional
+	// read ("" when the read succeeded or was skipped for want
+	// of a period start).
+	SubscriptionsErr string
+	SummaryErr       string
 }
 
 // CatalogRefresher is implemented by provider modules whose

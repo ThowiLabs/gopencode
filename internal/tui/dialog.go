@@ -239,7 +239,7 @@ const (
 	dialogRewind           // /rewind checkpoint list (Select, no filter)
 	dialogRewindActions    // /rewind action menu for one checkpoint (Select, Claude Code's menu)
 	dialogRewindConfirm    // /rewind confirmation (TextDialog, plan + warnings)
-	dialogModules          // /modules list (Select, no filter; Enter toggles)
+	dialogModules          // /modules list (Select, no filter; Enter: usage, ctrl+t: toggle)
 	dialogModuleAuth       // /auth paste-key prompt (PromptDialog, like rename)
 )
 

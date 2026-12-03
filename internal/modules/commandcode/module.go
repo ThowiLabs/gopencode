@@ -43,6 +43,7 @@ type Provider struct{}
 var (
 	_ module.ProviderModule   = Provider{}
 	_ module.CatalogRefresher = Provider{}
+	_ module.UsageFetcher     = Provider{}
 )
 
 func (Provider) ID() string        { return ModuleID }
@@ -93,4 +94,11 @@ func (Provider) RefreshCatalog(ctx context.Context, apiKey string) error {
 	}
 	RefreshCatalog(models)
 	return nil
+}
+
+// FetchUsage implements module.UsageFetcher: it reads the usage
+// overlay (billing.go) with the key.
+func (Provider) FetchUsage(ctx context.Context, apiKey string) (*module.Usage, error) {
+	client := newAlphaClient(apiKey, module.TransportOpts{})
+	return client.FetchUsage(ctx)
 }

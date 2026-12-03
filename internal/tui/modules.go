@@ -2,17 +2,44 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
+	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
+// dialogModuleUsage is the /modules usage view (like dialogCredits
+// above 100: a gopencode-only addition that does not renumber the
+// ocd-cloned kinds). It is a text dialog in the style of the help
+// dialog: title, body lines, "ok enter" footer. Esc/Enter close
+// it through the generic list-dialog keys (no selectable rows).
+const dialogModuleUsage dialogKind = 101
+
+// moduleUsageView is the state of the /modules usage dialog: the
+// module it is showing, the fetch in flight, and the body lines
+// (or the fetch error) once it lands.
+type moduleUsageView struct {
+	moduleID   string
+	moduleName string
+	loading    bool
+	err        string
+	lines      []string
+}
+
+// moduleUsageTimeout bounds one usage fetch: four reads (whoami,
+// credits + subscriptions, summary), so longer than a single
+// refresh.
+const moduleUsageTimeout = 15 * time.Second
+
 // Modules (internal/module + internal/modules): the compiled-in
 // modules — one provider entry per enabled provider module — and
-// the /modules dialog that lists and toggles them.
+// the /modules dialog that lists them (Enter: usage for a provider
+// module that reports it, ctrl+t: toggle) and the usage view.
 //
 // A module provider lives in m.providers like a custom provider,
 // but it is never persisted to providers.json (it is compiled in:
@@ -171,7 +198,8 @@ func (m *Model) disabledModuleIDs() []string {
 
 // modulesDef is the /modules list: one row per registered module
 // — name, version, origin (compiled) and state — in registration
-// order. Enter toggles the module (toggle-module:<id>).
+// order. Enter opens the usage view for a provider module that
+// reports one (moduleRowAction); ctrl+t toggles the module.
 func (m *Model) modulesDef() []dialogSection {
 	var rows []dialogRow
 	if m.modules != nil {
@@ -183,11 +211,164 @@ func (m *Model) modulesDef() []dialogSection {
 			rows = append(rows, dialogRow{
 				label:  mod.Name(),
 				detail: "v" + mod.Version() + " · compiled · " + state,
-				action: "toggle-module:" + mod.ID(),
+				action: moduleRowAction(mod),
 			})
 		}
 	}
 	return []dialogSection{{rows: rows}}
+}
+
+// moduleRowAction is the /modules row's Enter action: a provider
+// module with a usage fetcher opens its usage view; any other
+// module toggles (there is nothing else to show for it).
+func moduleRowAction(mod module.Module) string {
+	if _, ok := mod.(module.ProviderModule); ok {
+		if _, ok := mod.(module.UsageFetcher); ok {
+			return "module-usage:" + mod.ID()
+		}
+	}
+	return "toggle-module:" + mod.ID()
+}
+
+// selectedModuleID returns the module id of the selected row in
+// the /modules dialog, for the ctrl+t toggle.
+func (m *Model) selectedModuleID() string {
+	if m.dialog.kind != dialogModules {
+		return ""
+	}
+	rows := m.dialogRows()
+	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
+		return ""
+	}
+	action := rows[m.dialog.sel].action
+	for _, prefix := range []string{"module-usage:", "toggle-module:"} {
+		if strings.HasPrefix(action, prefix) {
+			return strings.TrimPrefix(action, prefix)
+		}
+	}
+	return ""
+}
+
+// formatUsageReset renders a window reset time for the usage
+// view, in local time ("unknown" when the server did not report
+// one).
+func formatUsageReset(t time.Time) string {
+	if t.IsZero() {
+		return "unknown"
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+// moduleUsageLines renders a fetched Usage as the usage dialog's
+// body lines: the plan and billing period, the credit balances
+// (the monthly row is labelled estimated when its denominator
+// comes from the plan-grant table), the 5-hour and weekly windows
+// when limited, and the period spend and off-plan pool when the
+// summary was read. A failed optional read is named, not hidden.
+func moduleUsageLines(u *module.Usage) []string {
+	var lines []string
+	if u.Account != "" {
+		lines = append(lines, "Account: "+u.Account)
+	}
+	switch {
+	case u.PlanName != "":
+		lines = append(lines, "Plan: "+u.PlanName)
+	case u.PlanID != "":
+		lines = append(lines, "Plan: "+u.PlanID)
+	default:
+		lines = append(lines, "Plan: unknown")
+	}
+	if u.Status != "" {
+		lines = append(lines, "Status: "+u.Status)
+	}
+	if !u.PeriodStart.IsZero() && !u.PeriodEnd.IsZero() {
+		lines = append(lines, "Billing period: "+u.PeriodStart.Format("2006-01-02")+" – "+u.PeriodEnd.Format("2006-01-02"))
+	}
+	if u.PlanGrant > 0 {
+		lines = append(lines, fmt.Sprintf("Monthly credits: $%.2f remaining of $%.0f (estimated)", u.MonthlyRemaining, u.PlanGrant))
+	} else {
+		lines = append(lines, fmt.Sprintf("Monthly credits: $%.2f remaining", u.MonthlyRemaining))
+	}
+	lines = append(lines, fmt.Sprintf("Purchased credits: $%.2f remaining", u.PurchasedRemaining))
+	lines = append(lines, fmt.Sprintf("Free credits: $%.2f remaining", u.FreeRemaining))
+	if u.WindowsLimited {
+		lines = append(lines, fmt.Sprintf("5-hour window: $%.2f used of $%.2f (resets %s)", u.FiveHourUsed, u.FiveHourCap, formatUsageReset(u.FiveHourReset)))
+		lines = append(lines, fmt.Sprintf("Weekly window: $%.2f used of $%.2f (resets %s)", u.WeeklyUsed, u.WeeklyCap, formatUsageReset(u.WeeklyReset)))
+	}
+	if u.SpentKnown {
+		lines = append(lines, fmt.Sprintf("Spent this period: $%.2f over %d requests", u.Spent, u.Requests))
+	}
+	if u.PoolKnown {
+		lines = append(lines, fmt.Sprintf("Off-plan pool: %.0f%% used", u.PoolUsedPct))
+	}
+	if u.SubscriptionsErr != "" {
+		lines = append(lines, "Plan could not be read: "+truncateWidth(u.SubscriptionsErr, 52))
+	}
+	if u.SummaryErr != "" {
+		lines = append(lines, "Usage summary could not be read: "+truncateWidth(u.SummaryErr, 52))
+	}
+	return lines
+}
+
+// moduleUsageDialog builds the /modules usage dialog (same shape
+// as the help dialog: title + body + "ok enter" footer).
+func (m *Model) moduleUsageDialog() *listDialog {
+	d := &listDialog{
+		title: "Usage", titleWhite: true, headerRight: "esc/enter", indent: 3,
+		footer: &dialogFooter{
+			right: []footerPart{{text: "ok"}, {text: " enter", muted: true}},
+		},
+		footerTrail: true,
+	}
+	if m.moduleUsage == nil {
+		d.helpBody = []string{"No usage to show."}
+		return d
+	}
+	d.title = m.moduleUsage.moduleName + " usage"
+	switch {
+	case m.moduleUsage.loading:
+		d.helpBody = []string{"Fetching usage…"}
+	case m.moduleUsage.err != "":
+		d.helpBody = []string{"Could not read usage:", "", truncateWidth(m.moduleUsage.err, 52)}
+	default:
+		d.helpBody = m.moduleUsage.lines
+	}
+	return d
+}
+
+// moduleUsageMsg is the result of a background usage fetch.
+type moduleUsageMsg struct {
+	moduleID string
+	usage    *module.Usage
+	err      error
+}
+
+// fetchModuleUsageCmd fetches one provider module's usage in the
+// background. The key comes from the provider entry (pasted or
+// env); without a module, a fetcher, or a key the fetch still
+// runs — the gateway answers 401, which the dialog shows.
+func (m *Model) fetchModuleUsageCmd(id string) tea.Cmd {
+	if m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Provider(id)
+	if !ok {
+		return nil
+	}
+	fetcher, ok := mod.(module.UsageFetcher)
+	if !ok {
+		return nil
+	}
+	apiKey := ""
+	if p := m.findCustomProvider(id); p != nil {
+		apiKey = p.APIKey
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), moduleUsageTimeout)
+		defer cancel()
+		usage, err := fetcher.FetchUsage(ctx, apiKey)
+		return moduleUsageMsg{moduleID: id, usage: usage, err: err}
+	}
 }
 
 // --- the module catalog background refresh -------------------------------

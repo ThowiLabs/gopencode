@@ -28,16 +28,63 @@ type fakeAlphaServer struct {
 	status         int
 	errBody        string
 	whoamiBody     string
+	whoamiLimitsBody string
 	modelsBody     string
 	modelsStatus   int
 	lastModelsAuth string
 	lastModelsUA   string
+	creditsBody      string
+	creditsStatus    int
+	subscriptionsBody string
+	subscriptionsStatus int
+	summaryBody      string
+	summaryStatus    int
+	lastSummarySince string
 }
 
 func (f *fakeAlphaServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/alpha/whoami" {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("limits") == "1" {
+			if f.whoamiLimitsBody != "" {
+				fmt.Fprint(w, f.whoamiLimitsBody)
+				return
+			}
+			fmt.Fprint(w, `{"org":{"id":"org_1","login":"acme"},"user":{"userName":"ada"}}`)
+			return
+		}
 		fmt.Fprint(w, f.whoamiBody)
+		return
+	}
+	if r.URL.Path == "/alpha/billing/credits" {
+		if f.creditsStatus != 0 {
+			w.WriteHeader(f.creditsStatus)
+			fmt.Fprint(w, f.creditsBody)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, f.creditsBody)
+		return
+	}
+	if r.URL.Path == "/alpha/billing/subscriptions" {
+		if f.subscriptionsStatus != 0 {
+			w.WriteHeader(f.subscriptionsStatus)
+			fmt.Fprint(w, f.subscriptionsBody)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, f.subscriptionsBody)
+		return
+	}
+	if r.URL.Path == "/alpha/usage/summary" {
+		f.lastSummarySince = r.URL.Query().Get("since")
+		if f.summaryStatus != 0 {
+			w.WriteHeader(f.summaryStatus)
+			fmt.Fprint(w, f.summaryBody)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, f.summaryBody)
 		return
 	}
 	if r.URL.Path == "/provider/v1/models" {

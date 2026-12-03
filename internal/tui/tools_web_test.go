@@ -91,7 +91,8 @@ func webTestServer(t *testing.T) *httptest.Server {
 func webfetchCall(t *testing.T, ex *realToolExecutor, url, format string) (string, error) {
 	t.Helper()
 	args, _ := json.Marshal(map[string]any{"url": url, "format": format})
-	return ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "webfetch", Arguments: string(args)}})
+	res, err := ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "webfetch", Arguments: string(args)}})
+	return res.Text, err
 }
 
 func TestWebToolsRegistered(t *testing.T) {
@@ -197,8 +198,8 @@ func TestWebfetchFormats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("webfetch default: %v", err)
 	}
-	if !strings.Contains(def, "# Example Page") {
-		t.Errorf("default format = %q, want markdown", def)
+	if !strings.Contains(def.Text, "# Example Page") {
+		t.Errorf("default format = %q, want markdown", def.Text)
 	}
 }
 
@@ -517,8 +518,8 @@ func TestWebsearchHandlerWithKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("websearch handler: %v", err)
 	}
-	if !strings.Contains(out, "## [Bun v1.3 released](https://bun.sh/blog/bun-v1.3)") {
-		t.Errorf("websearch handler = %q, want the formatted results", out)
+	if !strings.Contains(out.Text, "## [Bun v1.3 released](https://bun.sh/blog/bun-v1.3)") {
+		t.Errorf("websearch handler = %q, want the formatted results", out.Text)
 	}
 }
 
@@ -536,8 +537,8 @@ func TestWebsearchHandlerExaFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("websearch exa handler: %v", err)
 	}
-	if !strings.Contains(out, "## [Bun v1.3 released](https://bun.sh/blog/bun-v1.3)") {
-		t.Errorf("websearch exa handler = %q, want the formatted results", out)
+	if !strings.Contains(out.Text, "## [Bun v1.3 released](https://bun.sh/blog/bun-v1.3)") {
+		t.Errorf("websearch exa handler = %q, want the formatted results", out.Text)
 	}
 }
 

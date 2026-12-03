@@ -579,17 +579,29 @@ func TestMouseToolToggle(t *testing.T) {
 	if !strings.Contains(before, "go1.23.0 windows/amd64") {
 		t.Error("collapsed short bash must show its output too")
 	}
-	// Clicking the edit diff does nothing: edit blocks have no
-	// toggle in ocd (they always show the full diff).
+	// Clicking the edit diff toggles it: edit blocks start
+	// collapsed to a preview (live-diff phase 0) and expand on
+	// click, like bash/read.
+	m, y = toolRow(t, m, "edit", "src/main.go")
+	if m.sessions[0].messages[4].expanded {
+		t.Fatal("edit must start collapsed")
+	}
+	m = click(t, m, 10, y)
+	if !m.sessions[0].messages[4].expanded {
+		t.Error("clicking an edit tool call must expand it")
+	}
+	// The click refreshes the transcript to the bottom, so scroll
+	// back to the edit before checking its content: the expanded
+	// diff shows the lines past the collapsed preview.
 	m, y = toolRow(t, m, "edit", "src/main.go")
 	view := stripANSI(m.View())
+	if !strings.Contains(view, "fourth line added") {
+		t.Error("expanded edit diff must show the lines past the collapsed preview")
+	}
+	// Clicking again collapses it back to the preview.
 	m = click(t, m, 10, y)
 	if m.sessions[0].messages[4].expanded {
-		t.Error("clicking an edit tool call must not toggle it")
-	}
-	view = stripANSI(m.View())
-	if !strings.Contains(view, "brand new line") {
-		t.Error("edit diff must stay visible after clicking it")
+		t.Error("clicking an expanded edit tool call must collapse it again")
 	}
 }
 

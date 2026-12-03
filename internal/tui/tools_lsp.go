@@ -758,9 +758,9 @@ var lspDiagnosticsTool = openai.Tool{
 }
 
 func init() {
-	registerTool(lspHoverTool, true, handleLSPHover)
-	registerTool(lspDefinitionTool, true, handleLSPDefinition)
-	registerTool(lspDiagnosticsTool, true, handleLSPDiagnostics)
+	registerTool(lspHoverTool, true, textHandler(handleLSPHover))
+	registerTool(lspDefinitionTool, true, textHandler(handleLSPDefinition))
+	registerTool(lspDiagnosticsTool, true, textHandler(handleLSPDiagnostics))
 }
 
 // lspToolsForMode returns the LSP tools when at least one language

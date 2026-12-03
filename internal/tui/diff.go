@@ -56,6 +56,13 @@ type diffLine struct {
 	text   string
 }
 
+// diffOp is one step of a line diff built by buildUnifiedDiff:
+// a context, added or removed line with its text.
+type diffOp struct {
+	kind diffKind
+	text string
+}
+
 type diffHunk struct {
 	header string
 	lines  []diffLine
@@ -120,6 +127,222 @@ func diffCounts(patch string) (add, del int) {
 		}
 	}
 	return add, del
+}
+
+// --- unified diff construction (live-diff phase 0) -------------------------
+//
+// diff.go used to only PARSE unified diffs (ocd diff::parse); nothing
+// built one from two texts. buildUnifiedDiff closes that gap for the
+// executor: edit/write/apply_patch hand it the before/after contents
+// and get back a unified diff parsePatch understands, with real line
+// numbers and 3 lines of context. No git is involved: the diff is
+// built from the texts the executor already read, never from
+// `git diff`.
+
+// diffLCSMaxCells caps the line-LCS table (diffMiddle): beyond it
+// the changed middle is emitted as one remove run followed by one
+// add run instead of a minimal diff. A whole file rewritten from
+// scratch lands here, and a block diff is exactly right for it.
+const diffLCSMaxCells = 4_000_000
+
+// splitDiffLines splits text into lines on the LF view: CRLF
+// becomes LF (like applyEdit's view, so CRLF files diff on the
+// lines the model sees without touching their endings), a
+// trailing newline adds no empty line, and empty text has no
+// lines.
+func splitDiffLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	for i, l := range lines {
+		lines[i] = strings.TrimSuffix(l, "\r")
+	}
+	return lines
+}
+
+// lineDiff computes the ops turning oldLines into newLines:
+// common prefix/suffix lines stay context, and inside the
+// changed middle a line LCS splits the block into -/+ runs
+// (diffMiddle). The result is a flat op list, one op per line.
+func lineDiff(oldLines, newLines []string) []diffOp {
+	p := 0
+	for p < len(oldLines) && p < len(newLines) && oldLines[p] == newLines[p] {
+		p++
+	}
+	s := 0
+	for s < len(oldLines)-p && s < len(newLines)-p &&
+		oldLines[len(oldLines)-1-s] == newLines[len(newLines)-1-s] {
+		s++
+	}
+	ops := make([]diffOp, 0, maxInt(len(oldLines), len(newLines)))
+	for _, l := range oldLines[:p] {
+		ops = append(ops, diffOp{kind: diffContext, text: l})
+	}
+	ops = append(ops, diffMiddle(oldLines[p:len(oldLines)-s], newLines[p:len(newLines)-s])...)
+	for _, l := range oldLines[len(oldLines)-s:] {
+		ops = append(ops, diffOp{kind: diffContext, text: l})
+	}
+	return ops
+}
+
+// diffMiddle diffs two line slices with no common prefix or
+// suffix: a line LCS when the table stays under diffLCSMaxCells,
+// else one remove run followed by one add run (the block-level
+// fallback — a whole file rewritten from scratch).
+func diffMiddle(oldMid, newMid []string) []diffOp {
+	if len(oldMid) == 0 {
+		ops := make([]diffOp, 0, len(newMid))
+		for _, l := range newMid {
+			ops = append(ops, diffOp{kind: diffAdd, text: l})
+		}
+		return ops
+	}
+	if len(newMid) == 0 {
+		ops := make([]diffOp, 0, len(oldMid))
+		for _, l := range oldMid {
+			ops = append(ops, diffOp{kind: diffRemove, text: l})
+		}
+		return ops
+	}
+	if (len(oldMid)+1)*(len(newMid)+1) > diffLCSMaxCells {
+		ops := make([]diffOp, 0, len(oldMid)+len(newMid))
+		for _, l := range oldMid {
+			ops = append(ops, diffOp{kind: diffRemove, text: l})
+		}
+		for _, l := range newMid {
+			ops = append(ops, diffOp{kind: diffAdd, text: l})
+		}
+		return ops
+	}
+	// Prefix LCS table: dp[i][j] is the LCS length of
+	// oldMid[:i] and newMid[:j].
+	n, m := len(oldMid), len(newMid)
+	dp := make([]int, (n+1)*(m+1))
+	at := func(i, j int) int { return dp[i*(m+1)+j] }
+	for i := 1; i <= n; i++ {
+		for j := 1; j <= m; j++ {
+			if oldMid[i-1] == newMid[j-1] {
+				dp[i*(m+1)+j] = at(i-1, j-1) + 1
+			} else if at(i-1, j) >= at(i, j-1) {
+				dp[i*(m+1)+j] = at(i-1, j)
+			} else {
+				dp[i*(m+1)+j] = at(i, j-1)
+			}
+		}
+	}
+	// Backtrack from (n, m); the ops come out reversed.
+	var rev []diffOp
+	for i, j := n, m; i > 0 || j > 0; {
+		switch {
+		case i > 0 && j > 0 && oldMid[i-1] == newMid[j-1]:
+			rev = append(rev, diffOp{kind: diffContext, text: oldMid[i-1]})
+			i--
+			j--
+		case j > 0 && (i == 0 || at(i, j-1) >= at(i-1, j)):
+			rev = append(rev, diffOp{kind: diffAdd, text: newMid[j-1]})
+			j--
+		default:
+			rev = append(rev, diffOp{kind: diffRemove, text: oldMid[i-1]})
+			i--
+		}
+	}
+	ops := make([]diffOp, 0, len(rev))
+	for i := len(rev) - 1; i >= 0; i-- {
+		ops = append(ops, rev[i])
+	}
+	return ops
+}
+
+// buildUnifiedDiff builds a unified diff between oldText and
+// newText, in the format parsePatch reads (@@ -a,b +c,d @@ hunks
+// with ' '/'-'/'+' lines). oldStart/newStart are the 1-based
+// line numbers of the first lines of oldText/newText in their
+// files; context is the number of context lines around each
+// change (3, the standard). Changes separated by more than
+// 2*context unchanged lines become separate hunks; identical
+// texts produce an empty diff.
+func buildUnifiedDiff(oldText, newText string, oldStart, newStart, context int) string {
+	if context < 0 {
+		context = 0
+	}
+	oldLines := splitDiffLines(oldText)
+	newLines := splitDiffLines(newText)
+	ops := lineDiff(oldLines, newLines)
+	var changes []int
+	for i, op := range ops {
+		if op.kind != diffContext {
+			changes = append(changes, i)
+		}
+	}
+	if len(changes) == 0 {
+		return ""
+	}
+	// Group changes into hunks: two changes share a hunk when
+	// the unchanged gap between them fits in both sides'
+	// context (<= 2*context lines).
+	type hunkRange struct{ start, end int } // [start, end) in ops
+	var hunks []hunkRange
+	start := changes[0]
+	prev := changes[0]
+	for _, c := range changes[1:] {
+		if c-prev-1 > 2*context {
+			hunks = append(hunks, hunkRange{start: maxInt(0, start-context), end: minInt(len(ops), prev+context+1)})
+			start = c
+		}
+		prev = c
+	}
+	hunks = append(hunks, hunkRange{start: maxInt(0, start-context), end: minInt(len(ops), prev+context+1)})
+	var b strings.Builder
+	for _, h := range hunks {
+		// Line numbers of the hunk's first lines: walk the ops
+		// before it. A side with no lines in the hunk starts
+		// at the line before it (the unified-diff convention
+		// for a 0-count side, e.g. @@ -0,0 +1,N @@).
+		oldNum, newNum := oldStart, newStart
+		for _, op := range ops[:h.start] {
+			if op.kind != diffAdd {
+				oldNum++
+			}
+			if op.kind != diffRemove {
+				newNum++
+			}
+		}
+		oldCount, newCount := 0, 0
+		for _, op := range ops[h.start:h.end] {
+			if op.kind != diffAdd {
+				oldCount++
+			}
+			if op.kind != diffRemove {
+				newCount++
+			}
+		}
+		oldHdr, newHdr := oldNum, newNum
+		if oldCount == 0 {
+			oldHdr = oldNum - 1
+		}
+		if newCount == 0 {
+			newHdr = newNum - 1
+		}
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", oldHdr, oldCount, newHdr, newCount)
+		for _, op := range ops[h.start:h.end] {
+			switch op.kind {
+			case diffAdd:
+				b.WriteString("+")
+			case diffRemove:
+				b.WriteString("-")
+			default:
+				b.WriteString(" ")
+			}
+			b.WriteString(op.text)
+			b.WriteString("\n")
+		}
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func diffDigits(n int) int {

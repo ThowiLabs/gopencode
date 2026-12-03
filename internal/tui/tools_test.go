@@ -204,25 +204,25 @@ func TestReadToolFile(t *testing.T) {
 	// Like opencode, every text line carries its 1-based line
 	// number ("<n>: <content>") and a trailing newline is not a
 	// line of its own, so there is no phantom "4: " at the end.
-	if err != nil || out != "1: line one\n2: line two\n3: line three" {
-		t.Fatalf("read = %q, %v, want numbered lines", out, err)
+	if err != nil || out.Text != "1: line one\n2: line two\n3: line three" {
+		t.Fatalf("read = %q, %v, want numbered lines", out.Text, err)
 	}
 	// Line offset/limit: the offset is the file's 1-based line
 	// (opencode's read offset), not the position inside the page.
 	// limit 1 leaves more to read, so the page ends with the
 	// next cursor.
 	out, err = ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"hello.txt","offset":1,"limit":1}`}})
-	if err != nil || out != "1: line one\n[Output truncated. Continue reading with offset: 2]" {
-		t.Fatalf("read offset/limit = %q, %v, want %q", out, err, "1: line one plus the next cursor")
+	if err != nil || out.Text != "1: line one\n[Output truncated. Continue reading with offset: 2]" {
+		t.Fatalf("read offset/limit = %q, %v, want %q", out.Text, err, "1: line one plus the next cursor")
 	}
 	out, err = ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"hello.txt","offset":2,"limit":1}`}})
-	if err != nil || out != "2: line two\n[Output truncated. Continue reading with offset: 3]" {
-		t.Fatalf("read offset 2 = %q, %v, want %q", out, err, "2: line two plus the next cursor")
+	if err != nil || out.Text != "2: line two\n[Output truncated. Continue reading with offset: 3]" {
+		t.Fatalf("read offset 2 = %q, %v, want %q", out.Text, err, "2: line two plus the next cursor")
 	}
 	// Absolute path.
 	out, err = ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read", Arguments: fmt.Sprintf(`{"path":%q}`, path)}})
-	if err != nil || out != "1: line one\n2: line two\n3: line three" {
-		t.Fatalf("read absolute = %q, %v, want numbered lines", out, err)
+	if err != nil || out.Text != "1: line one\n2: line two\n3: line three" {
+		t.Fatalf("read absolute = %q, %v, want numbered lines", out.Text, err)
 	}
 	// Missing file is an error the model is told about.
 	if _, err := ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"nope.txt"}`}}); err == nil {
@@ -288,12 +288,12 @@ func TestReadThenEditFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "1: <h1>Hello</h1>\n2: <p>Old text</p>\n3: <p>Keep me</p>" {
-		t.Fatalf("read = %q, want numbered lines", out)
+	if out.Text != "1: <h1>Hello</h1>\n2: <p>Old text</p>\n3: <p>Keep me</p>" {
+		t.Fatalf("read = %q, want numbered lines", out.Text)
 	}
 	// The model copies line 2 from the read output and drops
 	// the "2: " prefix, exactly as the edit description says.
-	lines := strings.Split(out, "\n")
+	lines := strings.Split(out.Text, "\n")
 	oldLine := strings.TrimPrefix(lines[1], "2: ")
 	if oldLine != "<p>Old text</p>" {
 		t.Fatalf("stripped line = %q, want the line without its prefix", oldLine)
@@ -326,12 +326,12 @@ func TestReadToolDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read dir = %v", err)
 	}
-	if !strings.Contains(out, "dir\tsub") || !strings.Contains(out, "file\ta.txt") {
-		t.Errorf("read dir = %q, want the sub dir and a.txt listed", out)
+	if !strings.Contains(out.Text, "dir\tsub") || !strings.Contains(out.Text, "file\ta.txt") {
+		t.Errorf("read dir = %q, want the sub dir and a.txt listed", out.Text)
 	}
 	// Directory listings carry no line numbers, like opencode:
 	// only file contents are numbered.
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(out.Text, "\n") {
 		if len(line) > 1 && line[0] >= '0' && line[0] <= '9' && strings.Contains(line, ": ") {
 			t.Errorf("read dir line = %q, want no line-number prefix on directory entries", line)
 		}
@@ -352,8 +352,8 @@ func TestReadToolTruncatesHugeFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read big = %v", err)
 	}
-	if len(out) > readMaxBytes || !strings.Contains(out, "only its first 2,000 characters") {
-		t.Errorf("read big returned %d bytes without the oversized-line excerpt", len(out))
+	if len(out.Text) > readMaxBytes || !strings.Contains(out.Text, "only its first 2,000 characters") {
+		t.Errorf("read big returned %d bytes without the oversized-line excerpt", len(out.Text))
 	}
 	// Many lines: the first page ends with the next cursor,
 	// and following it reads the rest.
@@ -368,15 +368,15 @@ func TestReadToolTruncatesHugeFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read many = %v", err)
 	}
-	if !strings.Contains(out, "[Output truncated. Continue reading with offset: 2001]") {
-		t.Errorf("read many = %q, want the first page with the next cursor at 2001", firstLine(out)+"…")
+	if !strings.Contains(out.Text, "[Output truncated. Continue reading with offset: 2001]") {
+		t.Errorf("read many = %q, want the first page with the next cursor at 2001", firstLine(out.Text)+"…")
 	}
 	out, err = ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"many.txt","offset":2001}`}})
 	if err != nil {
 		t.Fatalf("read many page 2 = %v", err)
 	}
-	if !strings.HasPrefix(out, "2001: line 2001") || strings.Contains(out, "Continue reading") {
-		t.Errorf("read many page 2 = %q, want lines 2001-3000 with no next cursor", firstLine(out)+"…")
+	if !strings.HasPrefix(out.Text, "2001: line 2001") || strings.Contains(out.Text, "Continue reading") {
+		t.Errorf("read many page 2 = %q, want lines 2001-3000 with no next cursor", firstLine(out.Text)+"…")
 	}
 }
 
@@ -393,21 +393,21 @@ func TestBashToolEchoPipeAndCd(t *testing.T) {
 	ctx := context.Background()
 
 	out, err := ex.Execute(ctx, bashCall("echo hello"))
-	if err != nil || strings.TrimSpace(out) != "hello" {
-		t.Fatalf("echo = %q, %v, want hello", out, err)
+	if err != nil || strings.TrimSpace(out.Text) != "hello" {
+		t.Fatalf("echo = %q, %v, want hello", out.Text, err)
 	}
 	// The real shell interprets pipes and && (no shell in Go).
 	out, err = ex.Execute(ctx, bashCall(`echo hello | tr a-z A-Z && echo done`))
-	if err != nil || out != "HELLO\ndone" {
-		t.Fatalf("pipe/&& = %q, %v, want HELLO + done", out, err)
+	if err != nil || out.Text != "HELLO\ndone" {
+		t.Fatalf("pipe/&& = %q, %v, want HELLO + done", out.Text, err)
 	}
 	// The shell is persistent for the turn: cd carries over.
 	if _, err := ex.Execute(ctx, bashCall("mkdir -p sub && cd sub")); err != nil {
 		t.Fatalf("cd = %v", err)
 	}
 	out, err = ex.Execute(ctx, bashCall("pwd"))
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(out), "/sub") {
-		t.Fatalf("pwd after cd = %q, %v, want the sub dir", out, err)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(out.Text), "/sub") {
+		t.Fatalf("pwd after cd = %q, %v, want the sub dir", out.Text, err)
 	}
 	// A failing command is a result with its exit code, not a Go
 	// error: the model sees the failure and can react.
@@ -415,13 +415,13 @@ func TestBashToolEchoPipeAndCd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("false returned a Go error %v, want a result with the exit code", err)
 	}
-	if !strings.Contains(out, "exited with code 1") {
-		t.Errorf("false result = %q, want the exit code in it", out)
+	if !strings.Contains(out.Text, "exited with code 1") {
+		t.Errorf("false result = %q, want the exit code in it", out.Text)
 	}
 	// Unknown commands fail the same way (exit 127).
 	out, err = ex.Execute(ctx, bashCall("definitely-not-a-command-xyz"))
-	if err != nil || !strings.Contains(out, "exited with code 127") {
-		t.Fatalf("unknown command = %q, %v, want the 127 exit code", out, err)
+	if err != nil || !strings.Contains(out.Text, "exited with code 127") {
+		t.Fatalf("unknown command = %q, %v, want the 127 exit code", out.Text, err)
 	}
 	// Missing command argument is an error.
 	if _, err := ex.Execute(ctx, openai.ToolCall{Function: openai.FunctionCall{Name: "shell", Arguments: `{}`}}); err == nil {
@@ -457,14 +457,14 @@ func TestBashToolTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sleep with a 200ms timeout errored: %v (want the background notice, not an error)", err)
 	}
-	if !strings.Contains(out, "moved to the background") {
-		t.Fatalf("timed-out shell = %q, want the background notice", out)
+	if !strings.Contains(out.Text, "moved to the background") {
+		t.Fatalf("timed-out.Text shell = %q, want the background notice", out.Text)
 	}
 	// The next command starts a fresh shell and works (the
 	// backgrounded shell belongs to the job now).
 	alive, err := ex.Execute(context.Background(), bashCall("echo alive"))
-	if err != nil || strings.TrimSpace(alive) != "alive" {
-		t.Fatalf("echo after timeout = %q, %v, want a working fresh shell", alive, err)
+	if err != nil || strings.TrimSpace(alive.Text) != "alive" {
+		t.Fatalf("echo after timeout = %q, %v, want a working fresh shell", alive.Text, err)
 	}
 	// And the backgrounded command really kept running to
 	// completion instead of being killed at the timeout.
@@ -491,8 +491,8 @@ func TestBashToolOutputTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq = %v", err)
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) > bashMaxLines+1 || !strings.Contains(out, "truncated") {
+	lines := strings.Split(strings.TrimRight(out.Text, "\n"), "\n")
+	if len(lines) > bashMaxLines+1 || !strings.Contains(out.Text, "truncated") {
 		t.Errorf("seq returned %d lines without a truncation note", len(lines))
 	}
 	if lines[0] != "1" || lines[bashMaxLines-1] != "2000" {
@@ -758,7 +758,7 @@ func TestPermissionPanelAnswersLoopAsk(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var execErr error
-	var execOut string
+	var execOut ToolResult
 	go func() {
 		defer wg.Done()
 		execOut, execErr = ex.Execute(context.Background(), bashCall("echo allowed"))
@@ -792,8 +792,8 @@ func TestPermissionPanelAnswersLoopAsk(t *testing.T) {
 		t.Fatal("panel still open after Enter")
 	}
 	wg.Wait()
-	if execErr != nil || strings.TrimSpace(execOut) != "allowed" {
-		t.Fatalf("execute after allow = %q, %v, want the echo output", execOut, execErr)
+	if execErr != nil || strings.TrimSpace(execOut.Text) != "allowed" {
+		t.Fatalf("execute after allow = %q, %v, want the echo output", execOut.Text, execErr)
 	}
 	if m.permOutcome != "once" {
 		t.Errorf("permOutcome = %q, want once", m.permOutcome)
@@ -929,7 +929,7 @@ func TestExecutorParallelShellCallsSerialize(t *testing.T) {
 	dir := t.TempDir()
 	ex := newRealToolExecutor(dir, autoAcceptPermission)
 	var wg sync.WaitGroup
-	results := make([]string, 2)
+	results := make([]ToolResult, 2)
 	errs := make([]error, 2)
 	cmds := []string{"sleep 0.2; echo slow", "echo fast"}
 	for i, cmd := range cmds {
@@ -945,14 +945,14 @@ func TestExecutorParallelShellCallsSerialize(t *testing.T) {
 			t.Fatalf("shell call %d = %v", i, err)
 		}
 	}
-	if strings.TrimSpace(results[0]) != "slow" || strings.TrimSpace(results[1]) != "fast" {
-		t.Fatalf("parallel shell results = %q, %q, want slow/fast", results[0], results[1])
+	if strings.TrimSpace(results[0].Text) != "slow" || strings.TrimSpace(results[1].Text) != "fast" {
+		t.Fatalf("parallel shell results = %q, %q, want slow/fast", results[0].Text, results[1].Text)
 	}
 	if _, err := ex.Execute(context.Background(), bashCall("mkdir -p sub && cd sub")); err != nil {
 		t.Fatalf("cd after parallel calls = %v", err)
 	}
 	out, err := ex.Execute(context.Background(), bashCall("pwd"))
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(out), "/sub") {
-		t.Fatalf("pwd after parallel calls = %q, %v, want the sub dir", out, err)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(out.Text), "/sub") {
+		t.Fatalf("pwd after parallel calls = %q, %v, want the sub dir", out.Text, err)
 	}
 }

@@ -41,11 +41,11 @@ func TestShellTimeoutBackgroundsInsteadOfKilling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("timed-out shell errored: %v (want the background notice, not an error)", err)
 	}
-	if !strings.Contains(result, "moved to the background") || !strings.Contains(result, "shell-1") {
-		t.Fatalf("tool result = %q, want the background notice with the shell id", result)
+	if !strings.Contains(result.Text, "moved to the background") || !strings.Contains(result.Text, "shell-1") {
+		t.Fatalf("tool result = %q, want the background notice with the shell id", result.Text)
 	}
-	if !strings.Contains(result, "DO NOT poll") {
-		t.Errorf("tool result has no no-poll instruction:\n%s", result)
+	if !strings.Contains(result.Text, "DO NOT poll") {
+		t.Errorf("tool result has no no-poll instruction:\n%s", result.Text)
 	}
 
 	// The turn continues: the next command runs at once, while
@@ -54,8 +54,8 @@ func TestShellTimeoutBackgroundsInsteadOfKilling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second shell command errored: %v", err)
 	}
-	if strings.TrimSpace(second) != "second-command" {
-		t.Fatalf("second shell result = %q, want \"second-command\"", second)
+	if strings.TrimSpace(second.Text) != "second-command" {
+		t.Fatalf("second shell result = %q, want \"second-command\"", second.Text)
 	}
 
 	// The backgrounded command finishes on its own (~2 s) with
@@ -103,8 +103,8 @@ func TestShellExplicitBackground(t *testing.T) {
 	if took := time.Since(start); took > 900*time.Millisecond {
 		t.Errorf("background call took %v, want it to return at once", took)
 	}
-	if !strings.Contains(result, "moved to the background") || !strings.Contains(result, "shell-1") {
-		t.Fatalf("tool result = %q, want the background notice", result)
+	if !strings.Contains(result.Text, "moved to the background") || !strings.Contains(result.Text, "shell-1") {
+		t.Fatalf("tool result = %q, want the background notice", result.Text)
 	}
 	jobs := exec.backgroundRegistry().list("")
 	if len(jobs) != 1 {

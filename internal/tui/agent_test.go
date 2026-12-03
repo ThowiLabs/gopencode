@@ -97,11 +97,11 @@ type stubExecutor struct {
 	result string
 }
 
-func (s *stubExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
+func (s *stubExecutor) Execute(_ context.Context, call openai.ToolCall) (ToolResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, call)
-	return s.result, nil
+	return ToolResult{Text: s.result}, nil
 }
 
 func (s *stubExecutor) recorded() []openai.ToolCall {
@@ -650,6 +650,58 @@ func TestAgentFinalTextAfterToolRows(t *testing.T) {
 	}
 }
 
+// TestAgentToolResultCarriesDiff (live-diff phase 0): a toolResult
+// event with a diff lands the diff on the tool row (Patch for
+// edit/write, Files for apply_patch) next to the result text —
+// and the next turn's history still carries only the result
+// text, never the diff.
+func TestAgentToolResultCarriesDiff(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	s.messages = []Message{{Role: "user", Body: "edit it"}}
+	m.agentGen = map[string]int{"s1": 3}
+	m.agentChans = map[string]chan agentEvent{"s1": make(chan agentEvent, 64)}
+	m.agentCancel = map[string]context.CancelFunc{"s1": func() {}}
+	apply := func(ev agentEvent) Model {
+		ev.gen = 3
+		ev.sessionID = "s1"
+		updated, _ := m.Update(agentEventMsg{ev: ev})
+		m = updated.(Model)
+		return m
+	}
+	s.running = true
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	patch := "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three"
+	m = apply(agentEvent{kind: "toolCall", toolCall: openai.ToolCall{ID: "call_1", Type: "function", Function: openai.FunctionCall{Name: "edit", Arguments: `{"path":"x.txt"}`}}})
+	m = apply(agentEvent{kind: "toolResult", toolCall: openai.ToolCall{ID: "call_1"}, result: "Edited x.txt (1 replacement)", patch: patch})
+	files := []diffFile{{path: "y.txt", status: "modified", patch: patch, additions: 1, deletions: 1}}
+	m = apply(agentEvent{kind: "toolCall", toolCall: openai.ToolCall{ID: "call_2", Type: "function", Function: openai.FunctionCall{Name: "apply_patch", Arguments: `{"patchText":"..."}`}}})
+	m = apply(agentEvent{kind: "toolResult", toolCall: openai.ToolCall{ID: "call_2"}, result: "Success. Updated the following files:\nM y.txt", files: files})
+	m = apply(agentEvent{kind: "done", text: "Done."})
+	msgs := m.cur().messages
+	if len(msgs) != 6 {
+		t.Fatalf("messages = %+v, want 6 (user, calls, edit, patch, answer, footer)", msgs)
+	}
+	if msgs[2].Role != "tool" || msgs[2].Detail != "Edited x.txt (1 replacement)" || msgs[2].Patch != patch {
+		t.Errorf("messages[2] = %+v, want the edit row with its result and Patch", msgs[2])
+	}
+	if msgs[3].Role != "tool" || len(msgs[3].Files) != 1 || msgs[3].Files[0].path != "y.txt" || msgs[3].Files[0].patch != patch {
+		t.Errorf("messages[3] = %+v, want the patch row with its Files", msgs[3])
+	}
+	// The diff is display-only: the history the model gets
+	// carries the result text and nothing else.
+	hist := m.agentHistory(m.cur())
+	if len(hist) != 5 {
+		t.Fatalf("history = %+v, want 5 messages", hist)
+	}
+	if hist[2].Role != "tool" || hist[2].Content != "Edited x.txt (1 replacement)" || strings.Contains(hist[2].Content, "@@") {
+		t.Errorf("history[2] = %+v, want the edit result text only, no diff", hist[2])
+	}
+	if hist[3].Role != "tool" || hist[3].Content != "Success. Updated the following files:\nM y.txt" || strings.Contains(hist[3].Content, "@@") {
+		t.Errorf("history[3] = %+v, want the patch result text only, no diff", hist[3])
+	}
+}
+
 // TestAgentTextBeforeAndAfterTools: text streamed before a tool
 // call stays in the message that carries the call; text that only
 // arrives with the done event (a server that sends no deltas)
@@ -1128,7 +1180,7 @@ type parallelProbeExecutor struct {
 	results map[string]string
 }
 
-func (p *parallelProbeExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
+func (p *parallelProbeExecutor) Execute(_ context.Context, call openai.ToolCall) (ToolResult, error) {
 	p.mu.Lock()
 	p.cur++
 	if p.cur > p.max {
@@ -1139,7 +1191,7 @@ func (p *parallelProbeExecutor) Execute(_ context.Context, call openai.ToolCall)
 	p.mu.Lock()
 	p.cur--
 	p.mu.Unlock()
-	return p.results[call.ID], nil
+	return ToolResult{Text: p.results[call.ID]}, nil
 }
 
 func (p *parallelProbeExecutor) maxConcurrency() int {
@@ -1587,7 +1639,7 @@ type signalExecutor struct {
 	executed chan openai.ToolCall
 }
 
-func (s *signalExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
+func (s *signalExecutor) Execute(_ context.Context, call openai.ToolCall) (ToolResult, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, call)
 	s.mu.Unlock()
@@ -1595,7 +1647,7 @@ func (s *signalExecutor) Execute(_ context.Context, call openai.ToolCall) (strin
 	case s.executed <- call:
 	default:
 	}
-	return s.result, nil
+	return ToolResult{Text: s.result}, nil
 }
 
 // TestLoopToolCallExecutesBeforeDone: the server sends a complete
@@ -1681,11 +1733,11 @@ type staggeredExecutor struct {
 	results map[string]string
 }
 
-func (s *staggeredExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
+func (s *staggeredExecutor) Execute(_ context.Context, call openai.ToolCall) (ToolResult, error) {
 	time.Sleep(s.delays[call.ID])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.results[call.ID], nil
+	return ToolResult{Text: s.results[call.ID]}, nil
 }
 
 // TestLoopParallelToolResultsArriveAsEachFinishes: two parallel

@@ -668,9 +668,29 @@ func TestDiffEditTranscript(t *testing.T) {
 	if !strings.Contains(plain, "← Patched src/big.go") {
 		t.Errorf("patch block = %q, want the patched file header", plain)
 	}
-	// The edit block rendered on its own shows the whole diff
-	// (the viewport only shows its first rows).
+	// The edit block rendered on its own starts collapsed: the
+	// header carries the +3 -2 counts, the first 10 diff lines
+	// show, and the rest hides behind the footer (the viewport
+	// only shows its first rows).
 	edit := Message{Role: "tool", Title: "edit", Body: "src/main.go", Patch: patchMainGo}
+	rows = m.renderMessage(edit, 116, "build")
+	plain = strings.Join(func() []string {
+		var p []string
+		for _, r := range rows {
+			p = append(p, stripANSI(r))
+		}
+		return p
+	}(), "\n")
+	for _, want := range []string{"← Edit src/main.go", "+3 -2", "hello world!", "brand new line", "(2 more lines, Ctrl+O to expand)"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("collapsed edit block missing %q", want)
+		}
+	}
+	if strings.Contains(plain, "fourth line added") {
+		t.Errorf("collapsed edit block = %q, want the lines past the preview hidden", plain)
+	}
+	// Expanded, the whole diff shows.
+	edit.expanded = true
 	rows = m.renderMessage(edit, 116, "build")
 	plain = strings.Join(func() []string {
 		var p []string
@@ -681,8 +701,11 @@ func TestDiffEditTranscript(t *testing.T) {
 	}(), "\n")
 	for _, want := range []string{"← Edit src/main.go", "hello world!", "brand new line", "fourth line added"} {
 		if !strings.Contains(plain, want) {
-			t.Errorf("edit block missing %q", want)
+			t.Errorf("expanded edit block missing %q", want)
 		}
+	}
+	if strings.Contains(plain, "more lines") {
+		t.Errorf("expanded edit block = %q, want no collapsed footer", plain)
 	}
 }
 
@@ -768,5 +791,152 @@ func TestSegsToCellsDropsCarriageReturn(t *testing.T) {
 	}
 	if len(cells) != len("package modal") {
 		t.Errorf("segsToCells returned %d cells, want %d", len(cells), len("package modal"))
+	}
+}
+
+// --- buildUnifiedDiff (live-diff phase 0) ----------------------------------
+
+// TestBuildUnifiedDiffSimpleBlock: one changed line in the middle
+// of a file yields a single hunk with 3 context lines on each
+// side and real line numbers, in the format parsePatch reads.
+func TestBuildUnifiedDiffSimpleBlock(t *testing.T) {
+	oldText := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n"
+	newText := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello world\")\n}\n"
+	got := buildUnifiedDiff(oldText, newText, 1, 1, 3)
+	want := "@@ -3,5 +3,5 @@\n import \"fmt\"\n \n func main() {\n-\tfmt.Println(\"hello\")\n+\tfmt.Println(\"hello world\")\n }"
+	if got != want {
+		t.Fatalf("buildUnifiedDiff =\n%s\nwant\n%s", got, want)
+	}
+	// The built diff parses back into the same change: 3 context
+	// lines before, the -/+ pair, and the closing brace.
+	hunks := parsePatch(got)
+	if len(hunks) != 1 || len(hunks[0].lines) != 6 {
+		t.Fatalf("parsePatch(built) = %d hunks, %d lines, want 1 hunk of 6 lines", len(hunks), len(hunks[0].lines))
+	}
+	if add, del := diffCounts(got); add != 1 || del != 1 {
+		t.Errorf("diffCounts(built) = +%d -%d, want +1 -1", add, del)
+	}
+}
+
+// TestBuildUnifiedDiffNoChange: identical texts produce an empty
+// diff (nothing to show), not an empty hunk.
+func TestBuildUnifiedDiffNoChange(t *testing.T) {
+	if got := buildUnifiedDiff("a\nb\n", "a\nb\n", 1, 1, 3); got != "" {
+		t.Errorf("identical texts = %q, want empty", got)
+	}
+	if got := buildUnifiedDiff("", "", 1, 1, 3); got != "" {
+		t.Errorf("empty texts = %q, want empty", got)
+	}
+}
+
+// TestBuildUnifiedDiffNewFile: a file with no old content diffs
+// as all additions starting at line 1.
+func TestBuildUnifiedDiffNewFile(t *testing.T) {
+	got := buildUnifiedDiff("", "package main\n\nfunc main() {}\n", 1, 1, 3)
+	want := "@@ -0,0 +1,3 @@\n+package main\n+\n+func main() {}"
+	if got != want {
+		t.Fatalf("new file diff =\n%s\nwant\n%s", got, want)
+	}
+	if add, del := diffCounts(got); add != 3 || del != 0 {
+		t.Errorf("diffCounts(new file) = +%d -%d, want +3 -0", add, del)
+	}
+}
+
+// TestBuildUnifiedDiffDeletedFile: deleting a file diffs as all
+// removals.
+func TestBuildUnifiedDiffDeletedFile(t *testing.T) {
+	got := buildUnifiedDiff("one\ntwo\n", "", 1, 1, 3)
+	want := "@@ -1,2 +0,0 @@\n-one\n-two"
+	if got != want {
+		t.Fatalf("deleted file diff =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestBuildUnifiedDiffTwoHunks: changes separated by more than
+// 2*context unchanged lines become separate hunks with their own
+// real line numbers.
+func TestBuildUnifiedDiffTwoHunks(t *testing.T) {
+	var oldB, newB strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&oldB, "line %d\n", i)
+		if i == 2 {
+			fmt.Fprintf(&newB, "line 2 changed\n")
+		} else if i == 18 {
+			fmt.Fprintf(&newB, "line 18 changed\n")
+		} else {
+			fmt.Fprintf(&newB, "line %d\n", i)
+		}
+	}
+	got := buildUnifiedDiff(oldB.String(), newB.String(), 1, 1, 3)
+	hunks := parsePatch(got)
+	if len(hunks) != 2 {
+		t.Fatalf("two distant changes = %d hunks, want 2:\n%s", len(hunks), got)
+	}
+	if hunks[0].header != "@@ -1,5 +1,5 @@" || hunks[1].header != "@@ -15,6 +15,6 @@" {
+		t.Errorf("hunk headers = %q, %q, want @@ -1,5 +1,5 @@ and @@ -15,6 +15,6 @@", hunks[0].header, hunks[1].header)
+	}
+}
+
+// TestBuildUnifiedDiffCRLF: the user's files are CRLF; the diff
+// works on the LF view (like applyEdit) and never leaks a \r
+// into the output, while the line numbers still match the file.
+func TestBuildUnifiedDiffCRLF(t *testing.T) {
+	oldText := "one\r\ntwo\r\nthree\r\nfour\r\n"
+	newText := "one\r\nTWO\r\nthree\r\nfour\r\n"
+	got := buildUnifiedDiff(oldText, newText, 1, 1, 3)
+	if strings.Contains(got, "\r") {
+		t.Fatalf("CRLF diff leaks \\r:\n%q", got)
+	}
+	want := "@@ -1,4 +1,4 @@\n one\n-two\n+TWO\n three\n four"
+	if got != want {
+		t.Fatalf("CRLF diff =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestBuildUnifiedDiffLCSInsideBlock: when the middle of a change
+// shares lines, the LCS keeps them as context instead of showing
+// the whole block as removed+added.
+func TestBuildUnifiedDiffLCSInsideBlock(t *testing.T) {
+	oldText := "a\nb\nc\nd\ne\n"
+	newText := "a\nB\nc\nd\nE\n"
+	got := buildUnifiedDiff(oldText, newText, 1, 1, 3)
+	hunks := parsePatch(got)
+	if len(hunks) != 1 {
+		t.Fatalf("LCS diff = %d hunks, want 1:\n%s", len(hunks), got)
+	}
+	if add, del := diffCounts(got); add != 2 || del != 2 {
+		t.Errorf("diffCounts = +%d -%d, want +2 -2 (b->B, e->E, a/c/d kept)", add, del)
+	}
+	var ctx []string
+	for _, l := range hunks[0].lines {
+		if l.kind == diffContext {
+			ctx = append(ctx, l.text)
+		}
+	}
+	if strings.Join(ctx, ",") != "a,c,d" {
+		t.Errorf("context lines = %v, want [a c d]", ctx)
+	}
+}
+
+// TestCollapseDiffHunks: the collapsed preview keeps the first
+// 10 diff lines and reports the rest.
+func TestCollapseDiffHunks(t *testing.T) {
+	var oldB, newB strings.Builder
+	for i := 1; i <= 15; i++ {
+		fmt.Fprintf(&oldB, "old %d\n", i)
+		fmt.Fprintf(&newB, "new %d\n", i)
+	}
+	hunks := parsePatch(buildUnifiedDiff(oldB.String(), newB.String(), 1, 1, 3))
+	visible, more := collapseDiffHunks(hunks, 10)
+	kept := 0
+	for _, h := range visible {
+		kept += len(h.lines)
+	}
+	if kept != 10 || more != 20 {
+		t.Errorf("collapse kept %d lines with %d more, want 10 and 20", kept, more)
+	}
+	visible, more = collapseDiffHunks(hunks, 100)
+	if more != 0 || len(visible) != len(hunks) {
+		t.Errorf("collapse under the limit cut %d lines, want none cut", more)
 	}
 }

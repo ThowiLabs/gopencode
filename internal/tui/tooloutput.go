@@ -312,26 +312,111 @@ func (m *Model) renderToolHeader(label, path string, width int) []string {
 	return out
 }
 
+// diffCountsLabel renders the "+N -M" counts suffix of a diff
+// header (ocd change_counts, without the " lines" unit): added
+// in diff green, removed in diff red, muted when a side is 0.
+func diffCountsLabel(add, del int) string {
+	if add == 0 && del == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if add > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(diffAddedText).Background(bgBlock).Render("+" + itoa(add)))
+	}
+	if add > 0 && del > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(fgBase).Background(bgBlock).Render(" "))
+	}
+	if del > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(diffRemovedText).Background(bgBlock).Render("-" + itoa(del)))
+	}
+	return b.String()
+}
+
+// renderToolHeaderCounts renders a block header like
+// renderToolHeader, with the "+N -M" diff counts after the path
+// (the header stays one line when it fits: the path is truncated
+// to leave room for the counts).
+func (m *Model) renderToolHeaderCounts(label, path string, add, del, width int) []string {
+	counts := diffCountsLabel(add, del)
+	if counts == "" {
+		return m.renderToolHeader(label, path, width)
+	}
+	countsW := lipgloss.Width(counts)
+	max := width - 6 - len([]rune(label)) - countsW - 1
+	if max < 2 {
+		max = 2
+	}
+	header := label + " " + truncateFilePath(path, max)
+	wrapW := width - 5 - countsW
+	if wrapW < 1 {
+		wrapW = 1
+	}
+	lines := wrapPlainText(header, wrapW, wrapWord)
+	var out []string
+	for i, l := range lines {
+		content := blockText(l, fgMuted)
+		if i == 0 {
+			content += blockText(" ", fgMuted) + counts
+		}
+		out = append(out, toolBlockLine(width, content))
+	}
+	return out
+}
+
 // renderEditTool renders an edit tool call (ocd render_tool "edit"):
-// a block with the "← Edit <path>" header and the diff body. Edit
-// blocks have no toggle: they always show the full diff.
+// a block with the "← Edit <path>" header (+N -M counts) and the
+// diff body. Collapsed (the default) it shows the first
+// diffCollapsedLines diff lines behind a "(N more lines, Ctrl+O
+// to expand)" footer; expanded (click, like bash/read) it shows
+// the whole diff.
 func (m *Model) renderEditTool(msg Message, width int) []string {
 	hunks := parsePatch(msg.Patch)
-	rows, _ := renderDiffRows(hunks, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(msg.Body))
+	add, del := diffCounts(msg.Patch)
 	out := []string{toolBlockRow(width)}
-	out = append(out, m.renderToolHeader("← Edit", msg.Body, width)...)
+	out = append(out, m.renderToolHeaderCounts("← Edit", msg.Body, add, del, width)...)
 	out = append(out, toolBlockRow(width))
+	visible, more := hunks, 0
+	if !msg.expanded {
+		visible, more = collapseDiffHunks(hunks, diffCollapsedLines)
+	}
+	rows, _ := renderDiffRows(visible, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(msg.Body))
 	for _, r := range rows {
 		out = append(out, toolBlockDiffRow(width, r))
+	}
+	if more > 0 {
+		out = append(out, toolBlockLine(width, blockText(fmt.Sprintf("(%d more lines, Ctrl+O to expand)", more), fgMuted)))
 	}
 	out = append(out, toolBlockRow(width))
 	return out
 }
 
 // renderWriteTool renders a write tool call (ocd render_tool
-// "write"): a block with the "# Wrote <path>" header and the
-// highlighted file content with line numbers.
+// "write"): a block with the "# Wrote <path>" header (+N -M
+// counts) and the diff against the previous content — or, for a
+// turn saved before the diff existed (Patch empty), the old
+// behaviour: the result text rendered as the file content with
+// line numbers.
 func (m *Model) renderWriteTool(msg Message, width int) []string {
+	if msg.Patch != "" {
+		hunks := parsePatch(msg.Patch)
+		add, del := diffCounts(msg.Patch)
+		out := []string{toolBlockRow(width)}
+		out = append(out, m.renderToolHeaderCounts("# Wrote", msg.Body, add, del, width)...)
+		out = append(out, toolBlockRow(width))
+		visible, more := hunks, 0
+		if !msg.expanded {
+			visible, more = collapseDiffHunks(hunks, diffCollapsedLines)
+		}
+		rows, _ := renderDiffRows(visible, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(msg.Body))
+		for _, r := range rows {
+			out = append(out, toolBlockDiffRow(width, r))
+		}
+		if more > 0 {
+			out = append(out, toolBlockLine(width, blockText(fmt.Sprintf("(%d more lines, Ctrl+O to expand)", more), fgMuted)))
+		}
+		out = append(out, toolBlockRow(width))
+		return out
+	}
 	content := msg.Detail
 	lines := strings.Split(content, "\n")
 	nw := maxInt(3, len(itoa(len(lines))))
@@ -477,6 +562,44 @@ func (m *Model) renderReadTool(msg Message, width int) []string {
 	return out
 }
 
+// diffCollapsedLines is how many diff lines of an edit/write/
+// patch block show while collapsed (the same 10 as a read
+// preview); the rest hides behind a "(N more lines, Ctrl+O to
+// expand)" footer. The limit counts diff lines, not rendered
+// rows, so a long wrapped line still counts as one.
+const diffCollapsedLines = 10
+
+// collapseDiffHunks keeps the first maxLines diff lines of hunks
+// (a hunk header rides along with its lines) and reports how
+// many lines were cut. A hunk cut mid-way keeps its original
+// header — its @@ counts describe the whole hunk, and the
+// footer below discloses the cut.
+func collapseDiffHunks(hunks []diffHunk, maxLines int) ([]diffHunk, int) {
+	total := 0
+	for _, h := range hunks {
+		total += len(h.lines)
+	}
+	if total <= maxLines {
+		return hunks, 0
+	}
+	var out []diffHunk
+	kept := 0
+	for _, h := range hunks {
+		if kept >= maxLines {
+			break
+		}
+		room := maxLines - kept
+		if len(h.lines) <= room {
+			out = append(out, h)
+			kept += len(h.lines)
+			continue
+		}
+		out = append(out, diffHunk{header: h.header, lines: h.lines[:room]})
+		kept += room
+	}
+	return out, total - kept
+}
+
 // renderPatchTool renders a patch tool call (ocd render_tool "patch"
 // via patched_files): one block per file with the "# Created" /
 // "# Deleted" / "← Patched" header and the diff (or the "+N -M
@@ -499,9 +622,16 @@ func (m *Model) renderPatchTool(msg Message, width int) []string {
 		out = append(out, toolBlockRow(width))
 		if f.status != "deleted" && strings.Contains(f.patch, "@@") {
 			hunks := parsePatch(f.patch)
-			rows, _ := renderDiffRows(hunks, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(f.path))
+			visible, more := hunks, 0
+			if !msg.expanded {
+				visible, more = collapseDiffHunks(hunks, diffCollapsedLines)
+			}
+			rows, _ := renderDiffRows(visible, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(f.path))
 			for _, r := range rows {
 				out = append(out, toolBlockDiffRow(width, r))
+			}
+			if more > 0 {
+				out = append(out, toolBlockLine(width, blockText(fmt.Sprintf("(%d more lines, Ctrl+O to expand)", more), fgMuted)))
 			}
 		} else {
 			if line := patchCountsLine(f); line != "" {

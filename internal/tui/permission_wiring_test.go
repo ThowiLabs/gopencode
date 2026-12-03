@@ -45,7 +45,7 @@ func policyExec(t *testing.T, exec *realToolExecutor, gate *permissionGate, call
 	done := make(chan outcome, 1)
 	go func() {
 		result, err := exec.Execute(ctx, call)
-		done <- outcome{result, err}
+		done <- outcome{result.Text, err}
 	}()
 	select {
 	case out := <-done:
@@ -250,8 +250,8 @@ type denyExecutor struct {
 	err error
 }
 
-func (d *denyExecutor) Execute(_ context.Context, _ openai.ToolCall) (string, error) {
-	return "", d.err
+func (d *denyExecutor) Execute(_ context.Context, _ openai.ToolCall) (ToolResult, error) {
+	return ToolResult{}, d.err
 }
 
 // toolCallChunk builds one fake-server SSE chunk carrying a single
@@ -407,16 +407,16 @@ type parallelDenyExecutor struct {
 	denied string // the call id that is denied
 }
 
-func (p *parallelDenyExecutor) Execute(ctx context.Context, call openai.ToolCall) (string, error) {
+func (p *parallelDenyExecutor) Execute(ctx context.Context, call openai.ToolCall) (ToolResult, error) {
 	p.mu.Lock()
 	p.calls = append(p.calls, call)
 	p.mu.Unlock()
 	if call.ID == p.denied {
 		time.Sleep(50 * time.Millisecond)
-		return "", &PermissionDeniedError{Action: "shell", Resource: "echo hi", Reason: "rejected by user"}
+		return ToolResult{}, &PermissionDeniedError{Action: "shell", Resource: "echo hi", Reason: "rejected by user"}
 	}
 	<-ctx.Done()
-	return "", ctx.Err()
+	return ToolResult{}, ctx.Err()
 }
 
 func TestLoopParallelDenialCancelsPending(t *testing.T) {

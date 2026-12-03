@@ -118,11 +118,11 @@ func TestTaskSubagentReadsAndAnswers(t *testing.T) {
 	}
 	// The subagent's final answer comes back as opencode's
 	// <background-result kind="subagent"> report, not raw text.
-	if !strings.Contains(result, `<background-result kind="subagent"`) ||
-		!strings.Contains(result, `state="completed"`) ||
-		!strings.Contains(result, "The secret word is banana.") ||
-		!strings.HasSuffix(result, "</background-result>") {
-		t.Errorf("task result = %q, want a <background-result kind=\"subagent\" state=\"completed\"> report carrying the subagent's final answer", result)
+	if !strings.Contains(result.Text, `<background-result kind="subagent"`) ||
+		!strings.Contains(result.Text, `state="completed"`) ||
+		!strings.Contains(result.Text, "The secret word is banana.") ||
+		!strings.HasSuffix(result.Text, "</background-result>") {
+		t.Errorf("task result = %q, want a <background-result kind=\"subagent\" state=\"completed\"> report carrying the subagent's final answer", result.Text)
 	}
 	// The subagent's request declared read (and shell), asked for
 	// the note, and got the file's contents back as a tool message.
@@ -199,8 +199,8 @@ func TestTaskDepthLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task Execute = error: %v", err)
 	}
-	if !strings.Contains(result, `state="completed"`) || !strings.Contains(result, "I could not spawn a nested subagent") {
-		t.Errorf("task result = %q, want the completed report with the subagent's final answer", result)
+	if !strings.Contains(result.Text, `state="completed"`) || !strings.Contains(result.Text, "I could not spawn a nested subagent") {
+		t.Errorf("task result = %q, want the completed report with the subagent's final answer", result.Text)
 	}
 	reqs := srv.requests()
 	if len(reqs) != 2 {
@@ -260,7 +260,7 @@ func TestQuestionGateAnswer(t *testing.T) {
 	exec := newRealToolExecutor(t.TempDir(), nil)
 	exec.setSession("sess-q1")
 	done := make(chan struct{})
-	var result string
+	var result ToolResult
 	var runErr error
 	go func() {
 		defer close(done)
@@ -292,8 +292,8 @@ func TestQuestionGateAnswer(t *testing.T) {
 	if runErr != nil {
 		t.Fatalf("question Execute = error: %v", runErr)
 	}
-	if want := `User has answered your questions: "Which approach?"="Rewrite". You can now continue with the user's answers in mind.`; result != want {
-		t.Errorf("question result = %q, want %q", result, want)
+	if want := `User has answered your questions: "Which approach?"="Rewrite". You can now continue with the user's answers in mind.`; result.Text != want {
+		t.Errorf("question result = %q, want %q", result.Text, want)
 	}
 }
 
@@ -450,9 +450,10 @@ func TestTodoWritePerSession(t *testing.T) {
 	exec := newRealToolExecutor(t.TempDir(), nil)
 	exec.setSession("sess-todo-1")
 	call := func(args string) (string, error) {
-		return exec.Execute(context.Background(), openai.ToolCall{
+		res, err := exec.Execute(context.Background(), openai.ToolCall{
 			Function: openai.FunctionCall{Name: "todowrite", Arguments: args},
 		})
+		return res.Text, err
 	}
 	result, err := call(`{"todos":[{"content":"Write the code","status":"in_progress"},{"content":"Run the tests","status":"pending"}]}`)
 	if err != nil {
@@ -555,11 +556,11 @@ func TestSkillFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("skill Execute = error: %v", err)
 	}
-	if !strings.Contains(result, "Check the diff carefully.") {
-		t.Errorf("skill result = %q, want the SKILL.md body", result)
+	if !strings.Contains(result.Text, "Check the diff carefully.") {
+		t.Errorf("skill result = %q, want the SKILL.md body", result.Text)
 	}
-	if !strings.Contains(result, "review") {
-		t.Errorf("skill result = %q, want the skill id in it", result)
+	if !strings.Contains(result.Text, "review") {
+		t.Errorf("skill result = %q, want the skill id in it", result.Text)
 	}
 }
 
@@ -574,8 +575,8 @@ func TestSkillGlobalDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("global skill Execute = error: %v", err)
 	}
-	if !strings.Contains(result, "Ship it.") {
-		t.Errorf("global skill result = %q, want the SKILL.md body", result)
+	if !strings.Contains(result.Text, "Ship it.") {
+		t.Errorf("global skill result = %q, want the SKILL.md body", result.Text)
 	}
 }
 

@@ -269,7 +269,7 @@ func TestReadNextCursor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s = %v", args, err)
 		}
-		return out
+		return out.Text
 	}
 	got := read(`{"path":"ten.txt","offset":1,"limit":3}`)
 	if got != "1: line 1\n2: line 2\n3: line 3\n[Output truncated. Continue reading with offset: 4]" {
@@ -307,7 +307,7 @@ func TestReadOffsetOneBased(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s = %v", args, err)
 		}
-		return out
+		return out.Text
 	}
 	// offset 1 is the first line (opencode); 0 means the same.
 	// limit 1 leaves more to read, so the page ends with the
@@ -361,7 +361,7 @@ func TestReadDirectoryNext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s = %v", args, err)
 		}
-		return out
+		return out.Text
 	}
 	got := read(`{"path":".","offset":1,"limit":2}`)
 	if got != "file\ta.txt\nfile\tb.txt\n[Output truncated. Continue reading with offset: 3]" {
@@ -386,7 +386,7 @@ func TestExecuteTruncatesShellOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq = %v", err)
 	}
-	lines := strings.Split(out, "\n")
+	lines := strings.Split(out.Text, "\n")
 	if len(lines) != toolOutputMaxLines+1 {
 		t.Fatalf("seq result has %d lines, want 2000 + marker", len(lines))
 	}
@@ -396,7 +396,7 @@ func TestExecuteTruncatesShellOutput(t *testing.T) {
 	if !strings.Contains(lines[toolOutputMaxLines], "full output saved to "+retainedDirOverride) {
 		t.Errorf("marker = %q, want the retained path under the test dir", lines[toolOutputMaxLines])
 	}
-	saved, err := os.ReadFile(retainedPathOf(t, out))
+	saved, err := os.ReadFile(retainedPathOf(t, out.Text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,10 +417,10 @@ func TestExecuteTruncatesFailingShellKeepsExitCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seq+false = %v", err)
 	}
-	if !strings.HasSuffix(out, "(command exited with code 1)") {
-		t.Errorf("result ends with %q, want the exit-code line preserved", lastLineOf(out))
+	if !strings.HasSuffix(out.Text, "(command exited with code 1)") {
+		t.Errorf("result ends with %q, want the exit-code line preserved", lastLineOf(out.Text))
 	}
-	if !strings.Contains(out, "[Output truncated:") {
+	if !strings.Contains(out.Text, "[Output truncated:") {
 		t.Error("result has no truncation marker for the 5000-line output")
 	}
 }

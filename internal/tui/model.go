@@ -288,8 +288,9 @@ func sampleMessages() []Message {
 			Body:  "README.md",
 		},
 		{
-			// Piece 6: an edit tool call with its diff, always
-			// shown in full (ocd: edit blocks have no toggle).
+			// Piece 6: an edit tool call with its diff,
+			// collapsed to a preview (live-diff phase 0) and
+			// expanded on click, like bash/read.
 			Role:  "tool",
 			Title: "edit",
 			Body:  "src/main.go",
@@ -1846,8 +1847,9 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			return wrapToolLine(line, width)
 		}
 		// Tool calls are expandable (ocd: clicking a tool call
-		// toggles it). Bash and read start collapsed as preview
-		// blocks; the other tools start collapsed as a one-liner.
+		// toggles it). Bash, read, edit, write and patch start
+		// collapsed as preview blocks; the other tools start
+		// collapsed as a one-liner.
 		// There is no chevron or other marker on the line in ocd:
 		// the toggle is visible in the block appearing/disappearing.
 		switch msg.Title {

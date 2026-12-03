@@ -135,7 +135,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleGlob)
+	}, true, textHandler(handleGlob))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -176,7 +176,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleGrep)
+	}, true, textHandler(handleGrep))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -203,7 +203,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleList)
+	}, true, textHandler(handleList))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -259,23 +259,23 @@ func relDisplay(e *realToolExecutor, full string) string {
 
 // --- write -----------------------------------------------------------------
 
-func handleWrite(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
+func handleWrite(e *realToolExecutor, ctx context.Context, args json.RawMessage) (ToolResult, error) {
 	var in struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return "", fmt.Errorf("write: could not parse arguments: %w", err)
+		return ToolResult{}, fmt.Errorf("write: could not parse arguments: %w", err)
 	}
 	if strings.TrimSpace(in.Path) == "" {
-		return "", fmt.Errorf("write: missing \"path\"")
+		return ToolResult{}, fmt.Errorf("write: missing \"path\"")
 	}
 	if err := e.checkPermission(ctx, "write", in.Path); err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
 	full := resolveWorkPath(e, in.Path)
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return "", fmt.Errorf("write %s: %w", in.Path, err)
+		return ToolResult{}, fmt.Errorf("write %s: %w", in.Path, err)
 	}
 	_, statErr := os.Stat(full)
 	existed := statErr == nil
@@ -285,14 +285,25 @@ func handleWrite(e *realToolExecutor, ctx context.Context, args json.RawMessage)
 			perm = info.Mode().Perm()
 		}
 	}
+	// The diff is against the content before the write: read it
+	// now, while it still exists (a new file diffs as all +).
+	var oldContent string
+	if existed {
+		if data, err := os.ReadFile(full); err == nil {
+			oldContent = string(data)
+		}
+	}
 	if err := os.WriteFile(full, []byte(in.Content), perm); err != nil {
-		return "", fmt.Errorf("write %s: %w", in.Path, err)
+		return ToolResult{}, fmt.Errorf("write %s: %w", in.Path, err)
 	}
 	verb := "Created"
 	if existed {
 		verb = "Wrote"
 	}
-	return fmt.Sprintf("%s file successfully: %s (%d bytes)", verb, in.Path, len(in.Content)), nil
+	return ToolResult{
+		Text:  fmt.Sprintf("%s file successfully: %s (%d bytes)", verb, in.Path, len(in.Content)),
+		Patch: buildUnifiedDiff(oldContent, in.Content, 1, 1, 3),
+	}, nil
 }
 
 // --- edit ------------------------------------------------------------------
@@ -308,10 +319,10 @@ type editArgs struct {
 	ReplaceAll bool   `json:"replaceAll"`
 }
 
-func handleEdit(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
+func handleEdit(e *realToolExecutor, ctx context.Context, args json.RawMessage) (ToolResult, error) {
 	var in editArgs
 	if err := json.Unmarshal(args, &in); err != nil {
-		return "", fmt.Errorf("edit: could not parse arguments: %w", err)
+		return ToolResult{}, fmt.Errorf("edit: could not parse arguments: %w", err)
 	}
 	oldStr, newStr := in.OldString, in.NewString
 	if oldStr == "" {
@@ -321,55 +332,62 @@ func handleEdit(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 		newStr = in.NewText
 	}
 	if strings.TrimSpace(in.Path) == "" {
-		return "", fmt.Errorf("edit: missing \"path\"")
+		return ToolResult{}, fmt.Errorf("edit: missing \"path\"")
 	}
 	if oldStr == "" {
-		return "", fmt.Errorf("edit: oldString must not be empty. Use write to create or overwrite a file.")
+		return ToolResult{}, fmt.Errorf("edit: oldString must not be empty. Use write to create or overwrite a file.")
 	}
 	if oldStr == newStr {
-		return "", fmt.Errorf("edit: No changes to apply: oldString and newString are identical.")
+		return ToolResult{}, fmt.Errorf("edit: No changes to apply: oldString and newString are identical.")
 	}
 	if err := e.checkPermission(ctx, "edit", in.Path); err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
 	full := resolveWorkPath(e, in.Path)
 	info, err := os.Stat(full)
 	if err != nil {
-		return "", fmt.Errorf("edit: File not found: %s", in.Path)
+		return ToolResult{}, fmt.Errorf("edit: File not found: %s", in.Path)
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("edit: Path is a directory, not a file: %s", in.Path)
+		return ToolResult{}, fmt.Errorf("edit: Path is a directory, not a file: %s", in.Path)
 	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
-		return "", fmt.Errorf("edit %s: %w", in.Path, err)
+		return ToolResult{}, fmt.Errorf("edit %s: %w", in.Path, err)
 	}
 	source := string(raw)
 	replaced, count, failMsg := applyEdit(source, oldStr, newStr, in.ReplaceAll)
 	if failMsg != "" {
-		return "", fmt.Errorf("edit: %s", failMsg)
+		return ToolResult{}, fmt.Errorf("edit: %s", failMsg)
 	}
 	if count == 0 {
 		hint := ""
 		if len(strings.TrimSpace(newStr)) >= 20 && strings.Contains(source, newStr) {
 			hint = " newString is already in the file, so this edit may already be applied."
 		}
-		return "", fmt.Errorf("edit: Could not find oldString in %s. It must match exactly, including whitespace and indentation.%s", in.Path, hint)
+		return ToolResult{}, fmt.Errorf("edit: Could not find oldString in %s. It must match exactly, including whitespace and indentation.%s", in.Path, hint)
 	}
 	if count > 1 && !in.ReplaceAll {
-		return "", fmt.Errorf("edit: Found %d matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.", count)
+		return ToolResult{}, fmt.Errorf("edit: Found %d matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.", count)
 	}
 	if replaced == source {
-		return "", fmt.Errorf("edit: No changes to apply: the edit leaves %s unchanged.", in.Path)
+		return ToolResult{}, fmt.Errorf("edit: No changes to apply: the edit leaves %s unchanged.", in.Path)
 	}
 	if err := os.WriteFile(full, []byte(replaced), info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("edit %s: %w", in.Path, err)
+		return ToolResult{}, fmt.Errorf("edit %s: %w", in.Path, err)
 	}
 	noun := "replacement"
 	if count != 1 {
 		noun = "replacements"
 	}
-	return fmt.Sprintf("Edited %s (%d %s)", in.Path, count, noun), nil
+	// The diff is built from the before/after contents with
+	// real line numbers: buildUnifiedDiff trims the common
+	// prefix/suffix lines, so a small edit in a big file yields
+	// one hunk with context (replaceAll: one hunk per zone).
+	return ToolResult{
+		Text:  fmt.Sprintf("Edited %s (%d %s)", in.Path, count, noun),
+		Patch: buildUnifiedDiff(source, replaced, 1, 1, 3),
+	}, nil
 }
 
 // applyEdit replaces oldStr with newStr in source and reports how
@@ -1235,82 +1253,86 @@ func deriveOpencodePatch(path string, chunks []patchChunk, endOfFile bool, origi
 	return strings.Join(lines, "\n"), nil
 }
 
-func handleApplyPatch(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
+func handleApplyPatch(e *realToolExecutor, ctx context.Context, args json.RawMessage) (ToolResult, error) {
 	var in struct {
 		PatchText  string `json:"patchText"`
 		PatchText2 string `json:"patch_text"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return "", fmt.Errorf("apply_patch: could not parse arguments: %w", err)
+		return ToolResult{}, fmt.Errorf("apply_patch: could not parse arguments: %w", err)
 	}
 	patchText := in.PatchText
 	if patchText == "" {
 		patchText = in.PatchText2
 	}
 	if patchText == "" {
-		return "", fmt.Errorf("apply_patch: patchText is required")
+		return ToolResult{}, fmt.Errorf("apply_patch: patchText is required")
 	}
 	hunks, err := parseOpencodePatch(patchText)
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
 	if len(hunks) == 0 {
-		return "", fmt.Errorf("apply_patch: patch rejected: empty patch")
+		return ToolResult{}, fmt.Errorf("apply_patch: patch rejected: empty patch")
 	}
 	// Prepare everything first (read + derive), so a bad hunk
 	// fails before any file is touched — opencode prepares the
 	// whole patch before writing anything.
 	type prepared struct {
-		hunk    patchHunk
-		content string // new contents for add/update; "" for delete
+		hunk     patchHunk
+		content  string // new contents for add/update; "" for delete
+		original string // contents before this hunk, for the diff
 	}
 	var preparedHunks []prepared
 	seen := map[string]string{} // path -> in-patch contents (later hunks see earlier ones)
 	deleted := map[string]bool{}
 	for _, hunk := range hunks {
 		if err := e.checkPermission(ctx, "apply_patch", hunk.path); err != nil {
-			return "", err
+			return ToolResult{}, err
 		}
 		full := resolveWorkPath(e, hunk.path)
 		switch hunk.kind {
 		case "add":
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return "", fmt.Errorf("apply_patch: %w", err)
+				return ToolResult{}, fmt.Errorf("apply_patch: %w", err)
 			}
 			preparedHunks = append(preparedHunks, prepared{hunk: hunk, content: hunk.contents})
 			seen[hunk.path] = hunk.contents
 			delete(deleted, hunk.path)
 		case "delete":
 			if deleted[hunk.path] {
-				return "", fmt.Errorf("apply_patch: patch verification failed: Failed to delete %s: file does not exist", hunk.path)
+				return ToolResult{}, fmt.Errorf("apply_patch: patch verification failed: Failed to delete %s: file does not exist", hunk.path)
 			}
-			if _, ok := seen[hunk.path]; !ok {
-				if _, err := os.Stat(full); err != nil {
-					return "", fmt.Errorf("apply_patch: patch verification failed: Failed to delete %s: file does not exist", hunk.path)
-				}
+			var original string
+			if prev, ok := seen[hunk.path]; ok {
+				original = prev
+			} else if _, err := os.Stat(full); err != nil {
+				return ToolResult{}, fmt.Errorf("apply_patch: patch verification failed: Failed to delete %s: file does not exist", hunk.path)
+			} else if data, err := os.ReadFile(full); err == nil {
+				original = string(data)
 			}
-			preparedHunks = append(preparedHunks, prepared{hunk: hunk})
+			preparedHunks = append(preparedHunks, prepared{hunk: hunk, original: original})
 			seen[hunk.path] = ""
 			deleted[hunk.path] = true
 		case "update":
 			var original string
 			if deleted[hunk.path] {
-				return "", fmt.Errorf("apply_patch: patch verification failed: Failed to read file to update %s: file does not exist", hunk.path)
+				return ToolResult{}, fmt.Errorf("apply_patch: patch verification failed: Failed to read file to update %s: file does not exist", hunk.path)
 			}
 			if prev, ok := seen[hunk.path]; ok {
 				original = prev
 			} else {
 				data, err := os.ReadFile(full)
 				if err != nil {
-					return "", fmt.Errorf("apply_patch: patch verification failed: Failed to read file to update %s: file does not exist", hunk.path)
+					return ToolResult{}, fmt.Errorf("apply_patch: patch verification failed: Failed to read file to update %s: file does not exist", hunk.path)
 				}
 				original = string(data)
 			}
 			updated, err := deriveOpencodePatch(hunk.path, hunk.chunks, hunk.endOfFile, original)
 			if err != nil {
-				return "", err
+				return ToolResult{}, err
 			}
-			preparedHunks = append(preparedHunks, prepared{hunk: hunk, content: updated})
+			preparedHunks = append(preparedHunks, prepared{hunk: hunk, content: updated, original: original})
 			if hunk.movePath != "" && hunk.movePath != hunk.path {
 				seen[hunk.path] = ""
 				deleted[hunk.path] = true
@@ -1323,6 +1345,7 @@ func handleApplyPatch(e *realToolExecutor, ctx context.Context, args json.RawMes
 	}
 	// Apply.
 	var summary []string
+	var files []diffFile
 	for _, p := range preparedHunks {
 		full := resolveWorkPath(e, p.hunk.path)
 		switch p.hunk.kind {
@@ -1331,11 +1354,11 @@ func handleApplyPatch(e *realToolExecutor, ctx context.Context, args json.RawMes
 			if p.hunk.kind == "update" && p.hunk.movePath != "" && p.hunk.movePath != p.hunk.path {
 				target = resolveWorkPath(e, p.hunk.movePath)
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-					return "", fmt.Errorf("apply_patch: %w", err)
+					return ToolResult{}, fmt.Errorf("apply_patch: %w", err)
 				}
 			}
 			if err := os.WriteFile(target, []byte(p.content), 0o644); err != nil {
-				return "", fmt.Errorf("apply_patch: Failed to write %s: %w", p.hunk.path, err)
+				return ToolResult{}, fmt.Errorf("apply_patch: Failed to write %s: %w", p.hunk.path, err)
 			}
 			if p.hunk.kind == "update" && p.hunk.movePath != "" && p.hunk.movePath != p.hunk.path {
 				_ = os.Remove(full)
@@ -1347,10 +1370,31 @@ func handleApplyPatch(e *realToolExecutor, ctx context.Context, args json.RawMes
 			}
 		case "delete":
 			if err := os.Remove(full); err != nil {
-				return "", fmt.Errorf("apply_patch: Failed to delete %s: %w", p.hunk.path, err)
+				return ToolResult{}, fmt.Errorf("apply_patch: Failed to delete %s: %w", p.hunk.path, err)
 			}
 			summary = append(summary, "D "+p.hunk.path)
 		}
+		// One diff entry per touched file: the renderPatchTool
+		// block shows this patch (moved files under the target
+		// path, like the summary above).
+		path := p.hunk.path
+		status := "modified"
+		switch p.hunk.kind {
+		case "add":
+			status = "added"
+		case "delete":
+			status = "deleted"
+		case "update":
+			if p.hunk.movePath != "" && p.hunk.movePath != p.hunk.path {
+				path = p.hunk.movePath
+			}
+		}
+		patch := buildUnifiedDiff(p.original, p.content, 1, 1, 3)
+		add, del := diffCounts(patch)
+		files = append(files, diffFile{path: path, status: status, patch: patch, additions: add, deletions: del})
 	}
-	return "Success. Updated the following files:\n" + strings.Join(summary, "\n"), nil
+	return ToolResult{
+		Text:  "Success. Updated the following files:\n" + strings.Join(summary, "\n"),
+		Files: files,
+	}, nil
 }

@@ -154,14 +154,38 @@ func boolPtr(b bool) *bool { return &b }
 
 // --- tool registry (phases register here) ----------------------------------
 
+// ToolResult is the structured result of one tool call
+// (live-diff phase 0). Text is the result the model sees —
+// the only part that enters the next turn's history (see
+// agentHistory). Patch and Files are display-only: the unified
+// diff of an edit/write (Patch) or one entry per touched file
+// of an apply_patch (Files), rendered inline under the tool
+// row and never sent to the model.
+type ToolResult struct {
+	Text  string
+	Patch string
+	Files []diffFile
+}
+
 // toolHandler is one registered tool's implementation: it receives
-// the raw arguments JSON of the call and returns the result text.
-// Handlers must be safe to run concurrently with other tool calls
+// the raw arguments JSON of the call and returns the structured
+// result. Handlers must be safe to run concurrently with other tool calls
 // of the same turn (the loop runs independent calls in parallel,
 // like opencode): use only local state plus the executor's
 // workdir/ask/client, and never mutate shared executor fields
 // except through the executor's own helpers.
-type toolHandler func(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error)
+type toolHandler func(e *realToolExecutor, ctx context.Context, args json.RawMessage) (ToolResult, error)
+
+// textHandler adapts a plain text handler (one that only returns
+// a result string, like glob or grep) to a toolHandler. The diff
+// tools (edit, write, apply_patch) return ToolResult directly
+// instead, because they also carry the diff.
+func textHandler(fn func(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error)) toolHandler {
+	return func(e *realToolExecutor, ctx context.Context, args json.RawMessage) (ToolResult, error) {
+		out, err := fn(e, ctx, args)
+		return ToolResult{Text: out}, err
+	}
+}
 
 // registeredTool is one tool added by a later phase: its
 // function-calling declaration, whether it is available in plan
@@ -725,21 +749,23 @@ const emptyToolResult = "(no output)"
 // grows without control, because the loop re-sends every result
 // in each round. Errors pass through untruncated — they are
 // short by construction.
-func (e *realToolExecutor) Execute(ctx context.Context, call openai.ToolCall) (string, error) {
+func (e *realToolExecutor) Execute(ctx context.Context, call openai.ToolCall) (ToolResult, error) {
 	out, err := e.executeUntruncated(ctx, call)
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
-	out = truncateToolOutput(out)
-	if strings.TrimSpace(out) == "" {
-		out = emptyToolResult
+	// Only the model-facing text is cut: the diff (Patch/Files)
+	// is display-only and renders in full when expanded.
+	out.Text = truncateToolOutput(out.Text)
+	if strings.TrimSpace(out.Text) == "" {
+		out.Text = emptyToolResult
 	}
 	return out, nil
 }
 
 // executeUntruncated is the tool dispatch Execute wraps: it
 // runs the call and returns the full, uncut result.
-func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.ToolCall) (string, error) {
+func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.ToolCall) (ToolResult, error) {
 	// No lock here on purpose: the loop runs a message's tool
 	// calls in parallel (like opencode), and only the shell
 	// serializes (runBash takes shellMu). Handlers use only local
@@ -754,15 +780,16 @@ func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.T
 			Limit  float64 `json:"limit"`
 		}
 		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-			return "", fmt.Errorf("read: could not parse arguments: %w", err)
+			return ToolResult{}, fmt.Errorf("read: could not parse arguments: %w", err)
 		}
 		if strings.TrimSpace(args.Path) == "" {
-			return "", fmt.Errorf("read: missing \"path\"")
+			return ToolResult{}, fmt.Errorf("read: missing \"path\"")
 		}
 		if err := e.checkPermission(ctx, "read", args.Path); err != nil {
-			return "", err
+			return ToolResult{}, err
 		}
-		return e.runRead(args.Path, int(args.Offset), int(args.Limit))
+		out, err := e.runRead(args.Path, int(args.Offset), int(args.Limit))
+		return ToolResult{Text: out}, err
 	case "bash", "shell":
 		var args struct {
 			Command    string  `json:"command"`
@@ -770,22 +797,23 @@ func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.T
 			Background bool    `json:"background"`
 		}
 		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-			return "", fmt.Errorf("shell: could not parse arguments: %w", err)
+			return ToolResult{}, fmt.Errorf("shell: could not parse arguments: %w", err)
 		}
 		if strings.TrimSpace(args.Command) == "" {
-			return "", fmt.Errorf("shell: missing \"command\"")
+			return ToolResult{}, fmt.Errorf("shell: missing \"command\"")
 		}
 		if err := e.checkPermission(ctx, "shell", args.Command); err != nil {
-			return "", err
+			return ToolResult{}, err
 		}
 		// Rewind: a shell command can touch any file, so it is
 		// never covered — the checkpoint only notes that shell
 		// ran (rewind.go).
 		e.rewindNoteShell()
-		return e.runBash(ctx, args.Command, shellRunOptions{
+		out, err := e.runBash(ctx, args.Command, shellRunOptions{
 			timeout:    time.Duration(args.Timeout) * time.Second,
 			background: args.Background,
 		})
+		return ToolResult{Text: out}, err
 	default:
 		// Registered tools (later phases): the handler parses its
 		// own arguments. An unknown tool is an error the model is
@@ -800,7 +828,8 @@ func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.T
 		// the configured servers (tools_mcp.go). dispatchMCPTool
 		// returns the unknown-tool error when the name is neither
 		// registered nor a discovered MCP tool.
-		return dispatchMCPTool(e, ctx, call)
+		out, err := dispatchMCPTool(e, ctx, call)
+		return ToolResult{Text: out}, err
 	}
 }
 

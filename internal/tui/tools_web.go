@@ -78,7 +78,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, webfetchHandler)
+	}, true, textHandler(webfetchHandler))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -97,7 +97,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, websearchHandler)
+	}, true, textHandler(websearchHandler))
 }
 
 // --- webfetch ---------------------------------------------------------------

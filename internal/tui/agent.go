@@ -249,7 +249,7 @@ func toolParametersText(tool openai.Tool) string {
 // calls Execute for every tool call the model makes; nothing else
 // needs to change.
 type ToolExecutor interface {
-	Execute(ctx context.Context, call openai.ToolCall) (string, error)
+	Execute(ctx context.Context, call openai.ToolCall) (ToolResult, error)
 }
 
 // unavailableToolExecutor is the step-1 executor: no tools exist
@@ -257,8 +257,8 @@ type ToolExecutor interface {
 // so, and the model falls back to answering with text.
 type unavailableToolExecutor struct{}
 
-func (unavailableToolExecutor) Execute(_ context.Context, call openai.ToolCall) (string, error) {
-	return fmt.Sprintf("tool %q is not available yet in gopencode (stage 2 step 1 has no tools); answer with text instead", call.Function.Name), nil
+func (unavailableToolExecutor) Execute(_ context.Context, call openai.ToolCall) (ToolResult, error) {
+	return ToolResult{Text: fmt.Sprintf("tool %q is not available yet in gopencode (stage 2 step 1 has no tools); answer with text instead", call.Function.Name)}, nil
 }
 
 // reasoningState is the replay state of one streamed round: the
@@ -300,10 +300,16 @@ type agentEvent struct {
 	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title"
 	text      string // delta: fragment; done: full reply text; title: the generated title
 	toolCall  openai.ToolCall
-	result    string  // toolResult: the tool's result text
-	err       error   // error: why the turn failed; interrupted: the denial that stopped it
-	tokens    float64 // usage: accumulated output tokens of the turn so far; done: the turn total, 0 when unknown
-	notice    string  // done: why the stream ended early ("" when clean)
+	result    string // toolResult: the tool's result text
+	// patch and files are the toolResult's display-only diff:
+	// an edit/write's unified diff (patch) or an apply_patch's
+	// per-file diffs (files). The TUI copies them onto the tool
+	// row; agentHistory never sends them to the model.
+	patch  string
+	files  []diffFile
+	err    error   // error: why the turn failed; interrupted: the denial that stopped it
+	tokens float64 // usage: accumulated output tokens of the turn so far; done: the turn total, 0 when unknown
+	notice string  // done: why the stream ended early ("" when clean)
 	// retry: the attempt that just failed (1-based) and the epoch
 	// ms the next attempt starts, from the client's RetryEvent.
 	retryAttempt int
@@ -529,7 +535,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			return deniedErr
 		}
 		var roundCalls []openai.ToolCall
-		roundResults := map[int]string{}
+		roundResults := map[int]ToolResult{}
 		var roundWg sync.WaitGroup
 		dispatch := func(call openai.ToolCall, reasoning reasoningState) {
 			idx := len(roundCalls)
@@ -553,9 +559,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 					}
 					var deniedCall *PermissionDeniedError
 					if errors.As(execErr, &deniedCall) && deniedCall.Rule == "" {
-						result = "The user declined this tool call"
+						result = ToolResult{Text: "The user declined this tool call"}
 					} else {
-						result = execErr.Error()
+						result = ToolResult{Text: execErr.Error()}
 					}
 					roundResults[idx] = result
 					roundMu.Unlock()
@@ -566,7 +572,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 					// CorrectedError): the model continues
 					// the turn with the correction instead of
 					// retrying the same call blind.
-					result = "error: " + execErr.Error()
+					result = ToolResult{Text: "error: " + execErr.Error()}
 					roundResults[idx] = result
 					roundMu.Unlock()
 				case execErr != nil:
@@ -575,9 +581,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 						// was denied (or the turn was
 						// cancelled): opencode's "Tool
 						// execution interrupted".
-						result = "Tool execution interrupted"
+						result = ToolResult{Text: "Tool execution interrupted"}
 					} else {
-						result = "error: " + execErr.Error()
+						result = ToolResult{Text: "error: " + execErr.Error()}
 					}
 					roundResults[idx] = result
 					roundMu.Unlock()
@@ -585,7 +591,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 					roundResults[idx] = result
 					roundMu.Unlock()
 				}
-				emit(agentEvent{kind: "toolResult", toolCall: call, result: result})
+				emit(agentEvent{kind: "toolResult", toolCall: call, result: result.Text, patch: result.Patch, files: result.Files})
 			}(idx, call)
 		}
 		// appendRoundMessages appends the round's assistant
@@ -604,7 +610,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			roundMu.Lock()
 			results := make([]string, len(roundCalls))
 			for i := range roundCalls {
-				results[i] = roundResults[i]
+				// Only the text goes to the model: the diff
+				// (Patch/Files) is display-only.
+				results[i] = roundResults[i].Text
 			}
 			roundMu.Unlock()
 			for i, call := range roundCalls {
@@ -1588,10 +1596,16 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		return next()
 	case "toolResult":
 		// Fill in the tool row's result (rendered inline, like
-		// ocd's grep "(3 matches)" / bash output).
+		// ocd's grep "(3 matches)" / bash output), plus the
+		// display-only diff when the tool carried one (edit/
+		// write: Patch; apply_patch: Files). The diff never
+		// enters the model history (agentHistory builds tool
+		// messages from Detail only).
 		for i := len(s.messages) - 1; i >= 0; i-- {
 			if s.messages[i].Role == "tool" && s.messages[i].toolCallID == ev.toolCall.ID {
 				s.messages[i].Detail = ev.result
+				s.messages[i].Patch = ev.patch
+				s.messages[i].Files = ev.files
 				break
 			}
 		}

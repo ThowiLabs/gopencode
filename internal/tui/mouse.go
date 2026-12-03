@@ -352,11 +352,12 @@ func (m Model) mousePress(msg tea.MouseMsg) Model {
 		m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "jump", index: -1}
 		return m
 	}
-	// Transcript tool call: expand/collapse on release. Only
-	// shell and read are expandable (edit/write/patch always
-	// show their full diff and have no toggle).
+	// Transcript tool call: expand/collapse on release. Shell,
+	// read, edit, write and patch are expandable (their blocks
+	// collapse to a preview); the rest are one-liners with no
+	// toggle.
 	if inSession {
-		if i := m.transcriptToolAt(msg.X, msg.Y); i >= 0 && (m.cur().messages[i].Title == "bash" || m.cur().messages[i].Title == "shell" || m.cur().messages[i].Title == "read") {
+		if i := m.transcriptToolAt(msg.X, msg.Y); i >= 0 && (m.cur().messages[i].Title == "bash" || m.cur().messages[i].Title == "shell" || m.cur().messages[i].Title == "read" || m.cur().messages[i].Title == "edit" || m.cur().messages[i].Title == "write" || m.cur().messages[i].Title == "patch") {
 			m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "tool", index: i}
 			return m
 		}
@@ -446,11 +447,10 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 			}
 		}
 	case "tool":
-		// Clicking a bash/shell or read tool call toggles its
-		// block expanded/collapsed (ocd); the other tools have
-		// no toggle (edit/write blocks always show in full, the
-		// rest are one-liners).
-		if i := m.transcriptToolAt(msg.X, msg.Y); i == dn.index && i >= 0 && (m.cur().messages[i].Title == "bash" || m.cur().messages[i].Title == "shell" || m.cur().messages[i].Title == "read") {
+		// Clicking an expandable tool call toggles its block
+		// expanded/collapsed (ocd); the other tools have no
+		// toggle (the rest are one-liners).
+		if i := m.transcriptToolAt(msg.X, msg.Y); i == dn.index && i >= 0 && (m.cur().messages[i].Title == "bash" || m.cur().messages[i].Title == "shell" || m.cur().messages[i].Title == "read" || m.cur().messages[i].Title == "edit" || m.cur().messages[i].Title == "write" || m.cur().messages[i].Title == "patch") {
 			m.cur().messages[i].expanded = !m.cur().messages[i].expanded
 			m.refresh()
 		}

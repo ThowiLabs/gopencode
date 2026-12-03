@@ -309,8 +309,8 @@ func TestMCPDiscoveryAndDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute demo_demo_echo: %v", err)
 	}
-	if result != "echo: hola" {
-		t.Errorf("Execute result = %q, want \"echo: hola\"", result)
+	if result.Text != "echo: hola" {
+		t.Errorf("Execute result = %q, want \"echo: hola\"", result.Text)
 	}
 	// isError from the server is an error the model is told about.
 	call = openai.ToolCall{Function: openai.FunctionCall{Name: "demo_demo_fail", Arguments: `{}`}}
@@ -343,15 +343,15 @@ func TestMCPResourceTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list_mcp_resources: %v", err)
 	}
-	if !strings.Contains(list, "demo://hello") {
-		t.Errorf("list_mcp_resources = %s, want demo://hello", list)
+	if !strings.Contains(list.Text, "demo://hello") {
+		t.Errorf("list_mcp_resources = %s, want demo://hello", list.Text)
 	}
 	read, err := exec.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read_mcp_resource", Arguments: `{"server":"demo","uri":"demo://hello"}`}})
 	if err != nil {
 		t.Fatalf("read_mcp_resource: %v", err)
 	}
-	if read != "hello from the demo resource" {
-		t.Errorf("read_mcp_resource = %q, want the demo text", read)
+	if read.Text != "hello from the demo resource" {
+		t.Errorf("read_mcp_resource = %q, want the demo text", read.Text)
 	}
 	// Unknown server: a clear error, not a hang.
 	if _, err := exec.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "read_mcp_resource", Arguments: `{"server":"nope","uri":"x://y"}`}}); err == nil || !strings.Contains(err.Error(), "not connected") {
@@ -475,8 +475,8 @@ func TestMCPRemoteHTTPTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute remote tool: %v", err)
 	}
-	if result != "remote echo" {
-		t.Errorf("remote result = %q, want \"remote echo\"", result)
+	if result.Text != "remote echo" {
+		t.Errorf("remote result = %q, want \"remote echo\"", result.Text)
 	}
 }
 

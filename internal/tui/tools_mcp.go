@@ -1167,8 +1167,8 @@ var readMCPResourceTool = openai.Tool{
 }
 
 func init() {
-	registerTool(listMCPResourcesTool, true, handleListMCPResources)
-	registerTool(readMCPResourceTool, true, handleReadMCPResource)
+	registerTool(listMCPResourcesTool, true, textHandler(handleListMCPResources))
+	registerTool(readMCPResourceTool, true, textHandler(handleReadMCPResource))
 }
 
 // mcpResourceToolsForMode returns the static resource tools when

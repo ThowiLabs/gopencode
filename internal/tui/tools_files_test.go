@@ -27,7 +27,7 @@ func mustExecFileTool(t *testing.T, ex *realToolExecutor, call openai.ToolCall) 
 	if err != nil {
 		t.Fatalf("%s %s: unexpected error: %v", call.Function.Name, call.Function.Arguments, err)
 	}
-	return out
+	return out.Text
 }
 
 func writeToolTestFile(t *testing.T, dir, rel, content string) {
@@ -691,5 +691,166 @@ func TestLoopRealGlobAndGrep(t *testing.T) {
 	joined := strings.Join(results, "\n")
 	if !strings.Contains(joined, "main.go") || !strings.Contains(joined, "util.go") || !strings.Contains(joined, "main.go:3:func main() {}") {
 		t.Fatalf("toolResults = %q", joined)
+	}
+}
+
+// --- live-diff phase 0: the executor returns the diff ----------------------
+
+// TestEditReturnsPatch: a finished edit carries its unified diff
+// (real line numbers, 3 context lines) next to the model-facing
+// result text — the text stays what the model sees.
+func TestEditReturnsPatch(t *testing.T) {
+	dir := t.TempDir()
+	writeToolTestFile(t, dir, "notes.txt", "one\ntwo\nthree\nfour\nfive\n")
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	args, _ := json.Marshal(map[string]string{"path": "notes.txt", "oldString": "two\nthree", "newString": "TWO\nTHREE"})
+	res, err := ex.Execute(context.Background(), fileToolCall("edit", string(args)))
+	if err != nil {
+		t.Fatalf("edit = %v", err)
+	}
+	if res.Text != "Edited notes.txt (1 replacement)" {
+		t.Errorf("edit text = %q, want the result text", res.Text)
+	}
+	if add, del := diffCounts(res.Patch); add != 2 || del != 2 {
+		t.Fatalf("edit patch counts = +%d -%d, want +2 -2:\n%s", add, del, res.Patch)
+	}
+	hunks := parsePatch(res.Patch)
+	if len(hunks) != 1 {
+		t.Fatalf("edit patch = %d hunks, want 1:\n%s", len(hunks), res.Patch)
+	}
+	if hunks[0].header != "@@ -1,5 +1,5 @@" {
+		t.Errorf("edit hunk header = %q, want @@ -1,5 +1,5 @@", hunks[0].header)
+	}
+	if len(res.Files) != 0 {
+		t.Errorf("edit Files = %d entries, want none (patch tools use Files)", len(res.Files))
+	}
+}
+
+// TestEditReplaceAllReturnsOneHunkPerOccurrence: replaceAll
+// replaces every occurrence and the diff has one hunk per zone.
+func TestEditReplaceAllReturnsOneHunkPerOccurrence(t *testing.T) {
+	dir := t.TempDir()
+	writeToolTestFile(t, dir, "a.txt", "keep\nfoo\nmid one\nmid two\nmid three\nmid four\nmid five\nmid six\nmid seven\nfoo\ntail\n")
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	args, _ := json.Marshal(map[string]any{"path": "a.txt", "oldString": "foo", "newString": "bar", "replaceAll": true})
+	res, err := ex.Execute(context.Background(), fileToolCall("edit", string(args)))
+	if err != nil {
+		t.Fatalf("edit replaceAll = %v", err)
+	}
+	if res.Text != "Edited a.txt (2 replacements)" {
+		t.Errorf("edit text = %q, want 2 replacements", res.Text)
+	}
+	hunks := parsePatch(res.Patch)
+	if len(hunks) != 2 {
+		t.Fatalf("replaceAll patch = %d hunks, want 2 (one per occurrence):\n%s", len(hunks), res.Patch)
+	}
+	if hunks[0].header != "@@ -1,5 +1,5 @@" || hunks[1].header != "@@ -7,5 +7,5 @@" {
+		t.Errorf("replaceAll hunk headers = %q, %q, want @@ -1,5 +1,5 @@ and @@ -7,5 +7,5 @@", hunks[0].header, hunks[1].header)
+	}
+	if add, del := diffCounts(res.Patch); add != 2 || del != 2 {
+		t.Errorf("replaceAll patch counts = +%d -%d, want +2 -2", add, del)
+	}
+}
+
+// TestWriteNewFileReturnsAllAddedPatch: writing a file that did
+// not exist diffs as all additions.
+func TestWriteNewFileReturnsAllAddedPatch(t *testing.T) {
+	dir := t.TempDir()
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	args, _ := json.Marshal(map[string]string{"path": "new.txt", "content": "hello\nworld\n"})
+	res, err := ex.Execute(context.Background(), fileToolCall("write", string(args)))
+	if err != nil {
+		t.Fatalf("write = %v", err)
+	}
+	if res.Text != "Created file successfully: new.txt (12 bytes)" {
+		t.Errorf("write text = %q", res.Text)
+	}
+	if add, del := diffCounts(res.Patch); add != 2 || del != 0 {
+		t.Fatalf("new file patch counts = +%d -%d, want +2 -0:\n%s", add, del, res.Patch)
+	}
+	if !strings.HasPrefix(res.Patch, "@@ -0,0 +1,2 @@\n+hello\n+world") {
+		t.Errorf("new file patch =\n%s\nwant it to start @@ -0,0 +1,2 @@ with all + lines", res.Patch)
+	}
+}
+
+// TestWriteExistingFileReturnsDiff: overwriting a file diffs
+// against its previous content, not as all additions.
+func TestWriteExistingFileReturnsDiff(t *testing.T) {
+	dir := t.TempDir()
+	writeToolTestFile(t, dir, "old.txt", "alpha\nbeta\ngamma\n")
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	args, _ := json.Marshal(map[string]string{"path": "old.txt", "content": "alpha\nBETA\ngamma\ndelta\n"})
+	res, err := ex.Execute(context.Background(), fileToolCall("write", string(args)))
+	if err != nil {
+		t.Fatalf("write = %v", err)
+	}
+	if add, del := diffCounts(res.Patch); add != 2 || del != 1 {
+		t.Fatalf("overwrite patch counts = +%d -%d, want +2 -1:\n%s", add, del, res.Patch)
+	}
+	if !strings.Contains(res.Patch, "-beta\n+BETA") {
+		t.Errorf("overwrite patch =\n%s\nwant the beta->BETA change", res.Patch)
+	}
+}
+
+// TestEditCRLFReturnsPatchWithoutCR: a CRLF file edits on the LF
+// view — the patch never leaks \r, and the file keeps its CRLF
+// endings (applyEdit restores the dominant ending).
+func TestEditCRLFReturnsPatchWithoutCR(t *testing.T) {
+	dir := t.TempDir()
+	writeToolTestFile(t, dir, "crlf.txt", "one\r\ntwo\r\nthree\r\n")
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	res, err := ex.Execute(context.Background(), fileToolCall("edit", `{"path":"crlf.txt","oldString":"two","newString":"TWO"}`))
+	if err != nil {
+		t.Fatalf("edit CRLF = %v", err)
+	}
+	if strings.Contains(res.Patch, "\r") {
+		t.Errorf("CRLF patch leaks \\r:\n%q", res.Patch)
+	}
+	if add, del := diffCounts(res.Patch); add != 1 || del != 1 {
+		t.Errorf("CRLF patch counts = +%d -%d, want +1 -1:\n%s", add, del, res.Patch)
+	}
+	if got := readToolTestFile(t, dir, "crlf.txt"); got != "one\r\nTWO\r\nthree\r\n" {
+		t.Fatalf("crlf.txt = %q, want CRLF preserved", got)
+	}
+}
+
+// TestApplyPatchReturnsFiles: an apply_patch carries one diffFile
+// per touched file (add, moved update, delete), with its patch
+// and counts — the renderPatchTool block reads these.
+func TestApplyPatchReturnsFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeToolTestFile(t, dir, "src/app.py", "def greet():\n    print(\"Hi\")\n")
+	writeToolTestFile(t, dir, "obsolete.txt", "old\n")
+	ex := newRealToolExecutor(dir, autoAcceptPermission)
+	args, _ := json.Marshal(map[string]string{"patchText": samplePatch})
+	res, err := ex.Execute(context.Background(), fileToolCall("apply_patch", string(args)))
+	if err != nil {
+		t.Fatalf("apply_patch = %v", err)
+	}
+	if !strings.Contains(res.Text, "Success. Updated the following files:") {
+		t.Errorf("apply_patch text = %q", res.Text)
+	}
+	if res.Patch != "" {
+		t.Errorf("apply_patch Patch = %q, want empty (patch tools use Files)", res.Patch)
+	}
+	if len(res.Files) != 3 {
+		t.Fatalf("apply_patch Files = %d entries, want 3: %+v", len(res.Files), res.Files)
+	}
+	want := []struct {
+		path, status string
+		add, del     int
+	}{
+		{"hello.txt", "added", 1, 0},
+		{"src/main.py", "modified", 1, 1},
+		{"obsolete.txt", "deleted", 0, 1},
+	}
+	for i, w := range want {
+		f := res.Files[i]
+		if f.path != w.path || f.status != w.status || f.additions != w.add || f.deletions != w.del {
+			t.Errorf("Files[%d] = %+v, want path %q status %q +%d -%d", i, f, w.path, w.status, w.add, w.del)
+		}
+		if f.patch == "" || !strings.Contains(f.patch, "@@") {
+			t.Errorf("Files[%d].patch = %q, want a unified diff", i, f.patch)
+		}
 	}
 }

@@ -185,24 +185,24 @@ func TestLSPHoverDefinitionDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lsp_hover: %v", err)
 	}
-	if !strings.Contains(hover, "func greet(name string) string") || !strings.Contains(hover, "Greets a person") {
-		t.Errorf("lsp_hover = %q, want the greet signature + docs", hover)
+	if !strings.Contains(hover.Text, "func greet(name string) string") || !strings.Contains(hover.Text, "Greets a person") {
+		t.Errorf("lsp_hover = %q, want the greet signature + docs", hover.Text)
 	}
 
 	def, err := exec.Execute(ctx, openai.ToolCall{Function: openai.FunctionCall{Name: "lsp_definition", Arguments: `{"file":"main.go","line":3,"character":2}`}})
 	if err != nil {
 		t.Fatalf("lsp_definition: %v", err)
 	}
-	if def != "/tmp/fake/main.go:2:6" {
-		t.Errorf("lsp_definition = %q, want \"/tmp/fake/main.go:2:6\"", def)
+	if def.Text != "/tmp/fake/main.go:2:6" {
+		t.Errorf("lsp_definition = %q, want \"/tmp/fake/main.go:2:6\"", def.Text)
 	}
 
 	diag, err := exec.Execute(ctx, openai.ToolCall{Function: openai.FunctionCall{Name: "lsp_diagnostics", Arguments: `{"file":"main.go"}`}})
 	if err != nil {
 		t.Fatalf("lsp_diagnostics: %v", err)
 	}
-	if !strings.Contains(diag, "error") || !strings.Contains(diag, "undefined: greet") || !strings.Contains(diag, "fake001") {
-		t.Errorf("lsp_diagnostics = %q, want the fake error with its code", diag)
+	if !strings.Contains(diag.Text, "error") || !strings.Contains(diag.Text, "undefined: greet") || !strings.Contains(diag.Text, "fake001") {
+		t.Errorf("lsp_diagnostics = %q, want the fake error with its code", diag.Text)
 	}
 }
 

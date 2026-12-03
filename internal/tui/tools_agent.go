@@ -92,7 +92,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, false, handleTask)
+	}, false, textHandler(handleTask))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -154,7 +154,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleQuestion)
+	}, true, textHandler(handleQuestion))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -192,7 +192,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleTodoWrite)
+	}, true, textHandler(handleTodoWrite))
 
 	registerTool(openai.Tool{
 		Type: "function",
@@ -212,7 +212,7 @@ func init() {
 			},
 			Strict: boolPtr(false),
 		},
-	}, true, handleSkill)
+	}, true, textHandler(handleSkill))
 }
 
 // --- task (subagent) -------------------------------------------------------

@@ -749,6 +749,77 @@ func TestStreamSecondToolCallClosesFirst(t *testing.T) {
 	}
 }
 
+// TestStreamLiveReasoningAndEarlyToolCall: a reasoning model
+// streams reasoning_content before its first tool call, and the
+// call's name arrives before its arguments close. OnReasoning
+// reports each reasoning delta as it arrives (in order), and
+// OnToolCallUpdate reports the call the moment it is named
+// (Started, arguments still open) and then once per fragment
+// that grows the arguments — while the completed call still
+// arrives through onToolCall exactly once, and the response
+// still carries the full reasoning for the replay.
+func TestStreamLiveReasoningAndEarlyToolCall(t *testing.T) {
+	var mu sync.Mutex
+	var reasoning []string
+	var updates []ToolCallUpdateEvent
+	delivered := 0
+	srv, _, _ := sseServer(t, http.StatusOK,
+		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Voy a crear \"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"una landing page.\"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_w1\",\"function\":{\"name\":\"write\",\"arguments\":\"\"}}]}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"landing.html\\\",\"}}]}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"content\\\":\\\"<h1>Hola</h1>\\\"}\"}}]}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"+
+			"data: [DONE]\n\n")
+	client := NewClient(srv.URL+"/v1", "")
+	client.SetOnReasoning(func(text string) {
+		mu.Lock()
+		reasoning = append(reasoning, text)
+		mu.Unlock()
+	})
+	client.SetOnToolCallUpdate(func(ev ToolCallUpdateEvent) {
+		mu.Lock()
+		updates = append(updates, ev)
+		mu.Unlock()
+	})
+	resp, err := client.ChatCompletionStreamWithToolCalls(context.Background(),
+		ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "crea una landing"}}},
+		nil, func(ev ToolCallEvent) {
+			mu.Lock()
+			delivered++
+			mu.Unlock()
+		})
+	if err != nil {
+		t.Fatalf("ChatCompletionStream returned error: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(reasoning, ""); got != "Voy a crear una landing page." {
+		t.Errorf("reasoning deltas = %q, want the full thinking in order", got)
+	}
+	if len(updates) != 3 {
+		t.Fatalf("tool updates = %d, want 3 (started + 2 argument fragments): %+v", len(updates), updates)
+	}
+	if !updates[0].Started || updates[0].Call.Function.Name != "write" || updates[0].Call.Function.Arguments != "" {
+		t.Errorf("first update = %+v, want Started write with no arguments yet", updates[0])
+	}
+	if updates[1].Started || updates[1].Call.Function.Arguments != `{"path":"landing.html",` {
+		t.Errorf("second update = %+v, want progress with the path fragment", updates[1])
+	}
+	if updates[2].Started || updates[2].Call.Function.Arguments != `{"path":"landing.html","content":"<h1>Hola</h1>"}` {
+		t.Errorf("third update = %+v, want progress with the complete arguments", updates[2])
+	}
+	if delivered != 1 {
+		t.Errorf("onToolCall fired %d times, want 1 (the completed call)", delivered)
+	}
+	if resp.ReasoningContent != "Voy a crear una landing page." {
+		t.Errorf("response reasoning = %q, want the full thinking for the replay", resp.ReasoningContent)
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Function.Arguments != `{"path":"landing.html","content":"<h1>Hola</h1>"}` {
+		t.Errorf("response tool calls = %v, want the one completed write call", resp.ToolCalls)
+	}
+}
+
 // TestStreamTruncatedToolCallIsIncomplete: the stream ends with a
 // finish reason and [DONE] but the tool call's arguments are
 // truncated JSON. The call is never delivered and is reported in

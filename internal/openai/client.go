@@ -294,6 +294,20 @@ type ToolCallEvent struct {
 	ReasoningOpaque  string
 }
 
+// ToolCallUpdateEvent is one tool call as the stream is still
+// assembling it: the call the model is naming, with the
+// arguments it has sent so far (a partial JSON string). Started
+// is true on the first fragment that names the call — the moment
+// the TUI can show it as pending ("Writing landing.html…") —
+// and false on the later fragments, which only grow the
+// arguments. The completed call still arrives through
+// onToolCall, exactly once, when its arguments close; updates
+// never execute anything and never replace that delivery.
+type ToolCallUpdateEvent struct {
+	Call    ToolCall
+	Started bool
+}
+
 // Client is an OpenAI-compatible endpoint: BaseURL is the
 // provider's base URL (with or without a trailing "/v1", the ocd
 // convention: options.baseURL includes it), APIKey is the bearer
@@ -333,6 +347,20 @@ type Client struct {
 	// show it (the TUI's "Retrying in Ns (attempt N)…" line).
 	// Nil means retries happen silently.
 	OnRetry func(RetryEvent)
+	// OnReasoning is called with each reasoning delta's text as
+	// it arrives in the stream — the live thinking the TUI
+	// shows in the transcript while the model is still
+	// reasoning, instead of only at the end of the round.
+	// Nil means reasoning is only accumulated for the replay
+	// (Response.ReasoningContent), as before.
+	OnReasoning func(string)
+	// OnToolCallUpdate is called for every tool-call fragment
+	// once the call has a name: Started on the first fragment
+	// that names it, then once per fragment that grows its
+	// arguments. The TUI shows the call as pending from the
+	// first update; the completed call still arrives through
+	// onToolCall. Nil means no early updates.
+	OnToolCallUpdate func(ToolCallUpdateEvent)
 }
 
 // DefaultFirstTokenTimeout is the wait for the first chunk of a
@@ -356,6 +384,22 @@ func NewClient(baseURL, apiKey string) *Client {
 // only know the interface can install the hook.
 func (c *Client) SetOnRetry(fn func(RetryEvent)) {
 	c.OnRetry = fn
+}
+
+// SetOnReasoning installs the live-reasoning hook (see
+// OnReasoning). It is the module.ChatTransport spelling of the
+// field, so callers that only know the interface can install
+// the hook.
+func (c *Client) SetOnReasoning(fn func(string)) {
+	c.OnReasoning = fn
+}
+
+// SetOnToolCallUpdate installs the early tool-call hook (see
+// OnToolCallUpdate). It is the module.ChatTransport spelling
+// of the field, so callers that only know the interface can
+// install the hook.
+func (c *Client) SetOnToolCallUpdate(fn func(ToolCallUpdateEvent)) {
+	c.OnToolCallUpdate = fn
 }
 
 // ChatCompletionsURL is the chat completions endpoint for this
@@ -691,6 +735,11 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 	// delta, a finish reason, or [DONE] — the OpenAI stream
 	// carries no per-call end marker of its own.
 	settled := map[int]bool{}
+	// named tracks the tool-call indices whose name the stream
+	// has already sent: the first fragment that names a call
+	// fires its Started update, later fragments fire progress
+	// updates (see flush, below).
+	named := map[int]bool{}
 	toolCallKey := func(call ToolCall) string {
 		if call.ID != "" {
 			return "id:" + call.ID
@@ -825,13 +874,20 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 					onDelta(choice.Delta.Content)
 				}
 			}
-			if n := reasoning.addDelta(choice.Delta); n > 0 {
+			if n, added := reasoning.addDelta(choice.Delta); n > 0 {
 				// Reasoning is model output too: a reasoning
 				// model can stream nothing else for minutes
 				// while still working, so its deltas count as
 				// reply progress and restart the idle wait.
 				progress = true
 				reasoningLen += n
+				// Live thinking: report the delta's text as
+				// it arrives, so the TUI shows the reasoning
+				// while it streams instead of only at the
+				// end of the round.
+				if added != "" && c.OnReasoning != nil {
+					c.OnReasoning(added)
+				}
 			}
 			for _, tc := range choice.Delta.ToolCalls {
 				progress = true
@@ -846,6 +902,20 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 				call.ID += tc.ID
 				call.Function.Name += tc.Function.Name
 				call.Function.Arguments += tc.Function.Arguments
+				// Early tool call: the moment the call has
+				// a name the TUI can show it as pending
+				// ("Writing landing.html…") with the
+				// arguments it has so far; later fragments
+				// only grow them. The completed call still
+				// arrives through onToolCall, exactly once.
+				if c.OnToolCallUpdate != nil && call.Function.Name != "" {
+					if !named[tc.Index] {
+						named[tc.Index] = true
+						c.OnToolCallUpdate(ToolCallUpdateEvent{Call: *call, Started: true})
+					} else {
+						c.OnToolCallUpdate(ToolCallUpdateEvent{Call: *call, Started: false})
+					}
+				}
 			}
 			if choice.FinishReason != nil {
 				progress = true

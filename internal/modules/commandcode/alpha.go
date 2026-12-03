@@ -71,6 +71,14 @@ type AlphaClient struct {
 	// onRetry is the retry hook (module.ChatTransport), called
 	// before each retry.
 	onRetry func(openai.RetryEvent)
+	// onReasoning is the live-reasoning hook
+	// (module.ChatTransport), called with each
+	// reasoning-delta's text as it arrives.
+	onReasoning func(string)
+	// onToolCallUpdate is the early tool-call hook
+	// (module.ChatTransport): Started on tool-input-start,
+	// then once per tool-input-delta.
+	onToolCallUpdate func(openai.ToolCallUpdateEvent)
 	// maxRetries caps the retries of one stream call after the
 	// first attempt (opencode: 10). Zero means the default;
 	// negative disables retries.
@@ -111,6 +119,20 @@ func newAlphaClient(apiKey string, opts module.TransportOpts) *AlphaClient {
 // SetOnRetry installs the retry hook (module.ChatTransport).
 func (c *AlphaClient) SetOnRetry(fn func(openai.RetryEvent)) {
 	c.onRetry = fn
+}
+
+// SetOnReasoning installs the live-reasoning hook
+// (module.ChatTransport): called with each reasoning-delta's
+// text as it arrives.
+func (c *AlphaClient) SetOnReasoning(fn func(string)) {
+	c.onReasoning = fn
+}
+
+// SetOnToolCallUpdate installs the early tool-call hook
+// (module.ChatTransport): Started on tool-input-start, then
+// once per tool-input-delta that grows the input.
+func (c *AlphaClient) SetOnToolCallUpdate(fn func(openai.ToolCallUpdateEvent)) {
+	c.onToolCallUpdate = fn
 }
 
 // ChatCompletionStream is ChatCompletionStreamWithToolCalls
@@ -397,6 +419,12 @@ func (c *AlphaClient) streamOnce(ctx context.Context, body []byte, onDelta func(
 			case "reasoning-delta":
 				if text, ok := ev["text"].(string); ok && text != "" {
 					progress = true
+					// Live thinking: report the delta's
+					// text as it arrives, like the OpenAI
+					// client's OnReasoning.
+					if c.onReasoning != nil {
+						c.onReasoning(text)
+					}
 				}
 			case "tool-input-start", "tool-input-delta", "tool-input-end", "tool-call":
 				progress = true
@@ -405,6 +433,29 @@ func (c *AlphaClient) streamOnce(ctx context.Context, body []byte, onDelta func(
 			}
 			if completed := parser.handleEvent(ev); completed != nil {
 				deliver(completed)
+			}
+			// Early tool call: tool-input-start names the
+			// call, tool-input-delta grows its input — the
+			// TUI shows it as pending from the first of
+			// these, with the partial input so far. The
+			// completed call still arrives through
+			// onToolCall, exactly once.
+			if c.onToolCallUpdate != nil && (typ == "tool-input-start" || typ == "tool-input-delta") {
+				if id := toolEventID(ev); id != "" {
+					if call, ok := parser.byID[id]; ok && call.name != "" {
+						c.onToolCallUpdate(openai.ToolCallUpdateEvent{
+							Call: openai.ToolCall{
+								ID:   call.id,
+								Type: "function",
+								Function: openai.FunctionCall{
+									Name:      call.name,
+									Arguments: call.jsonBuf.String(),
+								},
+							},
+							Started: typ == "tool-input-start",
+						})
+					}
+				}
 			}
 			if parser.err != nil {
 				return openai.Response{}, classifyAlphaStreamError(parser.err.Error())

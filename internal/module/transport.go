@@ -48,4 +48,15 @@ type ChatTransport interface {
 	// SetOnRetry installs the hook called before each retry of
 	// a failed attempt.
 	SetOnRetry(func(openai.RetryEvent))
+	// SetOnReasoning installs the hook called with each
+	// reasoning delta's text as it arrives in the stream, so
+	// the TUI can show the model's thinking live instead of
+	// only at the end of the round.
+	SetOnReasoning(func(string))
+	// SetOnToolCallUpdate installs the hook called for every
+	// tool-call fragment once the call has a name: Started on
+	// the first fragment that names it, then once per fragment
+	// that grows its arguments. The completed call still
+	// arrives through onToolCall, exactly once.
+	SetOnToolCallUpdate(func(openai.ToolCallUpdateEvent))
 }

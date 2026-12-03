@@ -61,6 +61,8 @@ func (testModuleTransport) ChatCompletionStreamWithToolCalls(ctx context.Context
 	return openai.Response{}, nil
 }
 func (testModuleTransport) SetOnRetry(func(openai.RetryEvent)) {}
+func (testModuleTransport) SetOnReasoning(func(string))         {}
+func (testModuleTransport) SetOnToolCallUpdate(func(openai.ToolCallUpdateEvent)) {}
 
 func testRegistryWithStub(t *testing.T) (*module.Registry, *testModuleProvider) {
 	t.Helper()

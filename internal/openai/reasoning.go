@@ -54,9 +54,14 @@ func newReasoningAccumulator() *reasoningAccumulator {
 
 // addDelta merges one streamed delta into the accumulator and
 // returns the number of reasoning text characters it carried
-// (0 when the delta carried no reasoning).
-func (r *reasoningAccumulator) addDelta(d streamDelta) int {
+// (0 when the delta carried no reasoning) and the scalar text
+// it added ("" when none): the live-reasoning callback in the
+// client reports exactly that text as it arrives, so the TUI
+// can show the thinking while it streams instead of only at
+// the end of the round.
+func (r *reasoningAccumulator) addDelta(d streamDelta) (int, string) {
 	n := 0
+	added := ""
 	// Scalar text: the first non-empty field wins per chunk,
 	// in opencode's priority order; the field it arrived under
 	// is remembered for the replay.
@@ -74,6 +79,7 @@ func (r *reasoningAccumulator) addDelta(d streamDelta) int {
 			}
 			r.text += *f.val
 			n += len(*f.val)
+			added = *f.val
 			break
 		}
 	}
@@ -83,7 +89,7 @@ func (r *reasoningAccumulator) addDelta(d streamDelta) int {
 	if len(d.ReasoningDetails) > 0 {
 		r.addDetails(d.ReasoningDetails)
 	}
-	return n
+	return n, added
 }
 
 // addDetails merges one reasoning_details array from a delta.

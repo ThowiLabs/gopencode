@@ -196,11 +196,11 @@ func TestSlashPopup(t *testing.T) {
 	if strings.Contains(view, "/agents") {
 		t.Error("filtered popup must not show /agents for \"/mod\"")
 	}
-	// The full list is ocd's 43 commands plus "/demo", the demo
-	// trigger (piece 8), "/compact" (compaction, phase 2
-	// part 2) and "/background" (background shell jobs, wave 5).
-	if got := len(slashCommands); got != 48 {
-		t.Errorf("slashCommands has %d entries, want 47", got)
+	// The full list is ocd's commands plus the gopencode-only
+	// additions ("/compact", "/background", "/modules",
+	// "/rewind", ...): 49 entries.
+	if got := len(slashCommands); got != 49 {
+		t.Errorf("slashCommands has %d entries, want 49", got)
 	}
 	// Enter accepts the highlighted command: the models dialog opens.
 	// With no provider configured it is empty: no fake models, only

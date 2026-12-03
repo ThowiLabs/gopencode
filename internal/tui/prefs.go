@@ -288,6 +288,52 @@ func savePermissionsMode(mode string) {
 	saveAdvancedSettingsDoc(doc)
 }
 
+// --- disabled modules (settings.json "modules.disabled") ---------------
+//
+// A module id listed here is not registered at startup: its
+// provider never appears in /models or /auth, without a rebuild.
+// The list is a nested object, {"modules": {"disabled": [...]}},
+// so future module settings share the same section. Unknown ids
+// survive a save (a module removed from the binary keeps its
+// entry until the user re-enables it).
+
+// loadDisabledModules reads the disabled-module ids.
+func loadDisabledModules() []string {
+	doc := loadAdvancedSettingsDoc()
+	mods, ok := doc["modules"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := mods["disabled"].([]any)
+	if !ok {
+		return nil
+	}
+	var ids []string
+	for _, v := range raw {
+		if s, ok := v.(string); ok && s != "" {
+			ids = append(ids, s)
+		}
+	}
+	return ids
+}
+
+// saveDisabledModules persists the disabled-module ids. An empty
+// list removes the "modules" section instead of leaving an empty
+// object behind.
+func saveDisabledModules(ids []string) {
+	doc := loadAdvancedSettingsDoc()
+	if len(ids) == 0 {
+		delete(doc, "modules")
+	} else {
+		raw := make([]any, 0, len(ids))
+		for _, id := range ids {
+			raw = append(raw, id)
+		}
+		doc["modules"] = map[string]any{"disabled": raw}
+	}
+	saveAdvancedSettingsDoc(doc)
+}
+
 // --- max steps (gopencode-only, wave 5) -----------------------------------
 //
 // The agent loop's round cap (opencode's per-agent `steps`, which

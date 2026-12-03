@@ -601,10 +601,10 @@ func TestCellsUnderlineRoundTrip(t *testing.T) {
 // --- /export (9) ------------------------------------------------------------
 
 func TestExportInSlashPopup(t *testing.T) {
-	// The "/" popup lists ocd's 43 commands plus "/demo",
-	// "/credits" and "/compact" (46), including /export.
-	if got := len(slashCommands); got != 48 {
-		t.Fatalf("slashCommands has %d entries, want 47", got)
+	// The "/" popup lists 49 commands, including /export
+	// ("/modules" added in module phase 1).
+	if got := len(slashCommands); got != 49 {
+		t.Fatalf("slashCommands has %d entries, want 49", got)
 	}
 	found := false
 	for _, c := range slashCommands {
@@ -1300,13 +1300,15 @@ func TestHomeComposerTop(t *testing.T) {
 
 // --- slash /mod filter (1) ----------------------------------------------------
 
-func TestSlashModFiltersSeven(t *testing.T) {
-	// "/mod" filters to exactly ocd's 7 model commands, including
-	// /review (matched through its description).
+func TestSlashModFiltersEight(t *testing.T) {
+	// "/mod" filters to exactly the 8 model commands: ocd's 7
+	// plus "/modules" (a name-prefix match, listed right after
+	// "/models"), including /review (matched through its
+	// description).
 	got := slashFiltered("mod")
-	want := []string{"models", "effort", "thinking", "variants", "automation", "btw", "review"}
+	want := []string{"models", "modules", "effort", "thinking", "variants", "automation", "btw", "review"}
 	if len(got) != len(want) {
-		t.Fatalf("slashFiltered(mod) = %v, want the 7 model commands", names(got))
+		t.Fatalf("slashFiltered(mod) = %v, want the 8 model commands", names(got))
 	}
 	for i, w := range want {
 		if got[i].name != w {

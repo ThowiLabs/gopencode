@@ -43,6 +43,16 @@ type customProvider struct {
 	BaseURL string   // e.g. https://api.example.com/v1
 	APIKey  string   // bearer key, may be empty
 	Models  []string // model ids from GET {baseURL}/v1/models
+	// ModuleID is the id of the provider module that owns this
+	// entry ("commandcode"), "" for a saved custom provider. A
+	// module provider is in-memory only: it is never written to
+	// providers.json and never editable in /auth — the module
+	// owns its catalog and its auth flow.
+	ModuleID string
+	// Transport names the wire the provider speaks ("chat" for
+	// the OpenAI-compatible client, "alpha-generate" for
+	// CommandCode): informational, shown in /modules.
+	Transport string
 	// ContextWindow is the context window in tokens, set by hand
 	// in the provider form (0 = not set: the endpoint's
 	// meta.n_ctx decides, else the window is unknown).
@@ -171,6 +181,13 @@ func saveCustomProviders(providers []customProvider) {
 		Provider map[string]any `json:"provider"`
 	}{Provider: map[string]any{}}
 	for _, p := range providers {
+		// Module providers are compiled in, not saved: they
+		// are rebuilt from the registry on every startup, so
+		// persisting them would duplicate them (and their
+		// catalog) into providers.json.
+		if p.ModuleID != "" {
+			continue
+		}
 		entry := map[string]any{
 			"name": p.Name,
 			"options": map[string]any{

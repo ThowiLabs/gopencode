@@ -6,14 +6,20 @@ import (
 )
 
 // clientForProvider builds the chat transport for a turn on this
-// provider. Phase 0: every provider speaks the OpenAI-compatible
-// wire, so this is always openai.NewClient. Phase 1 wires module
-// providers here: when p carries a ModuleID, the transport comes
-// from that module's registry entry instead.
-//
-// sessionID is the session the turn belongs to: transports that
-// need a per-session id (CommandCode's x-session-id header) take
-// it from here instead of minting one per request.
+// provider. A module provider's transport comes from its module
+// (NewTransport, with the turn's session id); every other provider
+// speaks the OpenAI-compatible wire, so it gets openai.NewClient.
+// A module provider whose module is missing (unregistered since
+// the entry was built) falls back to the OpenAI client: the
+// request then fails loudly at the endpoint instead of the turn
+// crashing with a nil transport.
 func (m *Model) clientForProvider(p *customProvider, sessionID string) module.ChatTransport {
+	if p.ModuleID != "" && m.modules != nil {
+		if mod, ok := m.modules.Provider(p.ModuleID); ok {
+			if tr, err := mod.NewTransport(p.APIKey, module.TransportOpts{SessionID: sessionID}); err == nil {
+				return tr
+			}
+		}
+	}
 	return openai.NewClient(p.BaseURL, p.APIKey)
 }

@@ -1,0 +1,151 @@
+package module
+
+import "fmt"
+
+// ModelInfo describes one model a provider module offers: its id
+// as the user picks it (the part after "provider/"), its display
+// name, and its token limits. The limits feed the same machinery
+// the custom providers use: ContextWindowFor for the compaction
+// thresholds and OutputLimit for the per-turn output cap.
+type ModelInfo struct {
+	ID   string // e.g. "deepseek/deepseek-v4-pro"
+	Name string // display name; ID when empty
+	// ContextWindow is the model's context window in tokens
+	// (0 = unknown: the caller falls back to the opencode-sized
+	// defaults).
+	ContextWindow int
+	// MaxOutput is the model's output limit in tokens
+	// (0 = unknown).
+	MaxOutput int
+	// ToolCall reports whether the model supports tool calls.
+	ToolCall bool
+	// Reasoning reports whether the model exposes reasoning.
+	Reasoning bool
+	// ReasoningEfforts are the selectable reasoning variants
+	// ("low", "medium", "high", "xhigh", "max"); empty when the
+	// model has no selectable effort.
+	ReasoningEfforts []string
+	// Free reports whether the model costs nothing on the
+	// provider's free tier.
+	Free bool
+}
+
+// AuthMethod is one way to authenticate a provider module: an
+// environment variable, a pasted key, or (phase 4) a browser login.
+type AuthMethod struct {
+	ID    string // "env", "paste-key", "browser"
+	Label string // shown in /auth
+	// EnvVar is the environment variable carrying the key, for
+	// the "env" method ("" otherwise). The core reads it at
+	// startup so a module provider works with no saved key.
+	EnvVar string
+}
+
+// TransportOpts are the per-turn options a module transport is
+// built with.
+type TransportOpts struct {
+	// SessionID is the session the turn belongs to: transports
+	// that need a per-session id (CommandCode's x-session-id
+	// header) take it from here instead of minting one per
+	// request.
+	SessionID string
+}
+
+// Module is the smallest unit the registry knows: every
+// compiled-in module implements it. A module is one
+// self-contained Go package (internal/modules/<name>) that
+// registers itself through Register — never through init() —
+// and never imports internal/tui.
+type Module interface {
+	// ID is the module's stable id ("commandcode"): the
+	// provider id in model keys and the settings.json
+	// modules.disabled entry.
+	ID() string
+	// Name is the display name ("Command Code").
+	Name() string
+	// Version is the module's version (the wire version it
+	// speaks, e.g. the CLI version the protocol was pinned
+	// against).
+	Version() string
+}
+
+// ProviderModule is a module that offers chat models: it lists
+// them, builds a transport for a key, and names its auth methods.
+type ProviderModule interface {
+	Module
+	// Models lists the module's models (the embedded catalog).
+	Models() []ModelInfo
+	// Transport names the wire the module's transport speaks
+	// ("alpha-generate" for CommandCode): stored on the provider
+	// entry and shown in /modules.
+	Transport() string
+	// NewTransport builds the module's ChatTransport for this
+	// key and turn. An empty key is allowed: the transport
+	// reports the missing key when a turn starts, like the
+	// OpenAI client does with no key.
+	NewTransport(apiKey string, opts TransportOpts) (ChatTransport, error)
+	// AuthMethods lists how the user can provide the key.
+	AuthMethods() []AuthMethod
+}
+
+// Registry is the explicit list of compiled-in modules: one
+// Register call per module, in internal/modules/all.go. There is
+// no dynamic loading — deleting a module is deleting its package
+// and its Register line, and the binary no longer contains it.
+type Registry struct {
+	modules []Module
+}
+
+// NewRegistry returns an empty registry.
+func NewRegistry() *Registry { return &Registry{} }
+
+// Register adds a module. A nil module, an empty id or a
+// duplicate id is a programming error (the module list is
+// compile-time) and is rejected: a broken module must never
+// silently replace a working one, and the app must never start
+// with two providers answering for the same id.
+func (r *Registry) Register(m Module) error {
+	if m == nil {
+		return fmt.Errorf("module: cannot register a nil module")
+	}
+	if m.ID() == "" {
+		return fmt.Errorf("module: cannot register a module with an empty id")
+	}
+	for _, have := range r.modules {
+		if have.ID() == m.ID() {
+			return fmt.Errorf("module: duplicate module id %q", m.ID())
+		}
+	}
+	r.modules = append(r.modules, m)
+	return nil
+}
+
+// All returns the registered modules in registration order.
+func (r *Registry) All() []Module {
+	out := make([]Module, len(r.modules))
+	copy(out, r.modules)
+	return out
+}
+
+// Providers returns the registered modules that offer chat
+// models, in registration order.
+func (r *Registry) Providers() []ProviderModule {
+	var out []ProviderModule
+	for _, m := range r.modules {
+		if p, ok := m.(ProviderModule); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Provider returns the provider module with this id, or false
+// when no registered module provides it.
+func (r *Registry) Provider(id string) (ProviderModule, bool) {
+	for _, p := range r.Providers() {
+		if p.ID() == id {
+			return p, true
+		}
+	}
+	return nil, false
+}

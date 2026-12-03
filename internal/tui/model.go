@@ -16,6 +16,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	lipgloss1 "github.com/charmbracelet/lipgloss"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/modules"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 	"github.com/ThowiLabs/gopencode/internal/store"
 	"github.com/ThowiLabs/gopencode/internal/version"
@@ -79,7 +81,13 @@ type Model struct {
 	dialog           Dialog
 	prefs            modelPrefs       // model.json: favorites + recent models
 	providers        []customProvider // providers.json: saved custom providers
-	sessAll          bool             // session list scope: all projects (state.json)
+	// modules is the compiled-in module registry (modules.go):
+	// provider modules add their in-memory provider here, and
+	// disabledModules (settings.json modules.disabled) keeps
+	// them out without a rebuild.
+	modules         *module.Registry
+	disabledModules map[string]bool
+	sessAll         bool // session list scope: all projects (state.json)
 	// modelsPriority is the favorite snapshot taken when the
 	// models dialog opened (ocd sorts by it; toggling a favorite
 	// inside the dialog does not reorder the list).
@@ -347,6 +355,20 @@ func New(cwd string) Model {
 	// The advanced registry mirrors the loaded permissions mode
 	// and the configured max steps.
 	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps())
+	// The compiled-in modules (modules.go): registered first,
+	// so their providers are in place before the saved
+	// favorites/selection are pruned and the startup model is
+	// resolved. A module provider is in-memory only — it never
+	// reaches providers.json.
+	m.modules = module.NewRegistry()
+	modules.RegisterAll(m.modules)
+	for _, id := range loadDisabledModules() {
+		if m.disabledModules == nil {
+			m.disabledModules = map[string]bool{}
+		}
+		m.disabledModules[id] = true
+	}
+	m.ensureModuleProviders()
 	// Drop saved favorites, recents and selection for providers
 	// that no longer exist (the fake "Free" models used provider
 	// "OpenCode") and restore the last selected model, falling

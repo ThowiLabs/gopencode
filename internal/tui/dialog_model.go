@@ -166,6 +166,20 @@ func (m *Model) currentDialog() *listDialog {
 		}
 		d.empty = "No models available — connect a provider to add models"
 		return d
+	case dialogModules:
+		// /modules (modules.go): the compiled-in modules, one
+		// row each — name, version, origin and state. Enter
+		// toggles the module (disable/enable without a rebuild).
+		// With no modules registered the dialog says so: the app
+		// is unchanged when no module is compiled in.
+		d := &listDialog{
+			title: "Search modules", headerRight: "esc", indent: 4,
+			list:          flattenList(m.modulesDef()),
+			maxVisible:    10,
+			trailingBlank: true,
+		}
+		d.empty = "No modules installed"
+		return d
 	case dialogTheme:
 		def := themesDef()
 		for i := range def[0].rows {
@@ -612,6 +626,16 @@ func (m *Model) runAction(action string) tea.Cmd {
 			m.diff.mode = strings.TrimPrefix(action, "diff-source:")
 		}
 		m.closeDialog()
+	case strings.HasPrefix(action, "toggle-module:"):
+		// The /modules list (modules.go): Enter toggles the
+		// module. The dialog stays open so the state flip is
+		// visible; the next render rebuilds the rows.
+		id := strings.TrimPrefix(action, "toggle-module:")
+		if m.modules != nil {
+			if _, ok := m.modules.Provider(id); ok {
+				m.setModuleDisabled(id, !m.isModuleDisabled(id))
+			}
+		}
 	case action == "models":
 		return m.openModelsDialog()
 	case action == "auth":
@@ -783,6 +807,8 @@ func (m *Model) runSlashCommand(name string) (bool, tea.Cmd) {
 		m.openDialog(dialogAuth)
 	case "models", "model":
 		return true, m.openModelsDialog()
+	case "modules":
+		m.openDialog(dialogModules)
 	case "themes", "theme":
 		m.openDialog(dialogTheme)
 	case "settings":

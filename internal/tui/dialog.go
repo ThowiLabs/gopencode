@@ -112,6 +112,7 @@ var slashCommands = []slashCommand{
 	{"login", "Connect an integration"},
 	{"mcps", "MCP servers"},
 	{"models", "Switch model"},
+	{"modules", "List modules"},
 	{"new", "New session"},
 	{"open", "Open session or project"},
 	{"pair", "Pair device"},
@@ -238,6 +239,7 @@ const (
 	dialogRewind           // /rewind checkpoint list (Select, no filter)
 	dialogRewindActions    // /rewind action menu for one checkpoint (Select, Claude Code's menu)
 	dialogRewindConfirm    // /rewind confirmation (TextDialog, plan + warnings)
+	dialogModules          // /modules list (Select, no filter; Enter toggles)
 )
 
 // dialogRow is one selectable row in a dialog.
@@ -611,6 +613,13 @@ func (m *Model) authDef() []dialogSection {
 	}
 	var custom []dialogRow
 	for _, p := range m.providers {
+		// Module providers are not custom providers: they are
+		// not editable in this form (the module owns its auth
+		// flow, phase 2) and must not gain an "edit provider"
+		// row that would save them as one.
+		if p.ModuleID != "" {
+			continue
+		}
 		custom = append(custom, dialogRow{label: p.Name, detail: "edit provider", action: "edit-provider:" + p.ID})
 	}
 	custom = append(custom, dialogRow{label: "Add custom provider", action: "custom-provider"})

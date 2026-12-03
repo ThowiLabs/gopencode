@@ -87,6 +87,7 @@ type agentPromptInfo struct {
 	ProviderID string // custom provider id, e.g. "auto free"
 	ModelID    string // bare model id, e.g. "auto"
 	Workdir    string // session working directory
+	SkillMode  skillModeState // persistent skill mode of the session ("" = none)
 }
 
 // agentSystemPrompt is the system prompt for the session's agent
@@ -116,9 +117,11 @@ func agentSystemPrompt(mode string, info agentPromptInfo) string {
 // an array, [agent prompt, instructions], empty parts dropped):
 // the first part is the agent prompt (harness + custom
 // instructions), the second — only when the project has
-// instruction files — is the instructions block, and the third —
+// instruction files — is the instructions block, the third —
 // only when skills are installed — is the skills catalog
-// (skills.go, layer 1 of progressive disclosure). Joined with
+// (skills.go, layer 1 of progressive disclosure), and the fourth
+// — only when a persistent skill mode is active — is the mode's
+// SKILL.md (skill_commands.go). Joined with
 // "\n\n" (systemPromptWithInstructions) the parts give exactly
 // agentSystemPrompt, so the text the model sees is unchanged;
 // only the wire shape matches opencode now: two system messages
@@ -130,6 +133,9 @@ func agentSystemPromptParts(mode string, info agentPromptInfo) []string {
 	}
 	if catalog := skillCatalogText(info.Workdir); catalog != "" {
 		parts = append(parts, catalog)
+	}
+	if part := skillModePromptPart(info.Workdir, info.SkillMode); part != "" {
+		parts = append(parts, part)
 	}
 	return parts
 }
@@ -1131,6 +1137,7 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 		ProviderID: p.ID,
 		ModelID:    reqModel,
 		Workdir:    m.cwd,
+		SkillMode:  s.skillMode,
 	})
 	// Step 2: the turn's tools. The override hook (tests) wins;
 	// otherwise a real executor is built for this turn with the

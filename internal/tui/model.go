@@ -401,6 +401,10 @@ func New(cwd string) Model {
 		sessAll:      loadSessionScope(),
 		bgJobs:       newBackgroundRegistry(),
 	}
+	// The plugin slash commands (skill_commands.go) for this
+	// working directory: commands/*.toml from the project, the
+	// global config and the Claude Code plugins.
+	refreshPluginCommands(cwd)
 	// Command Code options (advanced.go): the ZDR setting, or
 	// CMD_ZDR=1 in the environment at startup, like the CLI —
 	// only "1" turns it on.
@@ -1715,6 +1719,12 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	// A persistent skill mode turns off on "stop <id>", "stop" or
+	// "modo normal" (skill_commands.go): the text is not sent to
+	// the model, the mode just ends.
+	if m.handleSkillModeStop(text) {
+		return m, nil
+	}
 	m.append(Message{Role: "user", Body: text})
 	// Stage 2 step 1: when the session's model belongs to a saved
 	// custom provider, the message starts a real agent turn
@@ -2529,6 +2539,11 @@ func (m Model) metadataSegs() string {
 	meta := raised(strings.Title(m.cur().mode), lipgloss.NewStyle().Foreground(agentColor(m.cur().mode))) + raised(" · ", lipgloss.NewStyle().Foreground(fgMuted)) + raised(name, lipgloss.NewStyle().Foreground(fgBase))
 	if prov := m.modelProvider(); prov != "" {
 		meta += raised(" "+prov, lipgloss.NewStyle().Foreground(fgMuted))
+	}
+	// A persistent skill mode shows here (claude-skills phase 4):
+	// "Build · modelo · ponytail full".
+	if mode := m.cur().skillMode; mode.active() {
+		meta += raised(" · "+mode.label(), lipgloss.NewStyle().Foreground(fgMuted))
 	}
 	return meta
 }

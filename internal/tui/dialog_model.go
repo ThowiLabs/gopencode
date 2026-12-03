@@ -979,6 +979,12 @@ func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) 
 	case "plan":
 		m.cur().mode = "plan"
 	default:
+		// Plugin slash commands (skill_commands.go): a .toml
+		// command runs here, after the built-ins — a plugin
+		// never shadows a built-in name.
+		if cmd, ok := findPluginCommand(name); ok {
+			return true, m.runPluginCommand(cmd, args)
+		}
 		return false, nil
 	}
 	return true, nil

@@ -46,6 +46,11 @@ type Session struct {
 	// (rewind.go); nil when no turn runs, or when the turn
 	// changed no files. It is cleared when the turn ends.
 	rewindTurn *rewindTurn
+	// skillMode is the session's persistent skill mode
+	// (claude-skills phase 4, skill_commands.go): a skill like
+	// ponytail that stays active until the user turns it off.
+	// Zero value = no mode. In memory only, never persisted.
+	skillMode skillModeState
 	// Render cache (phase 2 part 2 perf): renderMessage output
 	// per message index, keyed by a fingerprint of everything
 	// the render reads (messageRenderKey in model.go).

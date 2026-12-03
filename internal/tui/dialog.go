@@ -144,7 +144,8 @@ var slashCommands = []slashCommand{
 }
 
 // isKnownSlash reports whether name is a known slash command,
-// including the aliases gopencode handles directly.
+// including the aliases gopencode handles directly and the plugin
+// commands of the registry (skill_commands.go).
 func isKnownSlash(name string) bool {
 	switch name {
 	case "demo", "model", "theme", "agent", "login", "q":
@@ -155,7 +156,27 @@ func isKnownSlash(name string) bool {
 			return true
 		}
 	}
-	return false
+	_, ok := findPluginCommand(name)
+	return ok
+}
+
+// allSlashCommands is the popup's command list: the built-ins plus
+// the plugin commands, de-duplicated by name (a built-in never
+// loses to a plugin of the same name).
+func allSlashCommands() []slashCommand {
+	out := append([]slashCommand(nil), slashCommands...)
+	seen := map[string]bool{}
+	for _, c := range out {
+		seen[c.name] = true
+	}
+	for _, p := range pluginCommandRegistry {
+		if seen[p.Name] {
+			continue
+		}
+		seen[p.Name] = true
+		out = append(out, slashCommand{name: p.Name, desc: p.Description})
+	}
+	return out
 }
 
 // slashFiltered returns the popup rows matching the typed query.
@@ -167,7 +188,7 @@ func isKnownSlash(name string) bool {
 // order is kept. Empty query returns the full list in registry order.
 func slashFiltered(query string) []slashCommand {
 	if query == "" {
-		return slashCommands
+		return allSlashCommands()
 	}
 	q := strings.ToLower(query)
 	isSubseq := func(s string) bool {
@@ -186,7 +207,7 @@ func slashFiltered(query string) []slashCommand {
 		idx   int
 	}
 	var out []scored
-	for i, c := range slashCommands {
+	for i, c := range allSlashCommands() {
 		name := strings.ToLower(c.name)
 		desc := strings.ToLower(c.desc)
 		score := -1

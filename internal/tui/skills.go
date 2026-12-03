@@ -544,6 +544,28 @@ func listSkillReferences(dir string) []skillReference {
 	return out
 }
 
+// listSkillScripts lists a skill's scripts/ files (walked
+// recursively), relative to the skill directory: the scripts the
+// model may run with the shell tool, under the normal permission
+// gate — never run without asking.
+func listSkillScripts(dir string) []string {
+	root := filepath.Join(dir, "scripts")
+	var out []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil
+		}
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
 // renderSkillResult renders what the model receives when it
 // activates a skill: the SKILL.md body without its frontmatter,
 // the skill directory (so read paths under it resolve), and the
@@ -560,6 +582,12 @@ func renderSkillResult(info skillInfo, body string) string {
 			} else {
 				fmt.Fprintf(&b, "- %s\n", r.Rel)
 			}
+		}
+	}
+	if scripts := listSkillScripts(info.Dir); len(scripts) > 0 {
+		b.WriteString("\n\nScripts — run one with the shell tool when the task needs it (permission applies as usual):\n")
+		for _, s := range scripts {
+			fmt.Fprintf(&b, "- %s\n", s)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

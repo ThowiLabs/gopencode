@@ -1352,8 +1352,13 @@ func failPendingToolRows(s *Session, reason string) {
 // setToolBusyPhase sets the status strip phase for a tool call:
 // writing a file, running shell, or preparing anything else
 // (busy.go renders the phrase; the summary is the file path or
-// the shell command).
+// the shell command). While no argument has arrived yet the
+// summary is just the tool name, so the title stays empty
+// ("Writing…", not "Writing write…").
 func setToolBusyPhase(s *Session, call openai.ToolCall, summary string) {
+	if summary == call.Function.Name {
+		summary = ""
+	}
 	switch call.Function.Name {
 	case "write", "edit":
 		s.busyPhase = "writing"

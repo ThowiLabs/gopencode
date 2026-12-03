@@ -1834,9 +1834,15 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		// A tool call still streaming in: one muted line with
 		// the verb and the arguments so far — the row becomes
 		// the tool's block only once the call completes and
-		// executes.
+		// executes. While no argument has arrived yet the
+		// summary is just the tool name, so the verb stands
+		// alone ("Writing…", not "Writing write…").
 		if msg.pending {
-			line := "→ " + pendingToolVerb(msg.Title) + " " + msg.Body + "…"
+			line := "→ " + pendingToolVerb(msg.Title) + " "
+			if msg.Body != "" && msg.Body != msg.Title {
+				line += msg.Body + " "
+			}
+			line += "…"
 			return wrapToolLine(line, width)
 		}
 		// Tool calls are expandable (ocd: clicking a tool call

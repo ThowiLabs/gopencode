@@ -207,6 +207,19 @@ func TestSetToolBusyPhase(t *testing.T) {
 	if got := s.busyPhrase(0); got != "Preparing read…" {
 		t.Errorf("busyPhrase = %q, want Preparing read…", got)
 	}
+	// With no argument yet the summary is just the tool name:
+	// the strip shows the bare verb, not "Writing write…".
+	setToolBusyPhase(s, openai.ToolCall{Function: openai.FunctionCall{Name: "write"}}, "write")
+	if s.busyPhase != "writing" || s.busyTitle != "" {
+		t.Errorf("write without args phase = %q/%q, want writing/\"\"", s.busyPhase, s.busyTitle)
+	}
+	if got := s.busyPhrase(0); got != "Writing…" {
+		t.Errorf("busyPhrase = %q, want Writing…", got)
+	}
+	setToolBusyPhase(s, openai.ToolCall{Function: openai.FunctionCall{Name: "shell"}}, "shell")
+	if s.busyPhase != "shell" || s.busyCmd != "" {
+		t.Errorf("shell without args phase = %q/%q, want shell/\"\"", s.busyPhase, s.busyCmd)
+	}
 	s.busyPhase = "writing"
 	s.busyTitle = "landing.html"
 	if got := s.busyPhrase(0); got != "Writing landing.html…" {

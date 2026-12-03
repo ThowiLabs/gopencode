@@ -35,6 +35,16 @@ var (
 	diffCodeAdded    = lipgloss.Color("#20303B")
 	diffCodeRemoved  = lipgloss.Color("#37222C")
 	diffBG           = lipgloss.Color("#141414") // diff.bg_context
+	// Word-level emphasis (live-diff phase 3): the changed
+	// segment inside a paired -/+ line. No new palette: the
+	// background reuses the +/- sign colours (brighter than the
+	// line backgrounds, so the word stands out from its line)
+	// and the foreground reuses diff.bg_context, dark on bright,
+	// plus bold. Claude Code does the same: the differing words
+	// get a stronger background than the rest of the line.
+	diffEmphAddedBG   = lipgloss.Color("#B8DB87") // == diffAddedSign
+	diffEmphRemovedBG = lipgloss.Color("#E26A75") // == diffRemovedSign
+	diffEmphFG        = lipgloss.Color("#141414") // == diffBG
 	diffTreeFaint    = lipgloss.Color("#4F4F4F") // tree markers
 	diffTreeRail     = lipgloss.Color("#343434") // tree indent rails
 )
@@ -392,6 +402,9 @@ type hlSeg struct {
 	text   string
 	fg     color.Color
 	italic bool // keywords render italic in ocd's syntect theme
+	emph   bool // word-level emphasis (live-diff phase 3): this
+	// segment is the changed middle of a paired -/+ line and
+	// renders with the emphasis background + bold
 }
 
 var (
@@ -441,11 +454,11 @@ func highlightGoLine(line string) []hlSeg {
 		// Keywords (and builtin types, which share the keyword
 		// colour) render italic in ocd's syntect theme.
 		italic := fg == hlKeyword
-		if n := len(segs); n > 0 && segs[n-1].fg == fg && segs[n-1].italic == italic {
+		if n := len(segs); n > 0 && segs[n-1].fg == fg && segs[n-1].italic == italic && !segs[n-1].emph {
 			segs[n-1].text += text
 			return
 		}
-		segs = append(segs, hlSeg{text, fg, italic})
+		segs = append(segs, hlSeg{text: text, fg: fg, italic: italic})
 	}
 	i := 0
 	expectFuncName := false
@@ -585,11 +598,11 @@ func highlightLine(line, filetype string) []hlSeg {
 		if text == "" {
 			return
 		}
-		if n := len(segs); n > 0 && segs[n-1].fg == fg && !segs[n-1].italic {
+		if n := len(segs); n > 0 && segs[n-1].fg == fg && !segs[n-1].italic && !segs[n-1].emph {
 			segs[n-1].text += text
 			return
 		}
-		segs = append(segs, hlSeg{text, fg, false})
+		segs = append(segs, hlSeg{text: text, fg: fg})
 	}
 	i := 0
 	for i < len(line) {
@@ -653,6 +666,8 @@ type wrapCell struct {
 	r      rune
 	fg     color.Color
 	italic bool
+	emph   bool // word-level emphasis: render with the emphasis
+	// background + bold (diff.go side(), live-diff phase 3)
 }
 
 // wrapCells wraps styled cells (ocd text::wrap): Word tokenises
@@ -778,10 +793,10 @@ func segsToCells(segs []hlSeg) []wrapCell {
 				// the footer pile up on screen (screenshot
 				// 374). ocd renders a tab as two spaces,
 				// like highlightGoLine already does.
-				cells = append(cells, wrapCell{' ', s.fg, s.italic}, wrapCell{' ', s.fg, s.italic})
+				cells = append(cells, wrapCell{r: ' ', fg: s.fg, italic: s.italic, emph: s.emph}, wrapCell{r: ' ', fg: s.fg, italic: s.italic, emph: s.emph})
 				continue
 			}
-			cells = append(cells, wrapCell{r, s.fg, s.italic})
+			cells = append(cells, wrapCell{r: r, fg: s.fg, italic: s.italic, emph: s.emph})
 		}
 	}
 	return cells
@@ -789,6 +804,82 @@ func segsToCells(segs []hlSeg) []wrapCell {
 
 func cellsToString(cells []cell) string {
 	return renderCells(cells)
+}
+
+// --- word-level emphasis (live-diff phase 3) -------------------------------
+//
+// In a paired -/+ line (one removed line immediately followed by
+// one added line, a clear 1:1 pair), Claude Code highlights the
+// words that changed inside the line instead of only colouring the
+// whole line. diffChangedRange finds that changed middle: the
+// common prefix and suffix (by rune, so unicode is safe) are
+// unchanged, the middle is what changed. emphasizeSegs marks that
+// middle in the highlighted segments; side() renders marked cells
+// with the emphasis background + bold. Only the unified view gets
+// emphasis: in split view the two sides are already paired
+// visually, and in a longer -/+ run the pairing is ambiguous, so
+// those lines keep the plain per-line highlight.
+
+// diffChangedRange returns the [start, end) rune ranges of the
+// changed middle of old vs new: the common prefix and suffix are
+// excluded, and the suffix never overlaps the prefix. Either range
+// may be empty (a pure insertion or deletion); identical texts
+// give two empty ranges.
+func diffChangedRange(old, new string) (oStart, oEnd, nStart, nEnd int) {
+	or := []rune(old)
+	nr := []rune(new)
+	p := 0
+	for p < len(or) && p < len(nr) && or[p] == nr[p] {
+		p++
+	}
+	s := 0
+	for s < len(or)-p && s < len(nr)-p &&
+		or[len(or)-1-s] == nr[len(nr)-1-s] {
+		s++
+	}
+	return p, len(or) - s, p, len(nr) - s
+}
+
+// emphasizeSegs marks the segments overlapping the [start, end)
+// rune range (in the same text the segs were highlighted from) as
+// emphasized, splitting segments at the range boundaries. A
+// start >= end range marks nothing and returns segs unchanged.
+func emphasizeSegs(segs []hlSeg, start, end int) []hlSeg {
+	if start >= end {
+		return segs
+	}
+	var out []hlSeg
+	pos := 0 // rune offset of the current segment
+	for _, s := range segs {
+		r := []rune(s.text)
+		segStart, segEnd := pos, pos+len(r)
+		pos = segEnd
+		if segEnd <= start || segStart >= end {
+			out = append(out, s)
+			continue
+		}
+		// Split the segment at the range boundaries: up to
+		// three pieces, the middle one emphasized.
+		lo := maxInt(0, start-segStart)
+		hi := minInt(len(r), end-segStart)
+		if lo > 0 {
+			out = append(out, hlSeg{text: string(r[:lo]), fg: s.fg, italic: s.italic})
+		}
+		out = append(out, hlSeg{text: string(r[lo:hi]), fg: s.fg, italic: s.italic, emph: true})
+		if hi < len(r) {
+			out = append(out, hlSeg{text: string(r[hi:]), fg: s.fg, italic: s.italic})
+		}
+	}
+	return out
+}
+
+// diffEmphBG is the emphasis background for a changed line kind:
+// the sign colour of that side, brighter than the line background.
+func diffEmphBG(kind diffKind) color.Color {
+	if kind == diffAdd {
+		return diffEmphAddedBG
+	}
+	return diffEmphRemovedBG
 }
 
 // --- diff row rendering (ocd diff::render_rows) ----------------------------
@@ -895,7 +986,7 @@ func renderDiffRows(hunks []diffHunk, width int, split bool, gutterPad int, wrap
 		var codeCells []wrapCell
 		for _, s := range code {
 			for _, r := range s.text {
-				codeCells = append(codeCells, wrapCell{r, s.fg, s.italic})
+				codeCells = append(codeCells, wrapCell{r: r, fg: s.fg, italic: s.italic, emph: s.emph})
 			}
 		}
 		wrapped := wrapCells(codeCells, codeW, wrap)
@@ -904,7 +995,18 @@ func renderDiffRows(hunks []diffHunk, width int, split bool, gutterPad int, wrap
 			row := gutter(num, &l.kind, extra, i == 0)
 			used := 0
 			for _, wc := range wr {
-				row = append(row, cell{ch: wc.r, fg: colorOf(wc.fg), bg: colorOf(bg), italic: wc.italic})
+				// Word-level emphasis (live-diff phase 3):
+				// the changed segment keeps its runes but
+				// gets the emphasis background, a dark
+				// foreground and bold, so it stands out
+				// from the rest of its line. Each rune
+				// carries its own flag, so the emphasis
+				// survives wrapping onto several rows.
+				fg, bgc, bold := colorOf(wc.fg), colorOf(bg), false
+				if wc.emph {
+					fg, bgc, bold = colorOf(diffEmphFG), colorOf(diffEmphBG(l.kind)), true
+				}
+				row = append(row, cell{ch: wc.r, fg: fg, bg: bgc, italic: wc.italic, bold: bold})
 				used++
 			}
 			for k := used; k < codeW; k++ {
@@ -944,6 +1046,31 @@ func renderDiffRows(hunks []diffHunk, width int, split bool, gutterPad int, wrap
 		}
 		if !split {
 			hl := hlLines(h.lines)
+			// Word-level emphasis (live-diff phase 3): a
+			// remove immediately followed by an add is a
+			// clear 1:1 pair only when neither side belongs
+			// to a longer run — a remove run of 2+ or an
+			// add run of 2+ has no evident pairing, so
+			// those lines keep the plain per-line
+			// highlight. Ranges are computed on the
+			// tab-expanded text, the same text
+			// highlightLine tokenised.
+			for i := 0; i+1 < len(h.lines); i++ {
+				if h.lines[i].kind != diffRemove || h.lines[i+1].kind != diffAdd {
+					continue
+				}
+				if i > 0 && h.lines[i-1].kind == diffRemove {
+					continue
+				}
+				if i+2 < len(h.lines) && h.lines[i+2].kind == diffAdd {
+					continue
+				}
+				oldExp := strings.ReplaceAll(h.lines[i].text, "\t", "  ")
+				newExp := strings.ReplaceAll(h.lines[i+1].text, "\t", "  ")
+				oS, oE, nS, nE := diffChangedRange(oldExp, newExp)
+				hl[i] = emphasizeSegs(hl[i], oS, oE)
+				hl[i+1] = emphasizeSegs(hl[i+1], nS, nE)
+			}
 			for i, l := range h.lines {
 				l := l
 				num := l.newNum

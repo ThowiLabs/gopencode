@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 	"testing"
 
@@ -938,5 +939,256 @@ func TestCollapseDiffHunks(t *testing.T) {
 	visible, more = collapseDiffHunks(hunks, 100)
 	if more != 0 || len(visible) != len(hunks) {
 		t.Errorf("collapse under the limit cut %d lines, want none cut", more)
+	}
+}
+
+// --- word-level emphasis (live-diff phase 3) -------------------------------
+
+// TestDiffChangedRange checks the changed-middle ranges: the
+// common prefix and suffix (by rune) are excluded, the suffix
+// never overlaps the prefix, and either side may be empty.
+func TestDiffChangedRange(t *testing.T) {
+	for _, tc := range []struct {
+		old, new string
+		oS, oE   int
+		nS, nE   int
+	}{
+		// The user's real case: one word inside a long line.
+		{"animation: floaty 2s infinite;", "animation: drift 2s infinite;", 11, 17, 11, 16},
+		// Identical texts: nothing changed.
+		{"same line", "same line", 9, 9, 9, 9},
+		// Pure insertion at the end / pure deletion.
+		{"helper", "helper v2", 6, 6, 6, 9},
+		{"helper v2", "helper", 6, 9, 6, 6},
+		// Whole line changed, no common prefix or suffix.
+		{"aaaa", "bbbb", 0, 4, 0, 4},
+		// Empty sides.
+		{"", "new", 0, 0, 0, 3},
+		{"old", "", 0, 3, 0, 0},
+		{"", "", 0, 0, 0, 0},
+		// Suffix must not overlap the prefix: "ab" -> "aab"
+		// shares the "a" prefix, the "b" suffix, and inserts
+		// one "a" — the second "a" is not also a suffix.
+		{"ab", "aab", 1, 1, 1, 2},
+		// Unicode: runes, not bytes — "café" differs in the
+		// last rune only, and the emoji prefix is 1 rune.
+		{"// café floaty", "// café drift", 8, 14, 8, 13},
+		{"🎉 old", "🎉 new", 2, 5, 2, 5},
+		// Shared prefix and suffix with nothing between on
+		// one side: the quotes stay, only " v2" is added.
+		// `return "helper"` is 15 runes: prefix 14
+		// (`return "helper`), suffix 1 (the closing quote).
+		{`return "helper"`, `return "helper v2"`, 14, 14, 14, 17},
+	} {
+		oS, oE, nS, nE := diffChangedRange(tc.old, tc.new)
+		if oS != tc.oS || oE != tc.oE || nS != tc.nS || nE != tc.nE {
+			t.Errorf("diffChangedRange(%q, %q) = (%d,%d,%d,%d), want (%d,%d,%d,%d)",
+				tc.old, tc.new, oS, oE, nS, nE, tc.oS, tc.oE, tc.nS, tc.nE)
+		}
+	}
+}
+
+// TestEmphasizeSegs checks that marking a rune range splits the
+// highlighted segments at the boundaries and marks only the
+// middle piece, including across a segment boundary (the keyword
+// "return" ends where the changed range starts).
+func TestEmphasizeSegs(t *testing.T) {
+	segs := []hlSeg{
+		{text: "return ", fg: hlKeyword, italic: true},
+		{text: `"helper v2"`, fg: hlString},
+	}
+	got := emphasizeSegs(segs, 14, 17)
+	var marked, plain string
+	for _, s := range got {
+		if s.emph {
+			marked += s.text
+		} else {
+			plain += s.text
+		}
+	}
+	if marked != " v2" {
+		t.Errorf("emphasized = %q, want %q", marked, " v2")
+	}
+	if plain != `return "helper"` {
+		t.Errorf("plain = %q, want %q", plain, `return "helper"`)
+	}
+	// An empty range marks nothing.
+	if got := emphasizeSegs(segs, 5, 5); len(got) != len(segs) {
+		t.Errorf("empty range split %d segs into %d", len(segs), len(got))
+	}
+	// A range covering a whole segment marks it entire.
+	got = emphasizeSegs(segs, 0, 7)
+	if len(got) != 2 || !got[0].emph || got[1].emph {
+		t.Errorf("whole-segment range = %+v, want only the first seg emphasized", got)
+	}
+}
+
+// diffEmphCells renders a patch and returns the visible text of
+// each row plus its cells, for emphasis assertions.
+func diffEmphCells(t *testing.T, patch string, width int, split bool) ([]string, [][]cell) {
+	t.Helper()
+	rows, _ := renderDiffRows(parsePatch(patch), width, split, 0, wrapWord, "")
+	var texts []string
+	var cells [][]cell
+	for _, r := range rows {
+		texts = append(texts, stripANSI(r))
+		cells = append(cells, parseLine(r))
+	}
+	return texts, cells
+}
+
+// emphRunes returns the runes of the cells carrying the emphasis
+// background, in row order, and whether any cell is bold.
+func emphRunes(cells [][]cell) (string, bool) {
+	var b strings.Builder
+	bold := false
+	for _, row := range cells {
+		for _, c := range row {
+			if c.bg == colorOf(diffEmphAddedBG) || c.bg == colorOf(diffEmphRemovedBG) {
+				b.WriteRune(c.ch)
+				if c.bold {
+					bold = true
+				}
+			}
+		}
+	}
+	return b.String(), bold
+}
+
+// cellAt returns the cell for the rune at index i of the row's
+// visible text (parseLine yields one cell per visible rune).
+func cellAt(row []cell, text, word string) (cell, bool) {
+	i := strings.Index(text, word)
+	if i < 0 {
+		return cell{}, false
+	}
+	// Index is in bytes; the rows under test are ASCII here,
+	// and the unicode case uses emphRunes instead.
+	return row[i], true
+}
+
+const wordEditPatch = "@@ -1,5 +1,5 @@\n" +
+	" <div class=\"hero\">\n" +
+	"-<div class=\"hero-badge\" style=\"animation: floaty 2s ease-in-out infinite;\">Cobranza</div>\n" +
+	"+<div class=\"hero-badge\" style=\"animation: drift 2s ease-in-out infinite;\">Cobranza</div>\n" +
+	" <p>Texto que se queda igual.</p>\n" +
+	" </body>"
+
+// TestDiffWordEmphasisUnified: in a clear 1:1 pair, only the
+// changed word carries the emphasis background + bold —
+// "floaty" on the removed line, "drift" on the added line —
+// while the shared prefix and suffix keep the plain line
+// background.
+func TestDiffWordEmphasisUnified(t *testing.T) {
+	texts, cells := diffEmphCells(t, wordEditPatch, 120, false)
+	var removed, added int
+	for i, txt := range texts {
+		if strings.Contains(txt, "floaty") {
+			removed = i
+		}
+		if strings.Contains(txt, "drift") {
+			added = i
+		}
+	}
+	if removed == 0 || added == 0 {
+		t.Fatalf("no floaty/drift rows in:\n%s", strings.Join(texts, "\n"))
+	}
+	for _, tc := range []struct {
+		row  int
+		word string
+		bg   color.Color
+	}{
+		{removed, "floaty", diffEmphRemovedBG},
+		{added, "drift", diffEmphAddedBG},
+	} {
+		c, ok := cellAt(cells[tc.row], texts[tc.row], tc.word)
+		if !ok {
+			t.Fatalf("word %q not found in row %q", tc.word, texts[tc.row])
+		}
+		if c.bg != colorOf(tc.bg) {
+			t.Errorf("%q cell bg = %+v, want emphasis %+v", tc.word, c.bg, colorOf(tc.bg))
+		}
+		if !c.bold {
+			t.Errorf("%q cell must be bold", tc.word)
+		}
+	}
+	// The shared prefix ("animation: ") and suffix
+	// (" 2s ease-in-out") stay on the plain line background.
+	c, _ := cellAt(cells[removed], texts[removed], "animation")
+	if c.bg != colorOf(diffCodeRemoved) {
+		t.Errorf("shared prefix bg = %+v, want plain removed %+v", c.bg, colorOf(diffCodeRemoved))
+	}
+	if c.bold {
+		t.Error("shared prefix must not be bold")
+	}
+	c, _ = cellAt(cells[added], texts[added], "ease-in-out")
+	if c.bg != colorOf(diffCodeAdded) {
+		t.Errorf("shared suffix bg = %+v, want plain added %+v", c.bg, colorOf(diffCodeAdded))
+	}
+	// Context lines get no emphasis at all.
+	for i, txt := range texts {
+		if strings.Contains(txt, "Texto que se queda") {
+			for _, c := range cells[i] {
+				if c.bg == colorOf(diffEmphAddedBG) || c.bg == colorOf(diffEmphRemovedBG) {
+					t.Errorf("context line carries emphasis: %q", txt)
+				}
+			}
+		}
+	}
+}
+
+// TestDiffWordEmphasisNoPair: in a longer run (2 removes + 2
+// adds) the pairing is not evident, so no line gets emphasis —
+// the plain per-line highlight stays.
+func TestDiffWordEmphasisNoPair(t *testing.T) {
+	patch := "@@ -1,6 +1,6 @@\n" +
+		" context\n" +
+		"-old one floaty\n" +
+		"-old two floaty\n" +
+		"+new one drift\n" +
+		"+new two drift\n" +
+		" context\n"
+	_, cells := diffEmphCells(t, patch, 120, false)
+	if got, _ := emphRunes(cells); got != "" {
+		t.Errorf("multi-line run emphasized %q, want no emphasis", got)
+	}
+}
+
+// TestDiffWordEmphasisSplit: the split view pairs the sides
+// visually already, so it gets no word emphasis (unified only).
+func TestDiffWordEmphasisSplit(t *testing.T) {
+	_, cells := diffEmphCells(t, wordEditPatch, 120, true)
+	if got, _ := emphRunes(cells); got != "" {
+		t.Errorf("split view emphasized %q, want no emphasis", got)
+	}
+}
+
+// TestDiffWordEmphasisNarrow: at 80 columns the long line wraps
+// onto several visual rows; the emphasis survives the wrap —
+// the emphasized runes across all rows still spell exactly the
+// two changed words, and they stay bold.
+func TestDiffWordEmphasisNarrow(t *testing.T) {
+	_, cells := diffEmphCells(t, wordEditPatch, 80, false)
+	got, bold := emphRunes(cells)
+	if got != "floatydrift" {
+		t.Errorf("emphasized runes at 80 cols = %q, want %q", got, "floatydrift")
+	}
+	if !bold {
+		t.Error("emphasized runes at 80 cols must be bold")
+	}
+}
+
+// TestDiffWordEmphasisUnicode: emphasis ranges are rune-based,
+// so a line with an emoji and accents emphasizes the right word.
+func TestDiffWordEmphasisUnicode(t *testing.T) {
+	patch := "@@ -1,3 +1,3 @@\n" +
+		" context\n" +
+		"-// 🎉 café floaty\n" +
+		"+// 🎉 café drift\n" +
+		" context\n"
+	_, cells := diffEmphCells(t, patch, 120, false)
+	got, _ := emphRunes(cells)
+	if got != "floatydrift" {
+		t.Errorf("unicode emphasized runes = %q, want %q", got, "floatydrift")
 	}
 }

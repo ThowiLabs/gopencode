@@ -1321,6 +1321,20 @@ func collapseThinking(s *Session) {
 	}
 }
 
+// collapseToolRows collapses every tool row of the session (turn
+// end, live-diff phase 2): like collapseThinking, a finished
+// turn leaves its diff/output blocks collapsed to their preview,
+// and only the user expands one again (Ctrl+O or click). New
+// rows are born collapsed already; this catches the ones the
+// user expanded while the turn was still running.
+func collapseToolRows(s *Session) {
+	for i := range s.messages {
+		if s.messages[i].Role == "tool" {
+			s.messages[i].expanded = false
+		}
+	}
+}
+
 // pendingToolRow finds the pending tool row of a call: same call
 // id when the stream sent one, else the still-pending row with
 // the same tool name.
@@ -1809,6 +1823,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// the stream named but never closed) never executed —
 		// mark it failed instead of leaving it pending.
 		collapseThinking(s)
+		collapseToolRows(s)
 		failPendingToolRows(s, "the turn ended before the tool call completed")
 		m.dropEmptyStreamingAssistant(s)
 		// A stream that ended early (stalled server, connection
@@ -1858,6 +1873,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.running = false
 		s.busyPhase = ""
 		collapseThinking(s)
+		collapseToolRows(s)
 		if ev.err != nil {
 			failPendingToolRows(s, ev.err.Error())
 		} else {
@@ -1891,6 +1907,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 			reason = "Step interrupted: " + ev.err.Error()
 		}
 		collapseThinking(s)
+		collapseToolRows(s)
 		failPendingToolRows(s, reason)
 		m.appendToSession(s, Message{Role: "system", Body: reason})
 		m.dropAgentStream(s.id)
@@ -1903,6 +1920,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.running = false
 		s.busyPhase = ""
 		collapseThinking(s)
+		collapseToolRows(s)
 		failPendingToolRows(s, "interrupted")
 		m.dropAgentStream(s.id)
 		// Files may have changed before the cancel: the turn's

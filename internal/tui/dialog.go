@@ -308,7 +308,7 @@ func paletteDef() []dialogSection {
 			{label: "Switch session", detail: "ctrl+x l", action: "sessions"},
 			{label: "New session", detail: "ctrl+x n", action: "new"},
 			{label: "Clear session", action: "clear"},
-			{label: "Open session or project", detail: "ctrl+o", action: "sessions"},
+			{label: "Open session or project", detail: "ctrl+x o", action: "sessions"},
 		}},
 	}
 }

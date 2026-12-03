@@ -667,10 +667,21 @@ func (m *Model) renderPatchTool(msg Message, width int) []string {
 		case "deleted":
 			label = "# Deleted"
 		}
+		// A file with a diff shows its +N -M counts in the
+		// header, collapsed or not (live-diff phase 2) — the
+		// same header edit/write already have; a file without
+		// a diff keeps the plain header and the "+N -M lines"
+		// body below.
+		hasPatch := f.status != "deleted" && strings.Contains(f.patch, "@@")
 		out = append(out, toolBlockRow(width))
-		out = append(out, m.renderToolHeader(label, f.path, width)...)
+		if hasPatch {
+			add, del := diffCounts(f.patch)
+			out = append(out, m.renderToolHeaderCounts(label, f.path, add, del, width)...)
+		} else {
+			out = append(out, m.renderToolHeader(label, f.path, width)...)
+		}
 		out = append(out, toolBlockRow(width))
-		if f.status != "deleted" && strings.Contains(f.patch, "@@") {
+		if hasPatch {
 			hunks := parsePatch(f.patch)
 			visible, more := hunks, 0
 			if !msg.expanded {

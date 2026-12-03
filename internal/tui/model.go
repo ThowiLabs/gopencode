@@ -1239,6 +1239,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		// Ctrl+O expands/collapses the last expandable tool row
+		// of the visible session (live-diff phase 2, pi's
+		// app.tools.expand): the most recent edit/write/patch/
+		// read/bash with content. Dialogs, the diff viewer and
+		// the permission/question panels consume keys before
+		// this, so Ctrl+O only runs with a bare transcript —
+		// and a "/" or "@" popup open means the key stays
+		// with the composer instead.
+		if msg.String() == "ctrl+o" && !m.slashActive() && !m.mentionActive() {
+			m.toggleLastExpandableToolRow()
+			return m, nil
+		}
 		switch msg.String() {
 		case "esc":
 			// Piece 8: while a turn runs, esc arms the interrupt
@@ -1345,6 +1357,53 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mentionSel = 0
 	}
 	return m, tea.Batch(cmds...)
+}
+
+// expandableToolRow reports whether a tool message has a block
+// worth expanding: a finished (not pending, not failed)
+// bash/shell/read/edit/write/patch row with content behind its
+// collapsed preview. A pending row is never expandable (its
+// preview is provisional), a failed row has no block, and a row
+// with no diff or output toggles nothing visible.
+func expandableToolRow(msg Message) bool {
+	if msg.Role != "tool" || msg.pending || msg.failed {
+		return false
+	}
+	switch msg.Title {
+	case "bash", "shell":
+		return strings.TrimSpace(msg.Detail) != ""
+	case "read":
+		return msg.Detail != "" && !isReadDirListing(msg.Detail)
+	case "edit", "write":
+		return msg.Patch != ""
+	case "patch":
+		for _, f := range msg.Files {
+			if strings.Contains(f.patch, "@@") {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// toggleLastExpandableToolRow flips expanded on the most recent
+// expandable tool row of the visible session (live-diff phase 2):
+// the last edit/write/patch/read/bash with content. With no
+// expandable row nothing happens; the viewport refreshes so the
+// block appears or collapses at once.
+func (m *Model) toggleLastExpandableToolRow() {
+	s := m.cur()
+	if s == nil {
+		return
+	}
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if expandableToolRow(s.messages[i]) {
+			s.messages[i].expanded = !s.messages[i].expanded
+			m.refresh()
+			return
+		}
+	}
 }
 
 // slashActive reports whether the "/" autocomplete popup should be

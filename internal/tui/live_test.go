@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -442,6 +443,254 @@ func TestPendingDiffRenderShowsTail(t *testing.T) {
 	// would keep showing the stale one while it streams in.
 	if m.messageRenderKey(msg, 116, "build") == m.messageRenderKey(Message{Role: "tool", Title: "edit", Body: "page.html", pending: true}, 116, "build") {
 		t.Error("messageRenderKey ignores PendingDiff: the cached preview would never update")
+	}
+}
+
+// --- live-diff phase 2: fixed-height box + Ctrl+O + click ------------------
+
+// fortyLinePatch builds a 40-line edit diff (40 removed + 40 added
+// lines, every line changed so there is no shared context): 80
+// diff lines, so the collapsed box shows 10 and hides 70 behind
+// the footer.
+func fortyLinePatch(t *testing.T) string {
+	t.Helper()
+	var oldB, newB strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&oldB, "old line %02d\n", i)
+		fmt.Fprintf(&newB, "new line %02d\n", i)
+	}
+	oldText := strings.TrimSuffix(oldB.String(), "\n")
+	newText := strings.TrimSuffix(newB.String(), "\n")
+	return buildUnifiedDiff(oldText, newText, 1, 1, 3)
+}
+
+// TestCtrlOTogglesLastExpandableToolRow: Ctrl+O expands the most
+// recent expandable tool row and a second Ctrl+O collapses it
+// again; the earlier row is untouched. Rows with no content (an
+// edit without a patch) are skipped, as are pending and failed
+// rows — and with no expandable row at all the key does nothing.
+func TestCtrlOTogglesLastExpandableToolRow(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	patch := fortyLinePatch(t)
+	m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+	m.appendToSession(s, Message{Role: "tool", Title: "edit", Body: "page.html", Detail: "Edited page.html (1 replacement)", Patch: patch})
+	m.appendToSession(s, Message{Role: "tool", Title: "edit", Body: "style.css", Detail: "Edited style.css (1 replacement)", Patch: patch})
+	last := func() *Message { return &m.cur().messages[2] }
+	first := func() *Message { return &m.cur().messages[1] }
+	if last().expanded || first().expanded {
+		t.Fatal("tool rows are born expanded, want them collapsed")
+	}
+	m = press(t, m, tea.KeyCtrlO)
+	if !last().expanded {
+		t.Error("Ctrl+O did not expand the last tool row")
+	}
+	if first().expanded {
+		t.Error("Ctrl+O expanded the earlier row too, want only the last one")
+	}
+	m = press(t, m, tea.KeyCtrlO)
+	if last().expanded {
+		t.Error("second Ctrl+O did not collapse the row again")
+	}
+	// A pending row after the finished ones is skipped: the
+	// toggle still lands on the last finished row.
+	m.appendToSession(m.cur(), Message{Role: "tool", Title: "write", Body: "draft.html", pending: true})
+	m.appendToSession(m.cur(), Message{Role: "tool", Title: "edit", Body: "broken.html", failed: true, Detail: "oldString not found"})
+	m = press(t, m, tea.KeyCtrlO)
+	if !last().expanded {
+		t.Error("Ctrl+O with a pending/failed row last did not toggle the last finished row")
+	}
+	if m.cur().messages[3].expanded || m.cur().messages[4].expanded {
+		t.Error("Ctrl+O expanded a pending or failed row")
+	}
+	// No expandable row at all: the key is a no-op, not a crash.
+	m2 := tempConfigModel(t)
+	m2.appendToSession(m2.cur(), Message{Role: "user", Body: "hola"})
+	m2.appendToSession(m2.cur(), Message{Role: "assistant", Body: "Hola."})
+	m2 = press(t, m2, tea.KeyCtrlO)
+	if len(m2.cur().messages) != 2 {
+		t.Errorf("Ctrl+O with no tool rows changed the transcript to %d messages", len(m2.cur().messages))
+	}
+}
+
+// TestCtrlODoesNothingWithDialogOrPopup: with a dialog open, or a
+// "/" autocomplete popup showing, Ctrl+O stays with the dialog /
+// composer instead of expanding a tool row.
+func TestCtrlODoesNothingWithDialogOrPopup(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+	m.appendToSession(s, Message{Role: "tool", Title: "edit", Body: "page.html", Detail: "Edited page.html (1 replacement)", Patch: fortyLinePatch(t)})
+	row := func() *Message { return &m.cur().messages[1] }
+	m.openDialog(dialogPalette)
+	m = press(t, m, tea.KeyCtrlO)
+	if row().expanded {
+		t.Error("Ctrl+O expanded a tool row while a dialog was open")
+	}
+	m.closeDialog()
+	m = typeText(t, m, "/")
+	if !m.slashActive() {
+		t.Fatal("slash popup is not active after typing /")
+	}
+	m = press(t, m, tea.KeyCtrlO)
+	if row().expanded {
+		t.Error("Ctrl+O expanded a tool row while the / popup was open")
+	}
+}
+
+// TestPaletteOpenSessionLabel: the palette's "Open session or
+// project" row shows its real binding (ctrl+x o) now that ctrl+o
+// expands tool rows — no palette row may claim ctrl+o anymore.
+func TestPaletteOpenSessionLabel(t *testing.T) {
+	found := false
+	for _, sec := range paletteDef() {
+		for _, row := range sec.rows {
+			if row.detail == "ctrl+o" {
+				t.Errorf("palette row %q still claims ctrl+o", row.label)
+			}
+			if row.label == "Open session or project" {
+				found = true
+				if row.detail != "ctrl+x o" {
+					t.Errorf("Open session or project detail = %q, want ctrl+x o", row.detail)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("palette has no Open session or project row")
+	}
+}
+
+// TestToolRowsCollapseAtTurnEnd: a tool row the user expanded
+// while the turn ran collapses when the turn ends (done, error,
+// or interrupted) — like the thinking block — while the diff
+// itself stays on the row.
+func TestToolRowsCollapseAtTurnEnd(t *testing.T) {
+	for _, kind := range []string{"done", "error", "interrupted"} {
+		t.Run(kind, func(t *testing.T) {
+			m := tempConfigModel(t)
+			s := m.cur()
+			patch := fortyLinePatch(t)
+			m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+			m.appendToSession(s, Message{Role: "assistant", Body: ""})
+			m.appendToSession(s, Message{Role: "tool", Title: "edit", Body: "page.html", Detail: "Edited page.html (1 replacement)", Patch: patch, expanded: true})
+			ev := agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, text: "Listo."}
+			if kind == "error" {
+				ev.err = errors.New("boom")
+			}
+			m.handleAgentEvent(ev)
+			var row *Message
+			for i := range m.cur().messages {
+				if m.cur().messages[i].Role == "tool" {
+					row = &m.cur().messages[i]
+				}
+			}
+			if row == nil {
+				t.Fatalf("no tool row after the %s event", kind)
+			}
+			if row.expanded {
+				t.Errorf("tool row is still expanded after the %s event", kind)
+			}
+			if row.Patch != patch {
+				t.Errorf("tool row lost its patch at turn end")
+			}
+		})
+	}
+}
+
+// TestPatchHeaderShowsCounts: a patch file with a diff shows its
+// +N -M counts in the header, collapsed or expanded — and the
+// collapsed box still hides the rest behind the footer.
+func TestPatchHeaderShowsCounts(t *testing.T) {
+	m := tempConfigModel(t)
+	patch := fortyLinePatch(t)
+	msg := Message{Role: "tool", Title: "patch", Files: []diffFile{{path: "page.html", status: "modified", patch: patch, additions: 40, deletions: 40}}}
+	plain := stripANSI(strings.Join(m.renderMessage(msg, 116, "build"), "\n"))
+	for _, want := range []string{"← Patched page.html", "+40 -40", "(70 more lines, Ctrl+O to expand)"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("collapsed patch block missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "new line 40") {
+		t.Errorf("collapsed patch block shows the tail, want only the first 10 lines:\n%s", plain)
+	}
+	msg.expanded = true
+	plain = stripANSI(strings.Join(m.renderMessage(msg, 116, "build"), "\n"))
+	for _, want := range []string{"← Patched page.html", "+40 -40", "new line 40"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expanded patch block missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "more lines") {
+		t.Errorf("expanded patch block still shows a footer:\n%s", plain)
+	}
+}
+
+// TestNarrowTerminalDiffBox: at 80 columns the diff is unified
+// (split only above 120), the collapsed box still shows 10 diff
+// lines + the footer, and no rendered line overflows the width.
+func TestNarrowTerminalDiffBox(t *testing.T) {
+	m := tempConfigModel(t)
+	if m.diffSplitView(76) {
+		t.Error("diffSplitView(76) is split, want unified below 120")
+	}
+	if !m.diffSplitView(121) {
+		t.Error("diffSplitView(121) is unified, want split above 120")
+	}
+	msg := Message{Role: "tool", Title: "edit", Body: "page.html", Detail: "Edited page.html (1 replacement)", Patch: fortyLinePatch(t)}
+	rows := m.renderMessage(msg, 76, "build")
+	var shown int
+	for _, r := range rows {
+		plain := stripANSI(r)
+		if len([]rune(plain)) > 76 {
+			t.Errorf("rendered line overflows 80 cols (%d cells): %q", len([]rune(plain)), plain)
+		}
+		// A diff content line carries one changed line
+		// ("old line NN" / "new line NN"); the header, the
+		// gutter numbers and the footer carry none.
+		if strings.Contains(plain, "old line") || strings.Contains(plain, "new line") {
+			shown++
+		}
+	}
+	if shown != 10 {
+		t.Errorf("narrow collapsed box shows %d diff lines, want 10", shown)
+	}
+	if plain := stripANSI(strings.Join(rows, "\n")); !strings.Contains(plain, "(70 more lines, Ctrl+O to expand)") {
+		t.Errorf("narrow collapsed box missing the footer:\n%s", plain)
+	}
+	msg.expanded = true
+	plain := stripANSI(strings.Join(m.renderMessage(msg, 76, "build"), "\n"))
+	if !strings.Contains(plain, "new line 40") || strings.Contains(plain, "more lines") {
+		t.Errorf("narrow expanded box should show the whole diff without a footer:\n%s", plain)
+	}
+}
+
+// TestClickTogglesToolRow: clicking an edit row expands it, and
+// clicking it again collapses it — the same toggle Ctrl+O uses.
+func TestClickTogglesToolRow(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+	m.appendToSession(s, Message{Role: "tool", Title: "edit", Body: "page.html", Detail: "Edited page.html (1 replacement)", Patch: fortyLinePatch(t)})
+	m.refresh()
+	_, owners := m.transcriptLines()
+	y := -1
+	for line, owner := range owners {
+		if owner == 1 {
+			y = line + 1 // transcript starts at screen row 1
+			break
+		}
+	}
+	if y < 0 {
+		t.Fatal("edit row has no rendered line to click")
+	}
+	m = click(t, m, 10, y)
+	if !m.cur().messages[1].expanded {
+		t.Error("click did not expand the edit row")
+	}
+	m = click(t, m, 10, y)
+	if m.cur().messages[1].expanded {
+		t.Error("second click did not collapse the edit row again")
 	}
 }
 

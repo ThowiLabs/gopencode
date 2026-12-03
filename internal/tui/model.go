@@ -61,6 +61,16 @@ type Message struct {
 	PendingDiff string
 	pending     bool
 	failed      bool
+	// Thinking block (ocd transcript.rs Content::Reasoning):
+	// the reasoning's start/end wall times, for the
+	// "Thought: <duración>" header and the grouped
+	// "+ Thought · <duración>" row. Set when the stream opens
+	// the thinking message and when its reasoning ends (a tool
+	// call, the first text, or the turn collapsing it); never
+	// persisted (the store keeps no timestamps), so a restored
+	// session shows the row without a duration.
+	thinkStarted time.Time
+	thinkEnded   time.Time
 }
 
 // Model is the Bubble Tea model for the gopencode TUI.
@@ -1795,6 +1805,27 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 	if msg.failed {
 		write("failed")
 	}
+	if msg.Role == "thinking" {
+		// The header, the collapsed row and the live spinner
+		// all read these: the times (duration), the Thinking
+		// setting (show vs grouped) and — while expanded —
+		// the spinner frame, or the cached row would freeze
+		// the spinner mid-turn.
+		write(strconv.FormatInt(msg.thinkStarted.UnixMilli(), 10))
+		write(strconv.FormatInt(msg.thinkEnded.UnixMilli(), 10))
+		if m.thinkingShown() {
+			write("thinking-show")
+		} else {
+			write("thinking-hide")
+		}
+		if msg.expanded && !msg.thinkDone() {
+			// Only while the spinner actually shows (live,
+			// unfinished): a finished-but-expanded thought
+			// has no spinner, so the frame must not bust
+			// its cache entry every tick.
+			write(strconv.Itoa(m.spinnerFrame))
+		}
+	}
 	for _, f := range msg.Files {
 		write(f.path)
 		write(f.status)
@@ -1846,7 +1877,40 @@ func (m Model) transcriptLines() ([]string, []int) {
 	}
 	var lines []string
 	var owners []int
-	for i, msg := range s.messages {
+	for i := 0; i < len(s.messages); i++ {
+		msg := s.messages[i]
+		// Thinking groups (ocd GroupKind::Reasoning, thinking
+		// "hide"): a run of consecutive thinking messages
+		// renders as ONE entry — one blank separator, one
+		// collapsible row — cached under the first index with
+		// a key over the whole run. A lone thinking message
+		// takes the normal path (renderMessage renders its
+		// own group of one).
+		if msg.Role == "thinking" && !m.thinkingShown() {
+			j := i
+			for j+1 < len(s.messages) && s.messages[j+1].Role == "thinking" {
+				j++
+			}
+			if j > i {
+				key := m.thinkingGroupKey(s.messages[i:j+1], inner, s.mode)
+				if s.renderCache[i].key != key {
+					s.renderCache[i] = cachedMsgLines{key: key, lines: m.renderThinkingGroup(s.messages[i:j+1], inner)}
+				}
+				for k := i + 1; k <= j; k++ {
+					s.renderCache[k] = cachedMsgLines{}
+				}
+				if groupLines := s.renderCache[i].lines; len(groupLines) > 0 {
+					lines = append(lines, "")
+					owners = append(owners, -1)
+					lines = append(lines, groupLines...)
+					for range groupLines {
+						owners = append(owners, i)
+					}
+				}
+				i = j
+				continue
+			}
+		}
 		key := m.messageRenderKey(msg, inner, s.mode)
 		if s.renderCache[i].key != key {
 			s.renderCache[i] = cachedMsgLines{key: key, lines: m.renderMessage(msg, inner, s.mode)}
@@ -1898,23 +1962,23 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		}
 		return out
 	case "thinking":
-		// The model's live thinking (ocd's collapsible
-		// thinking block): while the turn runs the reasoning
-		// arrives here in real time, muted; at turn end the
-		// block collapses to the header alone, so the
-		// transcript keeps the fact that the model thought
-		// without the whole monologue. The reasoning text is
-		// still replayed to the model from sessionReasoning,
-		// never from this row.
-		if !msg.expanded {
-			return []string{"   " + mutedText("Thinking")}
+		// The model's thinking (ocd transcript.rs
+		// Content::Reasoning + GroupKind::Reasoning): with the
+		// Session → Thinking setting on "show" each reasoning
+		// part renders on its own — bar-prefixed warn60 header
+		// ("<spinner> Thinking" live, "Thought: <duración>"
+		// done) plus the muted markdown body with bars while
+		// expanded. By default ("hide") a turn's reasoning
+		// groups into one collapsible row: "+ Thought ·
+		// <duración>" collapsed, "- Thinking: <título>" +
+		// bodies expanded, nothing while streaming
+		// unexpanded (the strip says "Thinking…"). The
+		// reasoning text is still replayed to the model from
+		// sessionReasoning, never from this row.
+		if m.thinkingShown() {
+			return m.renderThinkingShow(msg, width)
 		}
-		var out []string
-		out = append(out, "   "+mutedText("Thinking…"))
-		for _, line := range wrapText(msg.Body, width-3) {
-			out = append(out, "   "+mutedText(line))
-		}
-		return out
+		return m.renderThinkingGroup([]Message{msg}, width)
 	case "tool":
 		// A tool call the stream named but never completed:
 		// never executed — one muted line with the reason,

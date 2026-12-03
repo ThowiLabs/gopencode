@@ -1324,12 +1324,27 @@ func liveThinkingMessage(s *Session) *Message {
 
 // collapseThinking collapses every live thinking message of the
 // session (turn end): the header stays, the body hides, like
-// ocd's collapsed thinking block.
+// ocd's collapsed thinking block. A thought whose reasoning is
+// still open ends now, so its duration stops at the turn end.
 func collapseThinking(s *Session) {
+	now := time.Now()
 	for i := range s.messages {
 		if s.messages[i].Role == "thinking" {
 			s.messages[i].expanded = false
+			if !s.messages[i].thinkStarted.IsZero() && s.messages[i].thinkEnded.IsZero() {
+				s.messages[i].thinkEnded = now
+			}
 		}
+	}
+}
+
+// endLiveThinking ends the current round's thinking message: the
+// reasoning stops when the first text or tool call arrives (a
+// later round's reasoning opens a fresh message), so the duration
+// is the reasoning time, not the whole turn.
+func endLiveThinking(s *Session) {
+	if live := liveThinkingMessage(s); live != nil && live.thinkEnded.IsZero() {
+		live.thinkEnded = time.Now()
 	}
 }
 
@@ -1530,6 +1545,8 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 			if asst := m.deltaAssistant(s); asst != nil {
 				asst.Body += ev.text
 			}
+			// The first text ends the round's reasoning.
+			endLiveThinking(s)
 		}
 		s.busyPhase = "thinking"
 		return tea.Batch(next(), m.deltaRefreshCmd(s))
@@ -1544,13 +1561,15 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 			if live := liveThinkingMessage(s); live != nil {
 				live.Body += ev.text
 			} else {
-				m.appendToSession(s, Message{Role: "thinking", Body: ev.text, expanded: true})
+				m.appendToSession(s, Message{Role: "thinking", Body: ev.text, expanded: true, thinkStarted: time.Now()})
 			}
 		}
 		s.busyPhase = "thinking"
 		s.busyTitle = ""
 		return tea.Batch(next(), m.deltaRefreshCmd(s))
 	case "toolCallPending", "toolCallProgress":
+		// A named tool call ends the round's reasoning.
+		endLiveThinking(s)
 		// The model named a tool call whose arguments are
 		// still streaming in: show it as a pending row with
 		// the arguments it has so far (path, command, …).
@@ -1592,6 +1611,8 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		m.resize()
 		return tea.Batch(next(), m.deltaRefreshCmd(s))
 	case "toolCall":
+		// A completed tool call ends the round's reasoning.
+		endLiveThinking(s)
 		// The model asked for a tool: attach the call to the
 		// streaming assistant message (the next turn's history
 		// needs it) and add the tool row, like ocd shows a tool

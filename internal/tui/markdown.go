@@ -86,6 +86,20 @@ var (
 	mdEscapeAttr  = mdAttr{fg: mdEscapeColor}
 )
 
+// mdMutedAttr is the base attribute for thinking bodies (ocd:
+// "thinking stays plain" — every group forced to text.muted,
+// no links). mdPick forces any attribute's foreground to muted
+// while keeping its modifiers; the underline is dropped too, so
+// a link renders as plain text.
+var mdMutedAttr = mdAttr{fg: fgMuted}
+
+func mdPick(muted bool, attr mdAttr) mdAttr {
+	if !muted {
+		return attr
+	}
+	return mdAttr{fg: fgMuted, bold: attr.bold, italic: attr.italic, strike: attr.strike}
+}
+
 // mdSpan is one styled run of text.
 type mdSpan struct {
 	text string
@@ -108,15 +122,15 @@ func renderSpans(spans []mdSpan) string {
 
 // parseInline parses one line's inline markdown with the given base
 // attributes (the block's own style, e.g. the quote style).
-func parseInline(s string, base mdAttr) []mdSpan {
-	spans, _ := parseInlineRange(s, base)
+func parseInline(s string, base mdAttr, muted bool) []mdSpan {
+	spans, _ := parseInlineRange(s, base, muted)
 	return spans
 }
 
 // parseInlineRange parses s, returning its spans and the number of
 // runes consumed (always len(s) at the top level; the count exists
 // so emphasis parsing can reuse the scanner).
-func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
+func parseInlineRange(s string, base mdAttr, muted bool) ([]mdSpan, int) {
 	var spans []mdSpan
 	push := func(text string, attr mdAttr) {
 		if text == "" {
@@ -137,14 +151,14 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 		// Escape: backslash + punctuation is literal, in the
 		// escape colour (ocd: string.escape).
 		if c == '\\' && i+1 < len(rs) && strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", rs[i+1]) {
-			push(string(rs[i+1]), mdEscapeAttr)
+			push(string(rs[i+1]), mdPick(muted, mdEscapeAttr))
 			i += 2
 			continue
 		}
 		// Code span: no emphasis inside.
 		if c == '`' {
 			if j := indexRunes(rs, '`', i+1); j > 0 {
-				push(string(rs[i+1:j]), mdCodeAttr)
+				push(string(rs[i+1:j]), mdPick(muted, mdCodeAttr))
 				i = j + 1
 				continue
 			}
@@ -155,7 +169,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 		// Strikethrough.
 		if c == '~' && i+1 < len(rs) && rs[i+1] == '~' {
 			if j := indexRunesPair(rs, '~', '~', i+2); j > 0 {
-				inner, _ := parseInlineRange(string(rs[i+2:j]), withAttr(base, mdStrikeAttr))
+				inner, _ := parseInlineRange(string(rs[i+2:j]), withAttr(base, mdPick(muted, mdStrikeAttr)), muted)
 				spans = append(spans, inner...)
 				i = j + 2
 				continue
@@ -170,7 +184,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 			doubled := i+1 < len(rs) && rs[i+1] == c
 			if doubled {
 				if j := indexRunesPair(rs, c, c, i+2); j > 0 && j > i+2 {
-					inner, _ := parseInlineRange(string(rs[i+2:j]), withAttr(base, mdStrongAttr))
+					inner, _ := parseInlineRange(string(rs[i+2:j]), withAttr(base, mdPick(muted, mdStrongAttr)), muted)
 					spans = append(spans, inner...)
 					i = j + 2
 					continue
@@ -187,7 +201,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 				continue
 			}
 			if j := indexRuneSingle(rs, c, i+1); j > 0 && j > i+1 {
-				inner, _ := parseInlineRange(string(rs[i+1:j]), withAttr(base, mdEmphAttr))
+				inner, _ := parseInlineRange(string(rs[i+1:j]), withAttr(base, mdPick(muted, mdEmphAttr)), muted)
 				spans = append(spans, inner...)
 				i = j + 1
 				continue
@@ -198,7 +212,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 		}
 		// Image: like a link, showing the alt text.
 		if c == '!' && i+1 < len(rs) && rs[i+1] == '[' {
-			if sp, n := parseLink(rs, i+1, base); n > 0 {
+			if sp, n := parseLink(rs, i+1, base, muted); n > 0 {
 				spans = append(spans, sp...)
 				i += 1 + n
 				continue
@@ -211,7 +225,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 		// "(url)" in the link style (ocd shows both when
 		// concealed).
 		if c == '[' {
-			if sp, n := parseLink(rs, i, base); n > 0 {
+			if sp, n := parseLink(rs, i, base, muted); n > 0 {
 				spans = append(spans, sp...)
 				i += n
 				continue
@@ -225,7 +239,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 			if j := indexRunes(rs, '>', i+1); j > 0 {
 				inner := string(rs[i+1 : j])
 				if strings.HasPrefix(inner, "http://") || strings.HasPrefix(inner, "https://") {
-					push(inner, mdLinkTextAttr)
+					push(inner, mdPick(muted, mdLinkTextAttr))
 					i = j + 1
 					continue
 				}
@@ -240,7 +254,7 @@ func parseInlineRange(s string, base mdAttr) ([]mdSpan, int) {
 			for j < len(rs) && !strings.ContainsRune(" \t)]}>", rs[j]) {
 				j++
 			}
-			push(string(rs[i:j]), mdLinkTextAttr)
+			push(string(rs[i:j]), mdPick(muted, mdLinkTextAttr))
 			i = j
 			continue
 		}
@@ -316,7 +330,7 @@ func indexRuneSingle(rs []rune, want rune, from int) int {
 
 // parseLink parses "[label](url)" at rs[i] (rs[i] == '['). It returns
 // the spans and the runes consumed, or 0 when there is no link here.
-func parseLink(rs []rune, i int, base mdAttr) ([]mdSpan, int) {
+func parseLink(rs []rune, i int, base mdAttr, muted bool) ([]mdSpan, int) {
 	j := indexRunes(rs, ']', i+1)
 	if j < 0 || j+1 >= len(rs) || rs[j+1] != '(' {
 		return nil, 0
@@ -327,7 +341,13 @@ func parseLink(rs []rune, i int, base mdAttr) ([]mdSpan, int) {
 	}
 	label := string(rs[i+1 : j])
 	url := string(rs[j+2 : k])
-	inner, _ := parseInlineRange(label, withAttr(base, mdLinkTextAttr))
+	if muted {
+		// Thinking stays plain: the label renders as plain
+		// text and the URL is dropped entirely.
+		inner, _ := parseInlineRange(label, base, muted)
+		return append([]mdSpan{}, inner...), k - i + 1
+	}
+	inner, _ := parseInlineRange(label, withAttr(base, mdLinkTextAttr), muted)
 	spans := append([]mdSpan{}, inner...)
 	// ocd renders the link as "label (url)" with a space between
 	// the label and the URL, even though the source has none.
@@ -486,6 +506,17 @@ type mdListItem struct {
 // renderMarkdown renders markdown text to styled lines of at most
 // width cells (ocd ui/markdown.rs render, conceal=true).
 func renderMarkdown(text string, width int) []string {
+	return renderMarkdownMode(text, width, false)
+}
+
+// renderMarkdownMuted renders markdown the way ocd renders a
+// thinking body: every group forced to the muted foreground, no
+// links (the label stays, the URL goes).
+func renderMarkdownMuted(text string, width int) []string {
+	return renderMarkdownMode(text, width, true)
+}
+
+func renderMarkdownMode(text string, width int, muted bool) []string {
 	if width < 1 {
 		width = 1
 	}
@@ -493,11 +524,15 @@ func renderMarkdown(text string, width int) []string {
 	lines := strings.Split(text, "\n")
 	blocks := parseMdBlocks(lines)
 	var out []string
+	base := mdTextAttr
+	if muted {
+		base = mdMutedAttr
+	}
 	for i, b := range blocks {
 		if i > 0 {
 			out = append(out, "")
 		}
-		out = append(out, b.render(width, mdTextAttr)...)
+		out = append(out, b.render(width, base, muted)...)
 	}
 	return out
 }
@@ -704,14 +739,14 @@ func parseMdBlocks(lines []string) []mdBlock {
 
 // render renders one block to styled lines of at most width cells.
 // base is the surrounding style (the quote style inside quotes).
-func (b mdBlock) render(width int, base mdAttr) []string {
+func (b mdBlock) render(width int, base mdAttr, muted bool) []string {
 	switch b.kind {
 	case "heading":
-		attr := mdHeadingAttr
+		attr := mdPick(muted, mdHeadingAttr)
 		if b.level == 1 {
-			attr = mdHeading1Attr
+			attr = mdPick(muted, mdHeading1Attr)
 		}
-		out := wrapSpans(parseInline(b.text, attr), width)
+		out := wrapSpans(parseInline(b.text, attr, muted), width)
 		if b.underline != "" {
 			out = append(out, renderSpans([]mdSpan{{b.underline, attr}}))
 		}
@@ -722,11 +757,14 @@ func (b mdBlock) render(width int, base mdAttr) []string {
 			var spans []mdSpan
 			if b.lang == "" {
 				// Plain code: literal text, no inline markup.
-				spans = []mdSpan{{l, mdTextAttr}}
+				spans = []mdSpan{{l, base}}
 			} else {
 				for _, seg := range highlightLine(l, codeLang(b.lang)) {
 					fg := seg.fg
-					if fg == hlDefault {
+					if muted {
+						// Thinking stays plain: no syntax colours.
+						fg = fgMuted
+					} else if fg == hlDefault {
 						// ocd's code default is the markdown
 						// text colour, not white.
 						fg = mdTextColor
@@ -741,14 +779,14 @@ func (b mdBlock) render(width int, base mdAttr) []string {
 		}
 		return out
 	case "rule":
-		return []string{renderSpans([]mdSpan{{strings.Repeat("─", width), mdTextAttr}})}
+		return []string{renderSpans([]mdSpan{{strings.Repeat("─", width), base}})}
 	case "quote":
-		inner := renderMdBlocks(b.inner, width-2, mdQuoteAttr)
+		inner := renderMdBlocks(b.inner, width-2, mdPick(muted, mdQuoteAttr), muted)
 		if len(inner) == 0 {
 			inner = []string{""}
 		}
 		var out []string
-		bar := renderSpans([]mdSpan{{"│", mdAttr{fg: mdQuoteBarColor}}})
+		bar := renderSpans([]mdSpan{{"│", mdPick(muted, mdAttr{fg: mdQuoteBarColor})}})
 		for _, l := range inner {
 			if l == "" {
 				out = append(out, bar)
@@ -758,26 +796,26 @@ func (b mdBlock) render(width int, base mdAttr) []string {
 		}
 		return out
 	case "list":
-		return b.renderList(width)
+		return b.renderList(width, muted)
 	case "table":
-		return b.renderTable(width)
+		return b.renderTable(width, muted)
 	default: // para
 		var out []string
 		for _, l := range b.lines {
-			out = append(out, wrapSpans(parseInline(l, base), width)...)
+			out = append(out, wrapSpans(parseInline(l, base, muted), width)...)
 		}
 		return out
 	}
 }
 
 // renderMdBlocks renders blocks with one blank row between them.
-func renderMdBlocks(blocks []mdBlock, width int, base mdAttr) []string {
+func renderMdBlocks(blocks []mdBlock, width int, base mdAttr, muted bool) []string {
 	var out []string
 	for i, b := range blocks {
 		if i > 0 {
 			out = append(out, "")
 		}
-		out = append(out, b.render(width, base)...)
+		out = append(out, b.render(width, base, muted)...)
 	}
 	return out
 }
@@ -786,7 +824,7 @@ func renderMdBlocks(blocks []mdBlock, width int, base mdAttr) []string {
 // right-aligned numbers, then the task box), content in a second
 // column; a loose list puts a row between items and between an
 // item's blocks (ocd ui/markdown.rs list).
-func (b mdBlock) renderList(width int) []string {
+func (b mdBlock) renderList(width int, muted bool) []string {
 	// Marker width: numbers right-aligned on their right.
 	mw := 1
 	if len(b.items) > 0 && b.items[0].ordered {
@@ -822,13 +860,13 @@ func (b mdBlock) renderList(width int) []string {
 		}
 		label := number + task + " "
 		lw := lipgloss.Width(label)
-		content := renderMdBlocksGap(it.blocks, width-lw, mdTextAttr, gap)
+		content := renderMdBlocksGap(it.blocks, width-lw, mdPick(muted, mdTextAttr), gap, muted)
 		if len(content) == 0 {
 			content = []string{""}
 		}
 		for k, r := range content {
 			if k == 0 {
-				out = append(out, renderSpans([]mdSpan{{label, mdListAttr}})+r)
+				out = append(out, renderSpans([]mdSpan{{label, mdPick(muted, mdListAttr)}})+r)
 			} else if r == "" {
 				out = append(out, "")
 			} else {
@@ -840,7 +878,7 @@ func (b mdBlock) renderList(width int) []string {
 }
 
 // renderMdBlocksGap renders blocks with gap blank rows between them.
-func renderMdBlocksGap(blocks []mdBlock, width int, base mdAttr, gap int) []string {
+func renderMdBlocksGap(blocks []mdBlock, width int, base mdAttr, gap int, muted bool) []string {
 	var out []string
 	for i, b := range blocks {
 		if i > 0 {
@@ -848,7 +886,7 @@ func renderMdBlocksGap(blocks []mdBlock, width int, base mdAttr, gap int) []stri
 				out = append(out, "")
 			}
 		}
-		out = append(out, b.render(width, base)...)
+		out = append(out, b.render(width, base, muted)...)
 	}
 	return out
 }
@@ -856,7 +894,7 @@ func renderMdBlocksGap(blocks []mdBlock, width int, base mdAttr, gap int) []stri
 // renderTable renders a full-width grid table (ocd
 // ui/markdown.rs table): border.base borders, a header in the
 // heading style, columns aligned as the delimiter row says.
-func (b mdBlock) renderTable(width int) []string {
+func (b mdBlock) renderTable(width int, muted bool) []string {
 	cols := len(b.aligns)
 	if cols == 0 || len(b.rows) == 0 {
 		return nil
@@ -870,7 +908,7 @@ func (b mdBlock) renderTable(width int) []string {
 	for _, row := range b.rows {
 		for c := 0; c < cols && c < len(row); c++ {
 			w := 0
-			for _, l := range wrapSpans(parseInline(row[c], mdTextAttr), 1<<20) {
+			for _, l := range wrapSpans(parseInline(row[c], mdTextAttr, muted), 1<<20) {
 				if lipgloss.Width(l) > w {
 					w = lipgloss.Width(l)
 				}
@@ -907,7 +945,7 @@ func (b mdBlock) renderTable(width int) []string {
 		widths = allocateProportional(intrinsic, maxContent, 1+pad*2)
 	}
 	border := func(s string) string {
-		return renderSpans([]mdSpan{{s, mdBorderAttr}})
+		return renderSpans([]mdSpan{{s, mdPick(muted, mdBorderAttr)}})
 	}
 	rule := func(l, m, r string) string {
 		var sb strings.Builder
@@ -935,7 +973,7 @@ func (b mdBlock) renderTable(width int) []string {
 			if ri == 0 {
 				attr = mdHeadingAttr
 			}
-			laid = append(laid, wrapSpans(parseInline(cell, attr), widths[c]-pad*2))
+			laid = append(laid, wrapSpans(parseInline(cell, mdPick(muted, attr), muted), widths[c]-pad*2))
 		}
 		h := 1
 		for _, l := range laid {

@@ -35,7 +35,10 @@ package tui
 // it in a package-level map keyed by session id (e.session), which
 // is all the in-memory sessions have until SQLite lands.
 //
-// skill (opencode "skill"): loads a skill's SKILL.md by id.
+// skill (opencode "skill"): loads a skill's SKILL.md by id, or
+// lists the installed skills (id, description, source) when
+// called without an id — the model lists skills through this
+// tool, never through the shell.
 // Opencode discovers skills from .opencode/skills (project) and
 // ~/.config/opencode/skills (global); gopencode looks in
 // .gopencode/skills and ~/.gopencode/skills. Opencode also
@@ -198,18 +201,18 @@ func init() {
 		Type: "function",
 		Function: openai.ToolFunction{
 			Name: "skill",
-			Description: "Load a specialized skill's instructions and resources into the current conversation when the task at hand matches its description.\n\n" +
-				"Available skills are listed in the system prompt with their descriptions; call this tool when the task matches one of them. A skill's catalog line may show an argument hint (e.g. [lite|full|ultra|off]): use the skill's slash command with that argument to set a level; this tool itself takes only the id.\n\n" +
+			Description: "List the installed skills, or load one skill's instructions and resources into the current conversation when the task at hand matches its description.\n\n" +
+				"Call this tool with no id (or an empty id) to list the installed skills, with each skill's id, description and source — use this whenever the user asks what skills are available, instead of the shell: never list skills by running shell commands or reading the skills directories yourself.\n\n" +
+				"Available skills are also listed in the system prompt with their descriptions; call this tool with an id when the task matches one of them. A skill's catalog line may show an argument hint (e.g. [lite|full|ultra|off]): use the skill's slash command with that argument to set a level; this tool itself takes only the id.\n\n" +
 				"The skill ID must match an available skill or a skill explicitly referenced by the user.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id": map[string]any{
 						"type":        "string",
-						"description": "The ID of an available skill or a skill explicitly referenced by the user.",
+						"description": "The ID of an available skill or a skill explicitly referenced by the user. Omit it (or pass an empty string) to list the installed skills instead of loading one.",
 					},
 				},
-				"required": []string{"id"},
 			},
 			Strict: boolPtr(false),
 		},
@@ -865,7 +868,14 @@ func findSkill(workdir, id string) string {
 
 // handleSkill loads a skill's SKILL.md by id and returns its
 // content to the model (opencode's Skill.prepare returns the
-// directory and the prepared content). The frontmatter is stripped
+// directory and the prepared content). Called without an id (or
+// with an empty one) it instead lists the installed skills —
+// id, description and source per skill, via skillsListText
+// (skills.go), the same rendering /skills shows — so the model
+// can answer "what skills do you have" without reaching for
+// the shell. The list goes through the same permission gate as
+// a load (resource "list"), and a load keeps its gate on the
+// skill id. The frontmatter is stripped
 // (skills.go): the model gets the instructions only, plus the list
 // of references/ files with one line each, so it can read the one
 // that matters with the read tool. A missing skill is an error
@@ -880,7 +890,10 @@ func handleSkill(e *realToolExecutor, ctx context.Context, args json.RawMessage)
 		return "", fmt.Errorf("skill: could not parse arguments: %w", err)
 	}
 	if strings.TrimSpace(in.ID) == "" {
-		return "", fmt.Errorf("skill: missing \"id\"")
+		if err := e.checkPermission(ctx, "skill", "list"); err != nil {
+			return "", err
+		}
+		return skillsListText(e.workdir), nil
 	}
 	dir := findSkill(e.workdir, in.ID)
 	if dir == "" {

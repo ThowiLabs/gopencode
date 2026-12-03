@@ -575,7 +575,7 @@ func skillCatalogText(workdir string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Available skills — use the skill tool with the id when the task matches a skill's description (the skill's instructions load into the conversation):\n")
+	b.WriteString("Available skills — use the skill tool with the id when the task matches a skill's description (the skill's instructions load into the conversation); call the skill tool with no id to list the installed skills:\n")
 	for _, s := range skills {
 		desc := s.Description
 		if desc == "" {

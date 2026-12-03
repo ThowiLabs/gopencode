@@ -610,3 +610,133 @@ func TestSkillNotFoundListsAvailable(t *testing.T) {
 		t.Errorf("traversal skill id = %v, want a not-found error", err)
 	}
 }
+
+// --- skill list ------------------------------------------------------------
+
+// TestSkillListNoID: calling skill with no id (or an empty one)
+// lists the installed skills — id, description and source —
+// from every discovery directory, instead of erroring about a
+// missing id. This is the list operation the model uses when
+// asked what skills it has, instead of falling back to the
+// shell.
+func TestSkillListNoID(t *testing.T) {
+	workdir := t.TempDir()
+	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
+	cfg := isolateConfigDir(t)
+	home := filepath.Dir(cfg)
+	writeSkill(t, filepath.Join(cfg, "skills"), "deploy", "---\nname: deploy\ndescription: Ship it to production.\n---\n\n# Deploy\n\nShip it.\n")
+	writeSkill(t, filepath.Join(home, ".claude", "skills"), "review", "---\nname: review\ndescription: Review the diff carefully.\n---\n\n# Review\n\nCheck the diff.\n")
+	// The Claude Code skill lives under HOME/.claude/skills: HOME
+	// is the isolated config home, so configDir() and the claude
+	// discovery both land there.
+	exec := newRealToolExecutor(workdir, nil)
+	for _, args := range []string{`{}`, `{"id":""}`, `{"id":"  "}`} {
+		result, err := exec.Execute(context.Background(), openai.ToolCall{
+			Function: openai.FunctionCall{Name: "skill", Arguments: args},
+		})
+		if err != nil {
+			t.Fatalf("skill list %s = error: %v", args, err)
+		}
+		for _, want := range []string{
+			"ponytail", "desarrollador senior perezoso", "project",
+			"deploy", "Ship it to production.", "global",
+			"review", "Review the diff carefully.", "Claude Code",
+		} {
+			if !strings.Contains(result.Text, want) {
+				t.Errorf("skill list %s = %q, want it to contain %q", args, result.Text, want)
+			}
+		}
+	}
+	// Loading by id still works after the list change.
+	result, err := exec.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"deploy"}`},
+	})
+	if err != nil {
+		t.Fatalf("skill load after list = error: %v", err)
+	}
+	if !strings.Contains(result.Text, "Ship it.") {
+		t.Errorf("skill load after list = %q, want the SKILL.md body", result.Text)
+	}
+}
+
+// TestSkillListNoSkills: listing with nothing installed says so
+// instead of erroring.
+func TestSkillListNoSkills(t *testing.T) {
+	isolateConfigDir(t)
+	exec := newRealToolExecutor(t.TempDir(), nil)
+	result, err := exec.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{}`},
+	})
+	if err != nil {
+		t.Fatalf("skill list with none installed = error: %v", err)
+	}
+	if !strings.Contains(result.Text, "No skills installed yet") {
+		t.Errorf("skill list with none installed = %q, want the no-skills message", result.Text)
+	}
+}
+
+// TestSkillListPermissionDenied: the list goes through the same
+// permission gate as a load — a denying ask function blocks
+// both, and an allowing one lets both through.
+func TestSkillListPermissionDenied(t *testing.T) {
+	workdir := t.TempDir()
+	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "review", "# Review\n\nCheck the diff.\n")
+	isolateConfigDir(t)
+	deny := func(ctx context.Context, action, resource string) (string, error) {
+		return "reject", nil
+	}
+	exec := newRealToolExecutor(workdir, deny)
+	if _, err := exec.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{}`},
+	}); err == nil || !strings.Contains(err.Error(), "permission rejected") {
+		t.Errorf("denied skill list = %v, want a permission-rejected error", err)
+	}
+	if _, err := exec.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"review"}`},
+	}); err == nil || !strings.Contains(err.Error(), "permission rejected") {
+		t.Errorf("denied skill load = %v, want a permission-rejected error", err)
+	}
+	allow := func(ctx context.Context, action, resource string) (string, error) {
+		return "once", nil
+	}
+	execAllow := newRealToolExecutor(workdir, allow)
+	if _, err := execAllow.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{}`},
+	}); err != nil {
+		t.Errorf("allowed skill list = error: %v", err)
+	}
+	if _, err := execAllow.Execute(context.Background(), openai.ToolCall{
+		Function: openai.FunctionCall{Name: "skill", Arguments: `{"id":"review"}`},
+	}); err != nil {
+		t.Errorf("allowed skill load = error: %v", err)
+	}
+}
+
+// TestSkillToolDescriptionMentionsList: the declaration the model
+// sees tells it to call skill with no id to list skills, and
+// not to use the shell for that — and id is no longer required,
+// so a no-id call is a valid call.
+func TestSkillToolDescriptionMentionsList(t *testing.T) {
+	decls := registeredToolsForMode("build")
+	var skill openai.Tool
+	for _, d := range decls {
+		if d.Function.Name == "skill" {
+			skill = d
+		}
+	}
+	if skill.Function.Name == "" {
+		t.Fatal("skill tool not declared in build mode")
+	}
+	for _, want := range []string{"no id", "shell"} {
+		if !strings.Contains(skill.Function.Description, want) {
+			t.Errorf("skill description = %q, want it to mention %q", skill.Function.Description, want)
+		}
+	}
+	params, ok := skill.Function.Parameters.(map[string]any)
+	if !ok {
+		t.Fatalf("skill parameters = %#v, want a map", skill.Function.Parameters)
+	}
+	if req, _ := params["required"].([]string); len(req) != 0 {
+		t.Errorf("skill required parameters = %v, want none (id is optional: no id lists)", req)
+	}
+}

@@ -50,8 +50,9 @@ var skillsSeedFS embed.FS
 
 // skillsSeedVersion is the seed set's version: bump it when the
 // bundled skills change, so the next run installs only the ids
-// that are new (see ensureSkillsSeeded).
-const skillsSeedVersion = 1
+// that are new (see ensureSkillsSeeded). Version 2 adds the
+// gopencode self-knowledge skill to the ponytail set.
+const skillsSeedVersion = 2
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

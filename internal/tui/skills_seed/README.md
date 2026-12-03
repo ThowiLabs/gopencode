@@ -24,4 +24,9 @@ slash commands) and `LICENSE` were copied here. The plugin's
 README, AGENTS.md, MIGRACION-v2.md and plugin manifests were not.
 
 Skills: ponytail, ponytail-workflow, ponytail-audit,
-ponytail-review, ponytail-debt, ponytail-gain, ponytail-help.
+ponytail-review, ponytail-debt, ponytail-gain, ponytail-help, plus
+the gopencode self-knowledge skill (`skills/gopencode/`, written
+for this repo — not from ponytail-pro): the map of gopencode's own
+paths, config files and settings, including the rule that a
+skill's frontmatter `name` must match its directory exactly.
+Seed version 2 (the gopencode skill joined the set after v1).

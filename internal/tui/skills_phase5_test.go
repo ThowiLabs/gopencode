@@ -1,9 +1,10 @@
 package tui
 
 // Tests for Claude Code skills, phase 5: first-run seed install —
-// the 7 ponytail skills land in ~/.gopencode/skills once,
-// a deleted skill is never recreated, a version bump installs
-// only new ids, and existing files are never overwritten.
+// the 7 ponytail skills plus the gopencode self-knowledge skill
+// land in ~/.gopencode/skills once, a deleted skill is never
+// recreated, a version bump installs only new ids, and existing
+// files are never overwritten.
 
 import (
 	"encoding/json"
@@ -13,12 +14,23 @@ import (
 	"testing"
 )
 
+// wantSeedSkills is the seed set, sorted (seedSkillIDs sorts):
+// the gopencode self-knowledge skill first, then the 7 ponytail
+// skills.
 var wantSeedSkills = []string{
+	"gopencode",
 	"ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain",
 	"ponytail-help", "ponytail-review", "ponytail-workflow",
 }
 
-func TestEnsureSkillsSeededInstallsSeven(t *testing.T) {
+// wantSeedCommands is the seed command set: only the 7 ponytail
+// skills ship a slash command — the gopencode skill has none.
+var wantSeedCommands = []string{
+	"ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain",
+	"ponytail-help", "ponytail-review", "ponytail-workflow",
+}
+
+func TestEnsureSkillsSeededInstallsEight(t *testing.T) {
 	home, cfg := testHome(t)
 	_ = home
 	if err := ensureSkillsSeeded(); err != nil {
@@ -37,7 +49,7 @@ func TestEnsureSkillsSeededInstallsSeven(t *testing.T) {
 			t.Errorf("seed command %q not installed: %v", name, err)
 		}
 	}
-	// The settings record carries the version and all 7 ids.
+	// The settings record carries the version and all 8 ids.
 	mark, ok := loadSkillsSeedMark()
 	if !ok {
 		t.Fatal("no skillsSeeded record in settings.json")
@@ -46,20 +58,20 @@ func TestEnsureSkillsSeededInstallsSeven(t *testing.T) {
 		t.Errorf("seed mark version = %d, want %d", mark.Version, skillsSeedVersion)
 	}
 	if len(mark.Installed) != len(wantSeedSkills) {
-		t.Errorf("seed mark installed = %v, want the 7 seed ids", mark.Installed)
+		t.Errorf("seed mark installed = %v, want the 8 seed ids", mark.Installed)
 	}
 	// The installed skills are discoverable with the global
 	// source, and the seed commands are too.
 	infos := listSkillsInfo(t.TempDir())
 	if len(infos) != len(wantSeedSkills) {
-		t.Fatalf("listSkillsInfo after seed = %d skills, want 7", len(infos))
+		t.Fatalf("listSkillsInfo after seed = %d skills, want 8", len(infos))
 	}
 	for _, info := range infos {
 		if info.Source != "global" {
 			t.Errorf("seed skill %q source = %q, want global", info.ID, info.Source)
 		}
 	}
-	if cmds := loadPluginCommands(t.TempDir()); len(cmds) != len(wantSeedSkills) {
+	if cmds := loadPluginCommands(t.TempDir()); len(cmds) != len(wantSeedCommands) {
 		t.Errorf("loadPluginCommands after seed = %d, want 7", len(cmds))
 	}
 	// The license travels with the seed (attribution).
@@ -83,9 +95,12 @@ func TestEnsureSkillsSeededDoesNotRecreateDeleted(t *testing.T) {
 	if _, err := os.Stat(deleted); err == nil {
 		t.Error("deleted seed skill ponytail was recreated on the second run")
 	}
-	// The other six are still there, and the mark still lists
-	// all seven.
-	for _, id := range wantSeedSkills[1:] {
+	// The other seven are still there, and the mark still lists
+	// all eight.
+	for _, id := range wantSeedSkills {
+		if id == "ponytail" {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("seed skill %q disappeared: %v", id, err)
 		}
@@ -115,14 +130,17 @@ func TestEnsureSkillsSeededVersionBumpInstallsOnlyNew(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg, "skills", "ponytail", "SKILL.md")); err == nil {
 		t.Error("ponytail was reinstalled even though the old mark listed it (a deleted skill must stay deleted across a version bump)")
 	}
-	for _, id := range wantSeedSkills[1:] {
+	for _, id := range wantSeedSkills {
+		if id == "ponytail" {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(cfg, "skills", id, "SKILL.md")); err != nil {
 			t.Errorf("new seed skill %q not installed on bump: %v", id, err)
 		}
 	}
 	mark, _ := loadSkillsSeedMark()
 	if mark.Version != skillsSeedVersion || len(mark.Installed) != len(wantSeedSkills) {
-		t.Errorf("seed mark after bump = %+v, want version %d with all 7 ids", mark, skillsSeedVersion)
+		t.Errorf("seed mark after bump = %+v, want version %d with all 8 ids", mark, skillsSeedVersion)
 	}
 }
 

@@ -425,7 +425,8 @@ func installSkill(workdir, src, dest string) (string, error) {
 
 // runSkillSlash runs /skill: "install" copies a skill into the
 // global (or project) skills directory, and "seed" installs the
-// bundled default skills (the ponytail seed set) on demand —
+// bundled default skills (the ponytail seed set plus the
+// gopencode self-knowledge skill) on demand —
 // including any seed skill missing from disk — and reports what
 // was installed vs already present. Anything else prints the
 // usage.
@@ -449,7 +450,7 @@ func (m *Model) runSkillSlash(args []string) tea.Cmd {
 			body = msg
 		}
 	} else {
-		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
+		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set plus the gopencode self-knowledge skill) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
 	}
 	m.appendToSession(m.cur(), Message{Role: "system", Body: body})
 	m.resize()

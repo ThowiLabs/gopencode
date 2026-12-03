@@ -407,6 +407,83 @@ func TestMouseMiddleClickClosesTab(t *testing.T) {
 	}
 }
 
+// --- visible tab close mark (×) --------------------------------------------
+// ocd has no visible × on tabs; this is a deliberate addition beyond
+// ocd 1:1, ordered by the user.
+
+func TestTabCloseMarkRendered(t *testing.T) {
+	m := twoSessions(t)
+	view := stripANSI(render120x32(t, m))
+	strip := strings.Split(view, "\n")[0]
+	// One × per tab (two 32-wide tabs).
+	if got := strings.Count(strip, "×"); got != 2 {
+		t.Errorf("tab strip %q has %d × marks, want 2 (one per tab)", strip, got)
+	}
+	// The × sits at the right end of each tab: tab 0 at x 0..31,
+	// tab 1 at 32..63.
+	if kind, i := m.tabHit(30); kind != "close" || i != 0 {
+		t.Errorf("tabHit(30) = (%q, %d), want (\"close\", 0)", kind, i)
+	}
+	if kind, i := m.tabHit(31); kind != "close" || i != 0 {
+		t.Errorf("tabHit(31) = (%q, %d), want (\"close\", 0)", kind, i)
+	}
+	if kind, i := m.tabHit(29); kind != "tab" || i != 0 {
+		t.Errorf("tabHit(29) = (%q, %d), want (\"tab\", 0)", kind, i)
+	}
+	if kind, i := m.tabHit(62); kind != "close" || i != 1 {
+		t.Errorf("tabHit(62) = (%q, %d), want (\"close\", 1)", kind, i)
+	}
+	if kind, i := m.tabHit(40); kind != "tab" || i != 1 {
+		t.Errorf("tabHit(40) = (%q, %d), want (\"tab\", 1)", kind, i)
+	}
+}
+
+func TestMouseClickTabCloseX(t *testing.T) {
+	m := twoSessions(t)
+	// Click the × of tab 0 (x 30..31): the tab closes, the other
+	// stays, and the closed session is kept for Recently closed.
+	m = click(t, m, 31, 0)
+	if len(m.sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1 after clicking the ×", len(m.sessions))
+	}
+	if m.active != 0 {
+		t.Errorf("active = %d, want 0", m.active)
+	}
+	if len(m.closed) != 1 {
+		t.Errorf("closed = %d, want 1 (the closed tab is kept)", len(m.closed))
+	}
+	// Clicking the rest of a tab still switches to it, not close.
+	m = twoSessions(t)
+	m = click(t, m, 10, 0)
+	if len(m.sessions) != 2 || m.active != 0 {
+		t.Errorf("click on tab body: sessions = %d, active = %d, want 2, 0", len(m.sessions), m.active)
+	}
+}
+
+func TestMouseClickTabCloseXPressReleaseElsewhere(t *testing.T) {
+	m := twoSessions(t)
+	m = mouse(t, m, tea.MouseMsg{X: 31, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = mouse(t, m, tea.MouseMsg{X: 10, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	if len(m.sessions) != 2 {
+		t.Errorf("sessions = %d, want 2 (press on ×, release elsewhere must not close)", len(m.sessions))
+	}
+}
+
+func TestMouseClickTabCloseXOnlyTab(t *testing.T) {
+	m := New("/tmp/gopencode-work")
+	m.sessions[0].messages = sampleMessages()
+	m = size120x32(t, m)
+	// The only tab's × (x 30..31): at least one session always
+	// remains, so it is replaced by a fresh empty one.
+	m = click(t, m, 31, 0)
+	if len(m.sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1 after closing the only tab", len(m.sessions))
+	}
+	if m.sessions[0].title != "New session" {
+		t.Errorf("remaining tab title = %q, want a fresh \"New session\"", m.sessions[0].title)
+	}
+}
+
 func TestMouseRightClickTabMenu(t *testing.T) {
 	m := twoSessions(t)
 	m = mouse(t, m, tea.MouseMsg{X: 40, Y: 0, Button: tea.MouseButtonRight, Action: tea.MouseActionPress})

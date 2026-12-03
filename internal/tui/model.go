@@ -2348,15 +2348,39 @@ func (m Model) tabStripWithPlus(showPlus bool) string {
 
 // renderTab renders one tab of the given width: the indicator (2
 // cells + 1 space, empty when idle, a spinner while the session
-// runs), the title, padded to width. The selected tab is bold on
-// the raised background; an inactive tab is muted on the base
-// background. On the home strip (home=true) the selected tab is
+// runs), the title, padded to width, and a visible close mark
+// (" ×", the last 2 cells) that closes the tab on click. ocd has
+// NO visible close mark on its tabs (only middle-click / the tab
+// menu close them); the × is a deliberate addition beyond ocd 1:1,
+// ordered by the user. Tabs narrower than 6 cells have no room for
+// the mark and render without it (tabHit agrees). The selected tab
+// is bold on the raised background; an inactive tab is muted on the
+// base background. On the home strip (home=true) the selected tab is
 // ocd's "+" new-session tab (tabs.rs: the None item renders as a
 // "New session" tab whose indicator is " + "), so it shows that
 // indicator instead of the blank one.
 func (m Model) renderTab(s Session, width int, active, home bool) string {
-	title := truncateWidth(s.title, maxInt(0, width-3))
-	pad := raisedSpaces(maxInt(0, width-3-lipgloss.Width(title)))
+	if width < 6 {
+		// Too narrow for the close mark: the old layout.
+		title := truncateWidth(s.title, maxInt(0, width-3))
+		pad := raisedSpaces(maxInt(0, width-3-lipgloss.Width(title)))
+		if active {
+			ind := raisedSpaces(3)
+			if home {
+				ind = lipgloss.NewStyle().Foreground(tabPlus).Background(bgRaised).Render(" + ")
+			} else if s.running {
+				ind = lipgloss.NewStyle().Foreground(accent).Background(bgRaised).Render(m.spinnerGlyph()) + raisedSpaces(2)
+			}
+			return ind + lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(title) + pad
+		}
+		ind := "   "
+		if s.running {
+			ind = m.spinnerGlyph() + "  "
+		}
+		return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + title + strings.Repeat(" ", maxInt(0, width-3-lipgloss.Width(title))))
+	}
+	title := truncateWidth(s.title, maxInt(0, width-5))
+	pad := raisedSpaces(maxInt(0, width-5-lipgloss.Width(title)))
 	if active {
 		ind := raisedSpaces(3)
 		if home {
@@ -2366,13 +2390,14 @@ func (m Model) renderTab(s Session, width int, active, home bool) string {
 			// strip (ocd's tab pulse, same 80 ms frames).
 			ind = lipgloss.NewStyle().Foreground(accent).Background(bgRaised).Render(m.spinnerGlyph()) + raisedSpaces(2)
 		}
-		return ind + lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(title) + pad
+		return ind + lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(title) + pad +
+			lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(" ×")
 	}
 	ind := "   "
 	if s.running {
 		ind = m.spinnerGlyph() + "  "
 	}
-	return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + title + strings.Repeat(" ", maxInt(0, width-3-lipgloss.Width(title))))
+	return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + title + strings.Repeat(" ", maxInt(0, width-5-lipgloss.Width(title))) + " ×")
 }
 
 // statusStrip is ocd's busy strip: idle = one row, the "Jump to

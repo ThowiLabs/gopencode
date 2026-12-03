@@ -1272,9 +1272,13 @@ func TestHomeTabStripTwoSessions(t *testing.T) {
 		t.Errorf("tab strip %q has %d \" + \" indicators, want 1 (the selected tab)", strip, got)
 	}
 	// No trailing " + " new-tab button on home (the selected tab
-	// IS the new-session affordance): the row ends with a tab.
-	if got := strings.TrimRight(strip, " "); !strings.HasSuffix(got, "New session") {
-		t.Errorf("tab strip %q must end with a tab, not a trailing + button", strip)
+	// IS the new-session affordance): the row ends with a tab —
+	// with the tab's visible × close mark.
+	if got := strings.TrimRight(strip, " "); !strings.HasSuffix(got, "×") {
+		t.Errorf("tab strip %q must end with a tab's ×, not a trailing + button", strip)
+	}
+	if got := strings.Count(strip, "×"); got != 2 {
+		t.Errorf("tab strip %q has %d × marks, want 2 (one per tab)", strip, got)
 	}
 }
 

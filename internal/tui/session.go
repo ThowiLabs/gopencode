@@ -416,6 +416,8 @@ func (m Model) stripGeometry(showPlus bool) tabGeometry {
 }
 
 // tabHit maps a strip x coordinate to what was clicked: ("tab", i),
+// ("close", i) for the tab's visible × (the last 2 cells, " ×",
+// rendered by renderTab; clicking it closes the tab),
 // ("plus", -1), or ("none", -1). The strip's shape depends on the
 // view: the session view has the trailing " + ", the home strip
 // does not (ocd: show_plus is false when no session is current).
@@ -431,6 +433,9 @@ func (m Model) tabHit(x int) (string, int) {
 	cx := g.leftW
 	for k, wd := range g.widths {
 		if x >= cx && x < cx+wd {
+			if wd >= 6 && x >= cx+wd-2 {
+				return "close", g.start + k
+			}
 			return "tab", g.start + k
 		}
 		cx += wd

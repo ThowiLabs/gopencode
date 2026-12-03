@@ -33,7 +33,7 @@ import (
 // release for dialog rows and tabs).
 type mouseDown struct {
 	x, y   int
-	target string // "tab", "plus", "dialog", "slash", "mention", "tool", "tabmenu", "composer"
+	target string // "tab", "tabClose", "plus", "dialog", "slash", "mention", "tool", "tabmenu", "composer"
 	index  int    // tab index / dialog row / slash row / mention row / message index
 }
 
@@ -276,15 +276,17 @@ func (m Model) mousePress(msg tea.MouseMsg) Model {
 			switch kind {
 			case "tab":
 				m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "tab", index: i}
+			case "close":
+				m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "tabClose", index: i}
 			case "plus":
 				m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "plus", index: -1}
 			}
 		case tea.MouseButtonMiddle:
-			if kind == "tab" {
+			if kind == "tab" || kind == "close" {
 				m.closeSession(i)
 			}
 		case tea.MouseButtonRight:
-			if kind == "tab" {
+			if kind == "tab" || kind == "close" {
 				m.tabMenu = &tabMenu{x: msg.X, y: msg.Y + 1, session: i, sel: -1}
 			} else {
 				m.tabMenu = &tabMenu{x: msg.X, y: msg.Y + 1, session: -1, sel: -1}
@@ -377,6 +379,14 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 	case "tab":
 		if kind, i := m.tabHit(msg.X); kind == "tab" && i == dn.index {
 			m.switchSessionIndex(i)
+		}
+	case "tabClose":
+		// Press and release on the same tab's × closes it
+		// (closeSession, the same path as middle-click and the
+		// tab menu's Close); pressing the × and releasing
+		// elsewhere does nothing.
+		if kind, i := m.tabHit(msg.X); kind == "close" && i == dn.index {
+			m.closeSession(i)
 		}
 	case "plus":
 		if kind, _ := m.tabHit(msg.X); kind == "plus" {

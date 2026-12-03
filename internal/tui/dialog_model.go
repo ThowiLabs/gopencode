@@ -653,10 +653,12 @@ func (m *Model) runAction(action string) tea.Cmd {
 		m.closeDialog()
 	case strings.HasPrefix(action, "diff-source:"):
 		// The diff source select: switch the viewer's mode
-		// (ocd diff_source_selected). The sample files stay the
-		// same; only the header label changes.
+		// (ocd diff_source_selected). setDiffSource also swaps
+		// the file set: the git sources show the branch diff,
+		// "Last turn" shows the previous turn's files rebuilt
+		// from the messages.
 		if m.diff != nil {
-			m.diff.mode = strings.TrimPrefix(action, "diff-source:")
+			m.setDiffSource(strings.TrimPrefix(action, "diff-source:"))
 		}
 		m.closeDialog()
 	case strings.HasPrefix(action, "toggle-module:"):

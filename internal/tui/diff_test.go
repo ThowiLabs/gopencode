@@ -581,6 +581,236 @@ func TestDiffViewerCompact(t *testing.T) {
 	}
 }
 
+// --- live-diff phase 4: /diff per turn ------------------------------------
+
+// lastTurnMessages builds a session with an earlier turn (one edit,
+// must be ignored) and a last turn with 2 edits + 1 write, plus a
+// read row and a failed edit row (both must be ignored).
+func lastTurnMessages() []Message {
+	oldBlock := ".old-a { color: red; }\n.old-b { color: orange; }\n.old-c { color: yellow; }\n.old-d { color: green; }\n.old-e { color: blue; }\n.old-f { color: indigo; }\n.old-g { color: violet; }\n.old-h { color: gray; }"
+	newBlock := ".new-a { color: crimson; }\n.new-b { color: coral; }\n.new-c { color: gold; }\n.new-d { color: lime; }\n.new-e { color: skyblue; }\n.new-f { color: purple; }\n.new-g { color: magenta; }\n.new-h { color: silver; }"
+	hello := "<!DOCTYPE html>\n<html>\n<head>\n<title>Hello</title>\n</head>\n<body>\n<h1>Hello, world</h1>\n<p>A new page.</p>\n<p>Twelve lines, all new.</p>\n<p>That makes twelve.</p>\n</body>\n</html>\n"
+	return []Message{
+		{Role: "user", Body: "earlier turn"},
+		{Role: "tool", Title: "edit", Body: "old.html",
+			Patch: buildUnifiedDiff("a\nb\n", "a\nB\n", 1, 1, 3)},
+		{Role: "user", Body: "Cambia los colores y crea hello.html"},
+		{Role: "assistant", Body: "Listo."},
+		{Role: "tool", Title: "read", Body: "page.html", Detail: "(24 lines)"},
+		{Role: "tool", Title: "edit", Body: "page.html",
+			Patch: buildUnifiedDiff(oldBlock, newBlock, 1, 1, 3)},
+		{Role: "tool", Title: "edit", Body: "landing.html",
+			Patch: buildUnifiedDiff("<div>floaty</div>\n", "<div>drift</div>\n", 1, 1, 3)},
+		{Role: "tool", Title: "edit", Body: "broken.html", failed: true,
+			Detail: "oldString not found",
+			Patch: buildUnifiedDiff("x\n", "y\n", 1, 1, 3)},
+		{Role: "tool", Title: "write", Body: "hello.html",
+			Detail: "Created file successfully: hello.html (123 bytes)",
+			Patch:  buildUnifiedDiff("", hello, 1, 1, 3)},
+	}
+}
+
+// TestLastTurnDiffFiles checks the phase 4 source: 2 edits + 1
+// write in the last turn become 3 cards with their +N -M; the
+// earlier turn's edit, the read row and the failed edit are
+// ignored; the new file is "added", the edits "modified".
+func TestLastTurnDiffFiles(t *testing.T) {
+	files := lastTurnDiffFiles(lastTurnMessages())
+	if len(files) != 3 {
+		t.Fatalf("lastTurnDiffFiles = %d files, want 3", len(files))
+	}
+	want := []struct {
+		path, status string
+		add, del     int
+	}{
+		{"page.html", "modified", 8, 8},
+		{"landing.html", "modified", 1, 1},
+		{"hello.html", "added", 12, 0},
+	}
+	for i, w := range want {
+		f := files[i]
+		if f.path != w.path || f.status != w.status || f.additions != w.add || f.deletions != w.del {
+			t.Errorf("file %d = %+v, want path %q status %q +%d -%d",
+				i, f, w.path, w.status, w.add, w.del)
+		}
+		if !strings.Contains(f.patch, "@@") {
+			t.Errorf("file %d patch = %q, want hunks", i, f.patch)
+		}
+	}
+}
+
+// TestLastTurnDiffFilesMergesSameFile checks two edits to the same
+// path in one turn merge into a single card with summed counts
+// and both hunks.
+func TestLastTurnDiffFilesMergesSameFile(t *testing.T) {
+	msgs := []Message{
+		{Role: "user", Body: "edit twice"},
+		{Role: "tool", Title: "edit", Body: "a.html",
+			Patch: buildUnifiedDiff("one\n", "ONE\n", 1, 1, 3)},
+		{Role: "tool", Title: "edit", Body: "a.html",
+			Patch: buildUnifiedDiff("two\n", "TWO\n", 5, 5, 3)},
+		{Role: "tool", Title: "patch", Files: []diffFile{
+			{path: "b.html", status: "modified",
+				patch: buildUnifiedDiff("x\n", "y\n", 1, 1, 3)},
+		}},
+		{Role: "tool", Title: "patch", Files: []diffFile{
+			{path: "b.html", status: "modified",
+				patch: buildUnifiedDiff("p\n", "q\n", 9, 9, 3)},
+		}},
+	}
+	files := lastTurnDiffFiles(msgs)
+	if len(files) != 2 {
+		t.Fatalf("lastTurnDiffFiles = %d files, want 2 (a.html + b.html)", len(files))
+	}
+	if files[0].path != "a.html" || files[0].additions != 2 || files[0].deletions != 2 {
+		t.Errorf("a.html = %+v, want +2 -2 merged", files[0])
+	}
+	if got := strings.Count(files[0].patch, "@@ -"); got != 2 {
+		t.Errorf("a.html patch has %d hunks, want 2", got)
+	}
+	if files[1].path != "b.html" || files[1].additions != 2 || files[1].deletions != 2 {
+		t.Errorf("b.html = %+v, want +2 -2 merged from the two patch rows", files[1])
+	}
+}
+
+// TestLastTurnDiffFilesEmpty checks the fallbacks: no messages, a
+// turn with no file changes, and only an earlier turn leave the
+// source empty (the viewer then opens the git diff instead).
+func TestLastTurnDiffFilesEmpty(t *testing.T) {
+	if got := lastTurnDiffFiles(nil); len(got) != 0 {
+		t.Errorf("no messages = %d files, want 0", len(got))
+	}
+	msgs := []Message{
+		{Role: "user", Body: "just read"},
+		{Role: "tool", Title: "read", Body: "README.md", Detail: "(10 lines)"},
+		{Role: "tool", Title: "bash", Body: "go test ./...", Detail: "ok"},
+	}
+	if got := lastTurnDiffFiles(msgs); len(got) != 0 {
+		t.Errorf("read/bash turn = %d files, want 0", len(got))
+	}
+	// A write with no patch (old persisted row) is not a change
+	// the viewer can show.
+	msgs = append(msgs,
+		Message{Role: "user", Body: "write again"},
+		Message{Role: "tool", Title: "write", Body: "x.html", Detail: "Wrote file successfully: x.html (3 bytes)"},
+	)
+	if got := lastTurnDiffFiles(msgs); len(got) != 0 {
+		t.Errorf("patch-less write = %d files, want 0", len(got))
+	}
+}
+
+// TestDiffViewerLastTurnSource checks /diff after a turn with file
+// changes: the viewer opens on "Last turn" with the 3 cards and
+// their counts (no "vs main" base), and the source dialog switches
+// back to the git diff and back to the last turn.
+func TestDiffViewerLastTurnSource(t *testing.T) {
+	m := New("/tmp/gopencode-work")
+	m = size120x32(t, m)
+	m.cur().messages = lastTurnMessages()
+	m.openDiff()
+	if m.diff == nil {
+		t.Fatal("openDiff must set the viewer")
+	}
+	if m.diff.mode != diffSourceLastTurn {
+		t.Errorf("diff mode = %q, want %q", m.diff.mode, diffSourceLastTurn)
+	}
+	if len(m.diff.files) != 3 {
+		t.Fatalf("viewer files = %d, want 3", len(m.diff.files))
+	}
+	view := stripANSI(m.View())
+	for _, want := range []string{
+		"Last turn", "0/3",
+		"page.html", "landing.html", "hello.html",
+		"+8 -8",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("viewer missing %q", want)
+		}
+	}
+	if strings.Contains(view, "vs main") {
+		t.Error("Last turn header must not show a git base")
+	}
+	// The source dialog lists Last turn; picking All switches to
+	// the git diff (5 sample files), picking Last turn restores
+	// the 3 turn files.
+	// The source dialog opens with the selection on the current
+	// source (Last turn, row 3); one Down wraps to All (row 0).
+	m = typeText(t, m, "d")
+	if m.dialog.kind != dialogDiffSource {
+		t.Fatalf("dialog kind = %v after d, want dialogDiffSource", m.dialog.kind)
+	}
+	view = stripANSI(m.View())
+	if !strings.Contains(view, "Last turn") || !strings.Contains(view, "previous turn") {
+		t.Error("source dialog must list the Last turn source")
+	}
+	m = press(t, m, tea.KeyDown)
+	m = press(t, m, tea.KeyEnter) // wraps to All (branch)
+	if m.diff.mode != "branch" {
+		t.Errorf("diff mode = %q after picking All, want \"branch\"", m.diff.mode)
+	}
+	if len(m.diff.files) != 5 {
+		t.Errorf("git source files = %d, want 5 sample files", len(m.diff.files))
+	}
+	view = stripANSI(m.View())
+	if !strings.Contains(view, "All · vs main") {
+		t.Error("viewer header must read \"All · vs main\" after switching to git")
+	}
+	m = typeText(t, m, "d")
+	m = press(t, m, tea.KeyDown)
+	m = press(t, m, tea.KeyDown)
+	m = press(t, m, tea.KeyDown)
+	m = press(t, m, tea.KeyEnter) // sel 3 = Last turn
+	if m.diff.mode != diffSourceLastTurn {
+		t.Errorf("diff mode = %q after picking Last turn, want %q", m.diff.mode, diffSourceLastTurn)
+	}
+	if len(m.diff.files) != 3 {
+		t.Errorf("Last turn files = %d after switching back, want 3", len(m.diff.files))
+	}
+}
+
+// TestDiffViewerLastTurnNoGitRepo checks the phase 4 source needs
+// no git: in a working directory without a .git, /diff still opens
+// on the last turn's files.
+func TestDiffViewerLastTurnNoGitRepo(t *testing.T) {
+	dir := t.TempDir() // no .git in it; the source reads no repo
+	t.Chdir(dir)
+	m := New(dir)
+	m = size120x32(t, m)
+	m.cur().messages = lastTurnMessages()
+	m.openDiff()
+	if m.diff == nil {
+		t.Fatal("openDiff must set the viewer")
+	}
+	if m.diff.mode != diffSourceLastTurn {
+		t.Errorf("diff mode = %q in a non-git dir, want %q", m.diff.mode, diffSourceLastTurn)
+	}
+	if len(m.diff.files) != 3 {
+		t.Errorf("viewer files = %d in a non-git dir, want 3", len(m.diff.files))
+	}
+}
+
+// TestDiffViewerNoLastTurnFallsBackToGit checks a turn without
+// file changes opens the git viewer exactly as before.
+func TestDiffViewerNoLastTurnFallsBackToGit(t *testing.T) {
+	m := New("/tmp/gopencode-work")
+	m = size120x32(t, m)
+	m.cur().messages = []Message{
+		{Role: "user", Body: "just read"},
+		{Role: "tool", Title: "read", Body: "README.md", Detail: "(10 lines)"},
+	}
+	m.openDiff()
+	if m.diff.mode != "branch" {
+		t.Errorf("diff mode = %q after a no-change turn, want \"branch\"", m.diff.mode)
+	}
+	if len(m.diff.files) != 5 {
+		t.Errorf("viewer files = %d, want 5 sample (git) files", len(m.diff.files))
+	}
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "All · vs main") {
+		t.Error("viewer header must read \"All · vs main\" after a no-change turn")
+	}
+}
+
 // --- piece 7: full output (collapse + expand) ------------------------------
 
 // TestDiffCollapseShell checks the collapsed shell preview (ocd

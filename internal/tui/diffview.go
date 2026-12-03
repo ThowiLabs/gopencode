@@ -68,7 +68,109 @@ func (m *Model) openDiff() {
 		returnTo = "session"
 	}
 	m.diff = newDiffViewer(returnTo)
+	// Live-diff phase 4: the viewer opens on the last turn when
+	// it touched files, and on the git diff (as before) when it
+	// did not.
+	if files := lastTurnDiffFiles(m.cur().messages); len(files) > 0 {
+		m.diff.mode = diffSourceLastTurn
+		m.diff.files = files
+	}
 	m.closeDialog()
+}
+
+// diffSourceLastTurn is the /diff source for the previous turn
+// (live-diff phase 4): the edit/write/patch rows of the last turn,
+// rebuilt from the Patch/Files already persisted on the messages —
+// never from git, so it works in a working directory with no repo
+// at all. A turn starts after the last user message; a slash
+// command like /diff is never appended as a user message, so
+// opening the viewer cannot empty its own source.
+const diffSourceLastTurn = "lastturn"
+
+// lastTurnDiffFiles collects the last turn's changed files as
+// viewer cards, one per path, with +N -M from the rows' diffs.
+// Rows of an earlier turn are ignored (everything before the last
+// user message); pending or failed rows never ran, so they carry
+// no diff; read/bash rows touch no file. Two rows touching the
+// same path merge into one card: their patches concatenate (every
+// patch is hunks only, built by buildUnifiedDiff) and their
+// counts add up.
+func lastTurnDiffFiles(messages []Message) []diffFile {
+	start := 0
+	for i, msg := range messages {
+		if msg.Role == "user" {
+			start = i + 1
+		}
+	}
+	var out []diffFile
+	byPath := map[string]int{}
+	merge := func(path, status, patch string) {
+		path = strings.TrimSpace(path)
+		if path == "" || strings.TrimSpace(patch) == "" {
+			return
+		}
+		add, del := diffCounts(patch)
+		if i, ok := byPath[path]; ok {
+			f := &out[i]
+			// The net status wins: created (or deleted) in
+			// the turn beats merely modified.
+			if status == "added" || status == "deleted" {
+				f.status = status
+			}
+			f.patch = strings.TrimRight(f.patch, "\n") + "\n" + strings.TrimLeft(patch, "\n")
+			f.additions += add
+			f.deletions += del
+			return
+		}
+		byPath[path] = len(out)
+		out = append(out, diffFile{path: path, status: status, patch: patch, additions: add, deletions: del})
+	}
+	for _, msg := range messages[start:] {
+		if msg.Role != "tool" || msg.pending || msg.failed {
+			continue
+		}
+		switch msg.Title {
+		case "edit":
+			merge(msg.Body, "modified", msg.Patch)
+		case "write":
+			// handleWrite reports "Created file
+			// successfully" for a new file and "Wrote file
+			// successfully" for an overwrite; the Detail
+			// is that result text.
+			status := "modified"
+			if strings.HasPrefix(msg.Detail, "Created") {
+				status = "added"
+			}
+			merge(msg.Body, status, msg.Patch)
+		case "patch":
+			for _, f := range msg.Files {
+				merge(f.path, f.status, f.patch)
+			}
+		}
+	}
+	return out
+}
+
+// setDiffSource switches the viewer to a source (ocd
+// diff_source_selected): the git sources show the branch diff, the
+// Last turn source shows the previous turn's files rebuilt from
+// the messages (lastTurnDiffFiles). The file set changes with the
+// source, so the reviewed marks, selection and scroll reset with
+// it.
+func (m *Model) setDiffSource(mode string) {
+	if m.diff == nil {
+		return
+	}
+	m.diff.mode = mode
+	if mode == diffSourceLastTurn {
+		m.diff.files = lastTurnDiffFiles(m.cur().messages)
+	} else {
+		m.diff.files = sampleDiffFiles()
+	}
+	m.diff.reviewed = map[string]bool{}
+	m.diff.selected = -1
+	m.diff.scroll = 0
+	m.diff.exhausted = -1
 }
 
 func (m *Model) closeDiff() {
@@ -153,6 +255,8 @@ func diffSourceLabel(mode string) (string, string) {
 		return "Committed", "Branch commits only"
 	case "working":
 		return "Uncommitted", "Local changes only"
+	case diffSourceLastTurn:
+		return "Last turn", "Changes from the previous turn"
 	default:
 		return "All", "Branch + local changes"
 	}
@@ -160,10 +264,25 @@ func diffSourceLabel(mode string) (string, string) {
 
 // diffDetail is ocd diffview::diff_detail for the header.
 func (m *Model) diffDetail() string {
+	// The Last turn source has no base to diff against.
+	if m.diff.mode == diffSourceLastTurn {
+		return ""
+	}
 	if m.diff.mode == "working" {
 		return "vs HEAD"
 	}
 	return "vs " + strings.TrimPrefix(strings.TrimPrefix(m.diff.base, "refs/heads/"), "refs/remotes/")
+}
+
+// diffHeaderText is the viewer header: the source label, plus the
+// base ("vs main" / "vs HEAD") for the git sources. The Last turn
+// source shows the label alone.
+func (m *Model) diffHeaderText() string {
+	label, _ := diffSourceLabel(m.diff.mode)
+	if detail := m.diffDetail(); detail != "" {
+		return label + " · " + detail
+	}
+	return label
 }
 
 // diffVisibleFiles is ocd diffview::visible_files.
@@ -386,9 +505,8 @@ func (m *Model) renderDiffView() []string {
 			right = w - 1
 		}
 		label, _ := diffSourceLabel(d.mode)
-		detail := m.diffDetail()
 		count := itoa(len(d.reviewed)) + "/" + itoa(len(d.files))
-		segs := label + " · " + detail
+		segs := m.diffHeaderText()
 		room := right - x - len(count) - 1
 		if room < 0 {
 			room = 0
@@ -575,7 +693,6 @@ func (m *Model) renderDiffTree(rows []string, l diffLayout) {
 		return
 	}
 	label, _ := diffSourceLabel(d.mode)
-	detail := m.diffDetail()
 	count := itoa(len(d.reviewed)) + "/" + itoa(len(d.files))
 	// Header row.
 	{
@@ -584,7 +701,7 @@ func (m *Model) renderDiffTree(rows []string, l diffLayout) {
 		for len(row) < w {
 			row = append(row, cell{ch: ' ', fg: rgbOf(8, 8, 8), bg: colorOf(diffBG)})
 		}
-		segs := label + " · " + detail
+		segs := m.diffHeaderText()
 		room := innerW - len(count) - 1
 		if room < 0 {
 			room = 0
@@ -1159,10 +1276,13 @@ func (m *Model) diffHelpTop() int {
 
 // diffSourceDialog builds the "Diff source" select dialog (ocd
 // open_diff_source, without the Base row: stage 1 offers the three
-// sources; the branch picker is not implemented yet).
+// git sources; the branch picker is not implemented yet). The
+// fourth row is the live-diff phase 4 source: the previous turn's
+// changes, rebuilt from the messages instead of git.
 func (m *Model) diffSourceDialog() *listDialog {
-	modes := []string{"branch", "committed", "working"}
+	modes := []string{"branch", "committed", "working", diffSourceLastTurn}
 	var rows []dialogRow
+	var lines []listLine
 	for _, mode := range modes {
 		label, desc := diffSourceLabel(mode)
 		padded := label
@@ -1176,10 +1296,11 @@ func (m *Model) diffSourceDialog() *listDialog {
 			marker:       mode == m.diff.mode,
 			action:       "diff-source:" + mode,
 		})
+		lines = append(lines, listLine{kind: lineItem, row: rows[len(rows)-1]})
 	}
 	return &listDialog{
 		title: "Diff source", titleWhite: true, headerRight: "esc", indent: 4,
-		list:          []listLine{{kind: lineItem, row: rows[0]}, {kind: lineItem, row: rows[1]}, {kind: lineItem, row: rows[2]}},
+		list:          lines,
 		trailingBlank: true,
 	}
 }

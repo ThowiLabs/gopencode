@@ -1306,18 +1306,43 @@ func (m *Model) deltaAssistant(s *Session) *Message {
 	return streamingAssistant(s)
 }
 
+// liveThinkingIndex returns the position of the session's
+// thinking message of the current round, or -1 when there is
+// none live: the last message when it is an expanded thinking
+// message, or the expanded thinking immediately before the
+// streaming assistant. Providers may deliver text before
+// reasoning (CommandCode alpha with deepseek-v4-flash), so the
+// thinking sits before the answer instead of after it — it is
+// still the current round's thinking. A collapsed one belongs
+// to an earlier round, and reasoning after a tool row starts a
+// new one, so the transcript stays chronological.
+func liveThinkingIndex(s *Session) int {
+	n := len(s.messages)
+	if n == 0 {
+		return -1
+	}
+	if s.messages[n-1].Role == "thinking" && s.messages[n-1].expanded {
+		return n - 1
+	}
+	if n >= 2 {
+		asst := &s.messages[n-1]
+		th := &s.messages[n-2]
+		if asst.Role == "assistant" && len(asst.toolCalls) == 0 && th.Role == "thinking" && th.expanded {
+			return n - 2
+		}
+	}
+	return -1
+}
+
 // liveThinkingMessage returns the session's thinking message
 // of the current round: the last message, when it is a thinking
-// message still expanded (live). A collapsed one belongs to an
-// earlier round, and reasoning after a tool row starts a new
-// one, so the transcript stays chronological.
+// message still expanded (live), or the one just before the
+// streaming assistant. A collapsed one belongs to an earlier
+// round, and reasoning after a tool row starts a new one, so
+// the transcript stays chronological.
 func liveThinkingMessage(s *Session) *Message {
-	if len(s.messages) == 0 {
-		return nil
-	}
-	m := &s.messages[len(s.messages)-1]
-	if m.Role == "thinking" && m.expanded {
-		return m
+	if idx := liveThinkingIndex(s); idx >= 0 {
+		return &s.messages[idx]
 	}
 	return nil
 }
@@ -1459,6 +1484,41 @@ func (m *Model) appendToSession(s *Session, msg Message) {
 	}
 }
 
+// insertThinkingBeforeStreamingAssistant inserts a thinking
+// message immediately before the streaming assistant message
+// of the current round, and reports whether it did. Providers
+// may deliver text before reasoning (CommandCode alpha with
+// deepseek-v4-flash): the text already opened the assistant
+// message, so appending the thinking would put it AFTER the
+// answer. ocd renders a message's reasoning parts before its
+// text parts — think first, answer after. It only applies when
+// the assistant is the last message and carries no tool calls
+// yet: with tool rows after it, the reasoning belongs to the
+// next round and is appended chronologically instead.
+func (m *Model) insertThinkingBeforeStreamingAssistant(s *Session, msg Message) bool {
+	asst := streamingAssistant(s)
+	if asst == nil || len(asst.toolCalls) != 0 {
+		return false
+	}
+	idx := -1
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if &s.messages[i] == asst {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || idx != len(s.messages)-1 {
+		return false
+	}
+	s.messages = append(s.messages, Message{})
+	copy(s.messages[idx+1:], s.messages[idx:])
+	s.messages[idx] = msg
+	if m.cur() == s {
+		m.refresh()
+	}
+	return true
+}
+
 // deltaCoalesceWindow is the minimum gap between transcript
 // re-renders while streaming: deltas inside the window share one
 // render, so a burst of deltas costs one refresh instead of one
@@ -1555,13 +1615,21 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// current round's thinking message — a new one when
 		// there is none live (a collapsed one belongs to an
 		// earlier round, reasoning after a tool row starts a
-		// new one). The strip shows "Thinking…" while it
+		// new one). A new thinking goes immediately BEFORE
+		// the streaming assistant of the round, not at the
+		// end: providers may deliver text before reasoning,
+		// and the text already opened the assistant message,
+		// so appending would put the thinking AFTER the
+		// answer. The strip shows "Thinking…" while it
 		// arrives, with no stale tool title left over.
 		if ev.text != "" {
 			if live := liveThinkingMessage(s); live != nil {
 				live.Body += ev.text
 			} else {
-				m.appendToSession(s, Message{Role: "thinking", Body: ev.text, expanded: true, thinkStarted: time.Now()})
+				msg := Message{Role: "thinking", Body: ev.text, expanded: true, thinkStarted: time.Now()}
+				if !m.insertThinkingBeforeStreamingAssistant(s, msg) {
+					m.appendToSession(s, msg)
+				}
 			}
 		}
 		s.busyPhase = "thinking"
@@ -1705,9 +1773,12 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// A failed attempt's thinking is stale: the retry
 		// restarts the reply from scratch, so the live
 		// thinking row goes with the partial text instead of
-		// keeping a dead monologue.
-		if n := len(s.messages); n > 0 && s.messages[n-1].Role == "thinking" && s.messages[n-1].expanded {
-			s.messages = s.messages[:n-1]
+		// keeping a dead monologue. It is the last message,
+		// or the one just before the streaming assistant
+		// (reasoning may arrive after the first text, so the
+		// thinking sits before the answer).
+		if idx := liveThinkingIndex(s); idx >= 0 {
+			s.messages = append(s.messages[:idx], s.messages[idx+1:]...)
 		}
 		s.busyPhase = "retrying"
 		s.busyRetryAt = ev.retryAt

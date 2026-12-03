@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ThowiLabs/gopencode/internal/openai"
@@ -64,6 +65,191 @@ func TestLiveThinkingMessageAccumulatesAndCollapses(t *testing.T) {
 		if strings.Contains(msg.Content, "landing page.") {
 			t.Errorf("history carries the reasoning text in a %q message, want it only as replay state", msg.Role)
 		}
+	}
+}
+
+// --- thinking order (text before reasoning) ------------------------------
+
+// indexOfRole returns the position of the first message with the
+// given role at or after start, or -1.
+func indexOfRole(s *Session, role string, start int) int {
+	for i := start; i < len(s.messages); i++ {
+		if s.messages[i].Role == role {
+			return i
+		}
+	}
+	return -1
+}
+
+// lastIndexOfRole returns the position of the last message with
+// the given role, or -1.
+func lastIndexOfRole(s *Session, role string) int {
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if s.messages[i].Role == role {
+			return i
+		}
+	}
+	return -1
+}
+
+// countRoleIn counts the messages with the given role.
+func countRoleIn(s *Session, role string) int {
+	n := 0
+	for i := range s.messages {
+		if s.messages[i].Role == role {
+			n++
+		}
+	}
+	return n
+}
+
+// TestThinkingInsertedBeforeAnswerWhenTextComesFirst: the
+// thinking-order bug (screenshot 377) — a provider that streams
+// text before reasoning (CommandCode alpha, deepseek-v4-flash):
+// the answer must not render above the thinking. The thinking
+// goes immediately BEFORE the streaming assistant message, the
+// later reasoning deltas append to it, and the first text after
+// the reasoning ends its duration.
+func TestThinkingInsertedBeforeAnswerWhenTextComesFirst(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Hola"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	ev := func(kind, text string) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, text: text}
+	}
+	m.handleAgentEvent(ev("delta", "¡Hola! "))
+	m.handleAgentEvent(ev("reasoning", "The user asks what I can do. "))
+	m.handleAgentEvent(ev("reasoning", "Simple answer."))
+	s = m.cur()
+	th := indexOfRole(s, "thinking", 0)
+	asst := indexOfRole(s, "assistant", 0)
+	if th < 0 {
+		t.Fatal("no thinking message after the reasoning events")
+	}
+	if th > asst {
+		t.Errorf("thinking at %d, assistant at %d: the thinking renders BELOW the answer", th, asst)
+	}
+	if s.messages[th].Body != "The user asks what I can do. Simple answer." {
+		t.Errorf("thinking body = %q, want the accumulated reasoning", s.messages[th].Body)
+	}
+	if s.messages[asst].Body != "¡Hola! " {
+		t.Errorf("assistant body = %q, want the text that arrived first", s.messages[asst].Body)
+	}
+	if n := countRoleIn(s, "thinking"); n != 1 {
+		t.Errorf("thinking messages = %d, want 1 (later deltas append to the same one)", n)
+	}
+	m.handleAgentEvent(ev("delta", "¿En qué puedo ayudarte?"))
+	s = m.cur()
+	if s.messages[th].thinkEnded.IsZero() {
+		t.Error("thinking has no end time after text arrived following the reasoning")
+	}
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "done", text: ""})
+	s = m.cur()
+	if indexOfRole(s, "thinking", 0) > indexOfRole(s, "assistant", 0) {
+		t.Error("thinking is still below the answer after the turn ended")
+	}
+	if s.messages[indexOfRole(s, "thinking", 0)].expanded {
+		t.Error("thinking message is still expanded after the turn ended")
+	}
+}
+
+// TestThinkingInsertedBeforeEmptyAssistantWhenReasoningComesFirst:
+// the normal case (reasoning before any text): the thinking
+// still goes before the round's assistant message — before the
+// empty placeholder, which renders nothing — so the transcript
+// order is the same as before the fix.
+func TestThinkingInsertedBeforeEmptyAssistantWhenReasoningComesFirst(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Crea una landing"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	ev := func(kind, text string) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, text: text}
+	}
+	m.handleAgentEvent(ev("reasoning", "Voy a crear una landing page."))
+	m.handleAgentEvent(ev("delta", "Listo."))
+	s = m.cur()
+	th := indexOfRole(s, "thinking", 0)
+	asst := indexOfRole(s, "assistant", 0)
+	if th < 0 || th > asst {
+		t.Errorf("thinking at %d, assistant at %d: want the thinking before the answer", th, asst)
+	}
+	if s.messages[asst].Body != "Listo." {
+		t.Errorf("assistant body = %q, want the answer text", s.messages[asst].Body)
+	}
+}
+
+// TestReasoningAfterToolRowStartsNewThinkingAfterIt: reasoning
+// of the round after a tool call belongs after the tool rows,
+// not before the assistant that carries the call — and the
+// round's answer lands in a fresh assistant after it.
+func TestReasoningAfterToolRowStartsNewThinkingAfterIt(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Crea una landing"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	ev := func(kind, text string) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, text: text}
+	}
+	callEv := func(kind string, call openai.ToolCall) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, toolCall: call}
+	}
+	write := func(args string) openai.ToolCall {
+		return openai.ToolCall{ID: "call_w1", Type: "function", Function: openai.FunctionCall{Name: "write", Arguments: args}}
+	}
+	m.handleAgentEvent(ev("reasoning", "Voy a crear la landing."))
+	m.handleAgentEvent(callEv("toolCallPending", write("")))
+	m.handleAgentEvent(callEv("toolCall", write(`{"path":"landing.html","content":"<h1>Hola</h1>"}`)))
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "toolResult", toolCall: write(`{"path":"landing.html","content":"<h1>Hola</h1>"}`), result: "Created file successfully"})
+	m.handleAgentEvent(ev("reasoning", "Ya está creada, respondo."))
+	s = m.cur()
+	th1 := indexOfRole(s, "thinking", 0)
+	toolIdx := indexOfRole(s, "tool", 0)
+	th2 := indexOfRole(s, "thinking", toolIdx+1)
+	if th1 < 0 || th2 < 0 {
+		t.Fatalf("thinking messages at %d and %d, want one per round", th1, th2)
+	}
+	if th2 < toolIdx {
+		t.Errorf("second thinking at %d, tool row at %d: the round-2 reasoning went before the tool rows", th2, toolIdx)
+	}
+	if s.messages[th1].Body != "Voy a crear la landing." {
+		t.Errorf("first thinking body = %q, want the round-1 reasoning", s.messages[th1].Body)
+	}
+	if s.messages[th2].Body != "Ya está creada, respondo." {
+		t.Errorf("second thinking body = %q, want the round-2 reasoning", s.messages[th2].Body)
+	}
+	m.handleAgentEvent(ev("delta", "Listo."))
+	s = m.cur()
+	asst2 := lastIndexOfRole(s, "assistant")
+	if asst2 < th2 {
+		t.Errorf("last assistant at %d, second thinking at %d: the answer went above its reasoning", asst2, th2)
+	}
+	if s.messages[asst2].Body != "Listo." {
+		t.Errorf("last assistant body = %q, want the final answer", s.messages[asst2].Body)
+	}
+}
+
+// TestRetryDropsThinkingBeforeAssistant: a failed attempt's
+// thinking goes with its partial text, even when the thinking
+// sits before the streaming assistant.
+func TestRetryDropsThinkingBeforeAssistant(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Hola"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	ev := func(kind, text string) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, text: text}
+	}
+	m.handleAgentEvent(ev("delta", "¡Hola! "))
+	m.handleAgentEvent(ev("reasoning", "The user asks what I can do. "))
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "retry", retryAttempt: 1, retryAt: time.Now().Add(2 * time.Second).UnixMilli()})
+	s = m.cur()
+	if n := countRoleIn(s, "thinking"); n != 0 {
+		t.Errorf("thinking messages = %d after retry, want 0 (the stale thinking goes with the partial text)", n)
+	}
+	if asst := s.messages[indexOfRole(s, "assistant", 0)]; asst.Body != "" {
+		t.Errorf("assistant body = %q after retry, want it cleared", asst.Body)
 	}
 }
 

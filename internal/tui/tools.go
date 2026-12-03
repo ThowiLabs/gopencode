@@ -46,6 +46,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -447,14 +449,15 @@ func partialToolSummary(call openai.ToolCall) string {
 	return call.Function.Name
 }
 
-// partialJSONStringArg extracts the string value of key from a
-// possibly truncated JSON object: the value up to the closing
-// quote, or up to the end of the fragment when the quote has
-// not arrived yet. An escaped quote inside the value ends the
-// match early — a truncated prefix is all the pending row
-// needs, the completed call re-renders from the parsed
-// arguments.
-func partialJSONStringArg(args, key string) string {
+// partialJSONStringRaw extracts the raw (still JSON-escaped)
+// string value of key from a possibly truncated JSON object: the
+// value up to the closing quote, or up to the end of the fragment
+// when the quote has not arrived yet. Backslash escapes are
+// honoured while scanning, so an escaped quote inside the value
+// does not end the match early — and a fragment cut in the middle
+// of an escape drops the dangling tail from the last lone
+// backslash, so the caller never sees half an escape.
+func partialJSONStringRaw(args, key string) string {
 	i := strings.Index(args, `"`+key+`"`)
 	if i < 0 {
 		return ""
@@ -469,10 +472,151 @@ func partialJSONStringArg(args, key string) string {
 		return ""
 	}
 	rest = rest[1:]
-	if k := strings.Index(rest, `"`); k >= 0 {
-		rest = rest[:k]
+	var b strings.Builder
+	for k := 0; k < len(rest); k++ {
+		c := rest[k]
+		if c == '\\' {
+			if k+1 >= len(rest) {
+				break // cut mid-escape: drop the lone backslash
+			}
+			b.WriteByte(c)
+			k++
+			b.WriteByte(rest[k])
+			continue
+		}
+		if c == '"' {
+			break
+		}
+		b.WriteByte(c)
 	}
-	return strings.TrimSpace(rest)
+	return b.String()
+}
+
+// partialJSONStringArg extracts the string value of key from a
+// possibly truncated JSON object: the value up to the closing
+// quote, or up to the end of the fragment when the quote has
+// not arrived yet. An escaped quote inside the value does not
+// end the match early — a truncated prefix is all the pending
+// row needs, the completed call re-renders from the parsed
+// arguments.
+func partialJSONStringArg(args, key string) string {
+	return strings.TrimSpace(partialJSONStringRaw(args, key))
+}
+
+// unescapeJSONFragment decodes the JSON escapes of a possibly
+// truncated string value (\n, \t, \", \\, \uXXXX): a fragment
+// cut in the middle of an escape (\u00, a lone trailing \)
+// drops the dangling tail instead of showing half an escape,
+// and an invalid escape ends the value there. A surrogate pair
+// (\uD83D\uDE00) decodes to the one rune, like encoding/json
+// does; a lone surrogate becomes U+FFFD.
+func unescapeJSONFragment(raw string) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c != '\\' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if i+1 >= len(raw) {
+			break // dangling backslash: drop it
+		}
+		switch raw[i+1] {
+		case 'n':
+			b.WriteByte('\n')
+			i += 2
+		case 't':
+			b.WriteByte('\t')
+			i += 2
+		case 'r':
+			b.WriteByte('\r')
+			i += 2
+		case 'b':
+			b.WriteByte('\b')
+			i += 2
+		case 'f':
+			b.WriteByte('\f')
+			i += 2
+		case '"':
+			b.WriteByte('"')
+			i += 2
+		case '\\':
+			b.WriteByte('\\')
+			i += 2
+		case '/':
+			b.WriteByte('/')
+			i += 2
+		case 'u':
+			if i+6 > len(raw) {
+				return b.String() // cut mid-\uXXXX: drop the tail
+			}
+			v, err := strconv.ParseUint(raw[i+2:i+6], 16, 32)
+			if err != nil {
+				return b.String() // invalid escape: drop the tail
+			}
+			r := rune(v)
+			i += 6
+			if utf16.IsSurrogate(r) && r >= 0xD800 && r < 0xDC00 &&
+				i+6 <= len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
+				// A high surrogate followed by \uXXXX: the
+				// pair is one rune; anything else stays a
+				// lone surrogate and decodes to U+FFFD.
+				if v2, err := strconv.ParseUint(raw[i+2:i+6], 16, 32); err == nil {
+					if r2 := utf16.DecodeRune(r, rune(v2)); r2 != unicode.ReplacementChar {
+						r = r2
+						i += 6
+					}
+				}
+			}
+			b.WriteRune(r)
+		default:
+			return b.String() // invalid escape: drop the tail
+		}
+	}
+	return b.String()
+}
+
+// partialStringArgDecoded extracts the string value of key from
+// a possibly truncated JSON object and JSON-unescapes it, so the
+// caller gets the real text (\n as a newline, not two
+// characters) with a dangling escape tail dropped. It is the
+// extraction the live diff preview uses; partialJSONStringArg
+// returns the raw fragment, which is all the pending row's
+// one-line summary needs.
+func partialStringArgDecoded(args, key string) string {
+	return unescapeJSONFragment(partialJSONStringRaw(args, key))
+}
+
+// partialDiffPreview builds the provisional diff of an edit/write
+// call whose arguments are still streaming in (live-diff phase 1):
+// removed lines from the oldString arrived so far and added lines
+// from the newString (edit), or added lines from the content
+// (write) — the same buildUnifiedDiff constructor as the finished
+// diff, with no context and no line numbers, because the file has
+// not been read yet and the position is unknown. No git is
+// involved: the diff comes from the streamed arguments only. An
+// empty string means nothing to show yet; other tools have no
+// preview.
+func partialDiffPreview(call openai.ToolCall) string {
+	args := call.Function.Arguments
+	switch call.Function.Name {
+	case "edit":
+		old := partialStringArgDecoded(args, "oldString")
+		newStr := partialStringArgDecoded(args, "newString")
+		if old == "" && newStr == "" {
+			return ""
+		}
+		return buildUnifiedDiff(old, newStr, 1, 1, 0)
+	case "write":
+		content := partialStringArgDecoded(args, "content")
+		if content == "" {
+			return ""
+		}
+		return buildUnifiedDiff("", content, 1, 1, 0)
+	default:
+		return ""
+	}
 }
 
 // pendingToolVerb is the present-continuous verb for a tool

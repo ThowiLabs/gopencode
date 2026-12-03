@@ -569,6 +569,56 @@ func (m *Model) renderReadTool(msg Message, width int) []string {
 // rows, so a long wrapped line still counts as one.
 const diffCollapsedLines = 10
 
+// previewDiffTail keeps the last maxLines diff lines of a
+// provisional diff as one hunk without line numbers: the live
+// preview shows what is arriving now (tail -f), and the file has
+// not been read yet, so no line is known. A single hunk renders
+// no @@ header row (renderDiffRows only shows headers between
+// hunks), and zeroed numbers leave the gutter blank.
+func previewDiffTail(hunks []diffHunk, maxLines int) []diffHunk {
+	var lines []diffLine
+	for _, h := range hunks {
+		lines = append(lines, h.lines...)
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	for i := range lines {
+		lines[i].oldNum = 0
+		lines[i].newNum = 0
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return []diffHunk{{lines: lines}}
+}
+
+// renderPendingDiffTool renders an edit/write call whose
+// arguments are still streaming in (live-diff phase 1): the same
+// block header as the finished row, with the provisional diff
+// below — the last diffCollapsedLines lines of what has arrived
+// so far, no line numbers (the file has not been read yet), and a
+// muted "…" while more text is still coming. The preview is
+// provisional: the completed call discards it, and the result
+// replaces it with the real diff.
+func (m *Model) renderPendingDiffTool(msg Message, width int) []string {
+	label := "← Edit"
+	if msg.Title == "write" {
+		label = "# Wrote"
+	}
+	out := []string{toolBlockRow(width)}
+	out = append(out, m.renderToolHeader(label, msg.Body, width)...)
+	out = append(out, toolBlockRow(width))
+	hunks := previewDiffTail(parsePatch(msg.PendingDiff), diffCollapsedLines)
+	rows, _ := renderDiffRows(hunks, width-7, m.diffSplitView(width), 0, m.diffWrapMode(), filetypeFor(msg.Body))
+	for _, r := range rows {
+		out = append(out, toolBlockDiffRow(width, r))
+	}
+	out = append(out, toolBlockLine(width, blockText("…", fgMuted)))
+	out = append(out, toolBlockRow(width))
+	return out
+}
+
 // collapseDiffHunks keeps the first maxLines diff lines of hunks
 // (a hunk header rides along with its lines) and reports how
 // many lines were cut. A hunk cut mid-way keeps its original

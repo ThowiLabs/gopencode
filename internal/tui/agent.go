@@ -1353,6 +1353,9 @@ func failPendingToolRows(s *Session, reason string) {
 			m.failed = true
 			m.Detail = reason
 			m.toolCallID = ""
+			// The preview was of a diff that never ran:
+			// discard it with the row, like the call.
+			m.PendingDiff = ""
 		}
 	}
 }
@@ -1529,18 +1532,29 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// re-streaming the same call finds it by id and
 		// updates it too, never a second row. The strip
 		// shows what the call is doing while it streams in.
+		// An edit/write also carries the provisional diff of
+		// the arguments arrived so far (live-diff phase 1):
+		// removed lines from oldString, added lines from
+		// newString or content. The preview updates through
+		// the same 80 ms coalescing as the deltas
+		// (deltaRefreshCmd below), so a burst of fragments
+		// costs one repaint per visible frame, not one per
+		// fragment.
 		summary := partialToolSummary(ev.toolCall)
+		preview := partialDiffPreview(ev.toolCall)
 		if row := pendingToolRow(s, ev.toolCall); row != nil {
 			row.Body = summary
+			row.PendingDiff = preview
 			if ev.toolCall.ID != "" {
 				row.toolCallID = ev.toolCall.ID
 			}
 		} else {
 			m.appendToSession(s, Message{
 				Role: "tool", Title: ev.toolCall.Function.Name,
-				Body:       summary,
-				toolCallID: ev.toolCall.ID,
-				pending:    true,
+				Body:        summary,
+				toolCallID:  ev.toolCall.ID,
+				pending:     true,
+				PendingDiff: preview,
 			})
 		}
 		setToolBusyPhase(s, ev.toolCall, summary)
@@ -1575,6 +1589,10 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		if row := pendingToolRow(s, ev.toolCall); row != nil {
 			row.pending = false
 			row.Body = toolCallDisplay(ev.toolCall)
+			// The arguments closed: the preview was of a
+			// diff not yet run, so it goes — the row shows
+			// no diff until the result brings the real one.
+			row.PendingDiff = ""
 			if ev.toolCall.ID != "" {
 				row.toolCallID = ev.toolCall.ID
 			}
@@ -1606,6 +1624,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 				s.messages[i].Detail = ev.result
 				s.messages[i].Patch = ev.patch
 				s.messages[i].Files = ev.files
+				// The real diff replaces the preview (already
+				// cleared when the call closed; cleared again
+				// so a row that never went through toolCall
+				// cannot keep a stale preview either).
+				s.messages[i].PendingDiff = ""
 				break
 			}
 		}

@@ -50,8 +50,17 @@ type Message struct {
 	// never executed, Detail carries the reason, and its call
 	// id is cleared so the next turn's history never carries
 	// a tool message with no matching assistant call.
-	pending bool
-	failed  bool
+	// Live diff preview (phase 1): while an edit/write call
+	// streams in, the provisional diff of the arguments arrived
+	// so far — removed lines from oldString, added lines from
+	// newString (or content). Display-only and transient: the
+	// completed call clears it (the executing row shows no
+	// preview) and the result replaces it with the real diff
+	// (Patch); a cut stream discards it with the error. Never
+	// persisted, never sent to the model.
+	PendingDiff string
+	pending     bool
+	failed      bool
 }
 
 // Model is the Bubble Tea model for the gopencode TUI.
@@ -1702,6 +1711,13 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 		write("0")
 	}
 	write(msg.Patch)
+	write(msg.PendingDiff)
+	if msg.pending {
+		write("pending")
+	}
+	if msg.failed {
+		write("failed")
+	}
 	for _, f := range msg.Files {
 		write(f.path)
 		write(f.status)
@@ -1839,6 +1855,15 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		// summary is just the tool name, so the verb stands
 		// alone ("Writing…", not "Writing write…").
 		if msg.pending {
+			// An edit/write whose arguments are streaming
+			// in with a diff to show: the block header plus
+			// the provisional diff (live-diff phase 1). Any
+			// other pending call — or an edit/write with
+			// nothing to preview yet — stays the one muted
+			// line with the verb and the arguments so far.
+			if (msg.Title == "edit" || msg.Title == "write") && msg.PendingDiff != "" {
+				return m.renderPendingDiffTool(msg, width)
+			}
 			line := "→ " + pendingToolVerb(msg.Title) + " "
 			if msg.Body != "" && msg.Body != msg.Title {
 				line += msg.Body + " "

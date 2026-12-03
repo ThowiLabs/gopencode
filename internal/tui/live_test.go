@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -228,6 +229,221 @@ func TestSetToolBusyPhase(t *testing.T) {
 }
 
 // --- loop-level live events -------------------------------------------------
+
+// --- live diff preview (phase 1) ------------------------------------------
+
+// TestPartialStringArgDecodedDropsDanglingEscape: a JSON string
+// value cut in the middle of an escape decodes to the real text
+// with the dangling tail dropped — never half an escape, never a
+// literal "\n" in the preview.
+func TestPartialStringArgDecodedDropsDanglingEscape(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"complete escape", `{"oldString":"a\nb"}`, "a\nb"},
+		{"cut after a complete escape", `{"oldString":"a\nb`, "a\nb"},
+		{"cut mid-newline escape", `{"oldString":"a\`, "a"},
+		{"cut mid-unicode escape", `{"oldString":"a\u00`, "a"},
+		{"complete unicode escape", `{"oldString":"a\u0041b"}`, "aAb"},
+		{"escaped quote inside", `{"oldString":"say \"hi\"`, `say "hi"`},
+		{"escaped backslash", `{"oldString":"a\\b"}`, `a\b`},
+		{"surrogate pair", `{"oldString":"\uD83D\uDE00"}`, "😀"},
+		{"invalid escape ends the value", `{"oldString":"ab\xcd`, "ab"},
+		{"no value yet", `{"path":"page.html",`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := partialStringArgDecoded(tc.args, "oldString"); got != tc.want {
+				t.Errorf("partialStringArgDecoded(%q) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPartialDiffPreview builds the provisional diff of an
+// edit/write whose arguments are still streaming in: removed
+// lines from oldString, added lines from newString (or content),
+// no context, no line numbers — and nothing for other tools or
+// before any diff text has arrived.
+func TestPartialDiffPreview(t *testing.T) {
+	edit := func(args string) openai.ToolCall {
+		return openai.ToolCall{Function: openai.FunctionCall{Name: "edit", Arguments: args}}
+	}
+	write := func(args string) openai.ToolCall {
+		return openai.ToolCall{Function: openai.FunctionCall{Name: "write", Arguments: args}}
+	}
+	// Old arrived, new not yet: removed lines only.
+	preview := partialDiffPreview(edit(`{"path":"page.html","oldString":".old-a { color: red; }\n.old-b { color: orange; }"`))
+	if add, del := diffCounts(preview); add != 0 || del != 2 {
+		t.Errorf("old-only preview counts = +%d -%d, want +0 -2 (%q)", add, del, preview)
+	}
+	if !strings.Contains(preview, "-.old-a { color: red; }") {
+		t.Errorf("old-only preview = %q, want the removed lines", preview)
+	}
+	// Old and new both arrived: removed + added lines.
+	preview = partialDiffPreview(edit(`{"path":"page.html","oldString":".old-a { color: red; }\n.old-b { color: orange; }","newString":".new-a { color: crimson; }\n.new-b { color: coral; }"}`))
+	if add, del := diffCounts(preview); add != 2 || del != 2 {
+		t.Errorf("edit preview counts = +%d -%d, want +2 -2 (%q)", add, del, preview)
+	}
+	// Write: added lines only, from the content arrived so far.
+	preview = partialDiffPreview(write(`{"path":"hello.html","content":"<h1>Hello</h1>\n<p>New page</p>\n"}`))
+	if add, del := diffCounts(preview); add != 2 || del != 0 {
+		t.Errorf("write preview counts = +%d -%d, want +2 -0 (%q)", add, del, preview)
+	}
+	if !strings.Contains(preview, "+<h1>Hello</h1>") {
+		t.Errorf("write preview = %q, want the added lines", preview)
+	}
+	// Nothing to show yet: no content arrived, or not an
+	// edit/write at all.
+	for _, tc := range []struct {
+		name string
+		call openai.ToolCall
+	}{
+		{"write, path only", write(`{"path":"hello.html",`)},
+		{"edit, path only", edit(`{"path":"page.html",`)},
+		{"shell has no preview", openai.ToolCall{Function: openai.FunctionCall{Name: "shell", Arguments: `{"command":"ls`}}},
+		{"edit, old equals new so far", edit(`{"path":"page.html","oldString":"same","newString":"same"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := partialDiffPreview(tc.call); got != "" {
+				t.Errorf("partialDiffPreview = %q, want empty", got)
+			}
+		})
+	}
+}
+
+// TestPendingDiffPreviewGrowsThenDiscards: the pending row's
+// preview grows with the streamed fragments — removed lines
+// first, added lines once newString arrives — and the completed
+// call discards it (the row shows no diff until the result
+// brings the real one), which then replaces it.
+func TestPendingDiffPreviewGrowsThenDiscards(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	ev := func(kind string, call openai.ToolCall) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: kind, toolCall: call}
+	}
+	edit := func(args string) openai.ToolCall {
+		return openai.ToolCall{ID: "call_e1", Type: "function", Function: openai.FunctionCall{Name: "edit", Arguments: args}}
+	}
+	m.handleAgentEvent(ev("toolCallPending", edit("")))
+	m.handleAgentEvent(ev("toolCallProgress", edit(`{"path":"page.html","oldString":".old-a { color: red; }`)))
+	s = m.cur()
+	rows := toolRows(s)
+	if len(rows) != 1 {
+		t.Fatalf("tool rows = %d, want 1 pending row", len(rows))
+	}
+	if !strings.Contains(rows[0].PendingDiff, "-.old-a { color: red; }") {
+		t.Errorf("pending preview = %q, want the removed line", rows[0].PendingDiff)
+	}
+	if rows[0].Body != "page.html" {
+		t.Errorf("pending row body = %q, want the path once it has arrived", rows[0].Body)
+	}
+	m.handleAgentEvent(ev("toolCallProgress", edit(`{"path":"page.html","oldString":".old-a { color: red; }\n.old-b { color: orange; }","newString":".new-a { color: crimson; }`)))
+	s = m.cur()
+	preview := toolRows(s)[0].PendingDiff
+	if !strings.Contains(preview, "-.old-b { color: orange; }") || !strings.Contains(preview, "+.new-a { color: crimson; }") {
+		t.Errorf("grown preview = %q, want both removed and added lines", preview)
+	}
+	m.handleAgentEvent(ev("toolCall", edit(`{"path":"page.html","oldString":".old-a { color: red; }\n.old-b { color: orange; }","newString":".new-a { color: crimson; }\n.new-b { color: coral; }"}`)))
+	s = m.cur()
+	row := toolRows(s)[0]
+	if row.pending {
+		t.Error("tool row is still pending after the completed call")
+	}
+	if row.PendingDiff != "" {
+		t.Errorf("executing row keeps preview %q, want it discarded", row.PendingDiff)
+	}
+	realPatch := buildUnifiedDiff(".old-a { color: red; }\n.old-b { color: orange; }", ".new-a { color: crimson; }\n.new-b { color: coral; }", 1, 1, 3)
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "toolResult", toolCall: edit(""), result: "Edited page.html (1 replacement)", patch: realPatch})
+	s = m.cur()
+	row = toolRows(s)[0]
+	if row.Patch != realPatch {
+		t.Errorf("tool row patch = %q, want the real diff", row.Patch)
+	}
+	if row.PendingDiff != "" {
+		t.Errorf("finished row keeps preview %q, want the real diff instead", row.PendingDiff)
+	}
+}
+
+// TestPendingDiffPreviewDiscardedOnCutStream: a stream cut
+// mid-edit discards the preview with the error — the failed row
+// shows the reason, not a diff of something that never ran.
+func TestPendingDiffPreviewDiscardedOnCutStream(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	m.appendToSession(s, Message{Role: "user", Body: "Cambia los colores"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	call := openai.ToolCall{ID: "call_e1", Type: "function", Function: openai.FunctionCall{Name: "edit", Arguments: `{"path":"page.html","oldString":".old-a { color: red; }`}}
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "toolCallPending", toolCall: call})
+	m.handleAgentEvent(agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "toolCallProgress", toolCall: call})
+	s = m.cur()
+	if toolRows(s)[0].PendingDiff == "" {
+		t.Fatal("pending row has no preview before the cut")
+	}
+	m.handleAgentEvent(agentEvent{
+		gen:       m.agentGen[s.id],
+		sessionID: s.id,
+		kind:      "error",
+		err:       errors.New("tool.input-incomplete: tool call arguments were not completed"),
+	})
+	s = m.cur()
+	row := toolRows(s)[0]
+	if !row.failed || row.pending {
+		t.Errorf("failed row = %+v, want failed and not pending", *row)
+	}
+	if row.PendingDiff != "" {
+		t.Errorf("failed row keeps preview %q, want it discarded", row.PendingDiff)
+	}
+	if plain := stripANSI(strings.Join(m.renderMessage(*row, 116, "build"), "\n")); strings.Contains(plain, ".old-a") {
+		t.Errorf("failed row renders %q, want no preview lines", plain)
+	}
+}
+
+// TestPendingDiffRenderShowsTail: the pending block shows the
+// last diffCollapsedLines lines of the preview (what is arriving
+// now), the edit header, and a muted "…" — no @@ header, no line
+// numbers, and the early lines hidden.
+func TestPendingDiffRenderShowsTail(t *testing.T) {
+	m := tempConfigModel(t)
+	var oldB, newB strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&oldB, ".old-%c { color: red; }\n", 'a'+i)
+		fmt.Fprintf(&newB, ".new-%c { color: blue; }\n", 'a'+i)
+	}
+	args := fmt.Sprintf(`{"path":"page.html","oldString":%q,"newString":%q}`, oldB.String(), newB.String())
+	call := openai.ToolCall{Function: openai.FunctionCall{Name: "edit", Arguments: args}}
+	preview := partialDiffPreview(call)
+	if add, del := diffCounts(preview); add != 12 || del != 12 {
+		t.Fatalf("preview counts = +%d -%d, want +12 -12", add, del)
+	}
+	msg := Message{Role: "tool", Title: "edit", Body: "page.html", pending: true, PendingDiff: preview}
+	rows := m.renderMessage(msg, 116, "build")
+	var plain []string
+	for _, r := range rows {
+		plain = append(plain, stripANSI(r))
+	}
+	text := strings.Join(plain, "\n")
+	for _, want := range []string{"← Edit page.html", ".new-l { color: blue; }", ".new-k { color: blue; }", "…"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("pending preview block missing %q:\n%s", want, text)
+		}
+	}
+	for _, hidden := range []string{".old-a { color: red; }", ".new-a { color: blue; }", "@@"} {
+		if strings.Contains(text, hidden) {
+			t.Errorf("pending preview block shows %q, want only the tail:\n%s", hidden, text)
+		}
+	}
+	// The render key must change with the preview, or the cache
+	// would keep showing the stale one while it streams in.
+	if m.messageRenderKey(msg, 116, "build") == m.messageRenderKey(Message{Role: "tool", Title: "edit", Body: "page.html", pending: true}, 116, "build") {
+		t.Error("messageRenderKey ignores PendingDiff: the cached preview would never update")
+	}
+}
 
 // TestLoopEmitsLiveReasoningAndPendingToolEvents: the loop reports
 // reasoning deltas and the early tool-call updates in order —

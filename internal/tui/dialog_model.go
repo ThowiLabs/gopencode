@@ -206,9 +206,11 @@ func (m *Model) currentDialog() *listDialog {
 			title: "Connect an integration", titleWhite: true, headerRight: "esc", indent: 4,
 			searchRow: true,
 			list:      flattenList(m.authDef()),
-			// ocd windows the list at 10 lines (the first screen
-			// ends at 302.AI); the "Custom" section at the end
-			// is reached by scrolling (or by typing "custom").
+			// The list is short now — only the "Custom" and
+			// "Modules" sections remain (the dead Popular /
+			// Services rows were removed by user order, a
+			// deliberate deviation from ocd 1:1) — so it
+			// usually fits in ocd's 10-line window whole.
 			maxVisible:    10,
 			trailingBlank: true,
 		}

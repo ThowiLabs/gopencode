@@ -999,7 +999,10 @@ func TestModelsCtrlAOpensAuth(t *testing.T) {
 		t.Fatalf("dialog = %v after ctrl+a, want the auth dialog", m.dialog.kind)
 	}
 	view := render120x32(t, m)
-	viewHas(t, view, "Connect an integration", "OpenCode", "Anthropic")
+	// Only the sections with a real auth flow: Custom and
+	// Modules (CommandCode) — the dead Popular / Services
+	// rows are gone by user order.
+	viewHas(t, view, "Connect an integration", "Custom", "Modules", "Command Code")
 }
 
 func TestSessionScopeToggle(t *testing.T) {

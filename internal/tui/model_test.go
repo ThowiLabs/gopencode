@@ -296,7 +296,17 @@ func TestAuthDialog(t *testing.T) {
 	m = typeText(t, m, "/auth")
 	m = press(t, m, tea.KeyEnter)
 	view := render120x32(t, m)
-	viewHas(t, view, "Connect an integration", "Popular", "OpenCode", "Anthropic", "Services")
+	// Only the sections with a real auth flow remain: Custom
+	// (edit/add a custom provider) and Modules (CommandCode:
+	// paste an API key, log in with the browser). The dead
+	// Popular / Services rows are gone — deliberate deviation
+	// from ocd 1:1, ordered by the user.
+	viewHas(t, view, "Connect an integration", "Custom", "Add custom provider", "Modules", "Command Code")
+	for _, dead := range []string{"Popular", "OpenCode", "OpenAI", "Anthropic", "Claude Agent", "GitHub Copilot", "Google", "Services", "302.AI"} {
+		if strings.Contains(stripANSI(view), dead) {
+			t.Errorf("auth dialog must not show dead provider %q", dead)
+		}
+	}
 }
 
 func TestSettingsDialog(t *testing.T) {

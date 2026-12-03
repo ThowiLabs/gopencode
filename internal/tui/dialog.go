@@ -615,27 +615,19 @@ func themesDef() []dialogSection {
 	return []dialogSection{{rows: rows}}
 }
 
-// authDef is the /auth "Connect an integration" list. ocd has no
-// TUI way to add a custom provider (they are declared in config);
-// gopencode appends a "Custom" section at the end, so the initial
-// view stays 1:1 with ocd and the rows are one search ("custom")
-// away. Saved custom providers get one row each ("edit provider"
-// as the detail): Enter opens the edit form, so a tunnel URL that
-// changed can be fixed in place.
+// authDef is the /auth "Connect an integration" list. Deliberate
+// deviation from ocd 1:1, ordered by the user: ocd's "Popular"
+// section (OpenCode, OpenAI, Anthropic, Claude Agent, GitHub
+// Copilot, Google) and "Services" section (302.AI) are gone —
+// every one of those rows had action "close", i.e. selecting one
+// only closed the dialog, with no real auth flow behind it.
+// Only the sections with a real flow remain: "Custom" (saved
+// custom providers get one row each, "edit provider" as the
+// detail — Enter opens the edit form, so a tunnel URL that
+// changed can be fixed in place — plus "Add custom provider")
+// and "Modules" (paste an API key, or log in with the browser).
 func (m *Model) authDef() []dialogSection {
-	def := []dialogSection{
-		{header: "Popular", rows: []dialogRow{
-			{label: "OpenCode", action: "close"},
-			{label: "OpenAI", action: "close"},
-			{label: "Anthropic", action: "close"},
-			{label: "Claude Agent", action: "close"},
-			{label: "GitHub Copilot", action: "close"},
-			{label: "Google", action: "close"},
-		}},
-		{header: "Services", rows: []dialogRow{
-			{label: "302.AI", action: "close"},
-		}},
-	}
+	var def []dialogSection
 	var custom []dialogRow
 	for _, p := range m.providers {
 		// Module providers are not custom providers: they are

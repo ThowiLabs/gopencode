@@ -59,6 +59,13 @@ func main() {
 	// rows; cell motion alone does not report hover). The Mouse
 	// setting turns capture on/off at runtime.
 	//
+	// First-run seed install (claude-skills phase 5): the bundled
+	// skills are copied once to ~/.config/gopencode/skills as
+	// normal files (a deleted skill is never recreated; see
+	// internal/tui/skills_seed.go). Best effort: a failure leaves
+	// the TUI starting anyway.
+	_ = tui.EnsureSkillsSeeded()
+	//
 	// NewWithPersistence opens the session store and rebuilds
 	// the tab strip from the persisted sessions; SaveSessions on
 	// the final model persists every open tab and closes the

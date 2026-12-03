@@ -50,6 +50,20 @@ the `x-command-code-version` header. When the code and
   translates them.
 - `auth.go` — `GET /alpha/whoami` key verification (wired into the
   paste flow in phase 4).
+- `login.go` — Studio browser login (phase 4): a one-shot
+  callback server on `127.0.0.1` (first free port in 5959–5968,
+  then any free port) serving `/callback`, then the Studio page
+  `commandcode.ai/studio/auth/cli?callback=…&state=…`; Studio
+  POSTs `{apiKey, state, userId, userName, keyName}` (JSON or
+  form, all five required, wrong state rejected with 400), the
+  key is verified with `GET /alpha/whoami` before it is saved,
+  and the paste field in the same dialog is the fallback when
+  the automatic transfer fails. The protocol was verified
+  against four independent implementations (oh-my-pi-plugin-
+  command-code, 1router's design doc, dsh-plugin-commandcode-
+  provider, command-code-proxy) plus the CLI's own docs; no
+  `command-code` CLI is installed and `~/.commandcode/auth.json`
+  is never read.
 - `billing.go` — the `/modules` usage view (phase 4): `GET
   /alpha/whoami?limits=1` (its org id scopes the rest), then
   `GET /alpha/billing/credits` + `/alpha/billing/subscriptions`
@@ -76,12 +90,16 @@ the `x-command-code-version` header. When the code and
 
 ## Auth
 
-A `user_...` key from Studio (commandcode.ai/settings). Two ways,
-in this order: a key pasted in `/auth` (saved to
+A `user_...` key from Studio (commandcode.ai/settings). Three
+ways, in this order: a key pasted in `/auth` (saved to
 `~/.config/gopencode/modulekeys.json`, mode 0600, never shown back)
-wins over the `COMMANDCODE_API_KEY` env var. No `command-code` CLI
-is installed, `~/.commandcode/auth.json` is never read, no external
-binary runs, no Node/Bun.
+wins over the `COMMANDCODE_API_KEY` env var; or the Studio browser
+login in `/auth` ("login with browser": Studio posts the key to a
+one-shot callback on `127.0.0.1`, it is verified with `GET
+/alpha/whoami` before it is saved, and the same dialog offers the
+paste field as a fallback). No `command-code` CLI is installed,
+`~/.commandcode/auth.json` is never read, no external binary runs,
+no Node/Bun.
 
 ## Phases
 
@@ -98,16 +116,17 @@ binary runs, no Node/Bun.
   Verified with a fake NDJSON server in tmux: a read + shell
   tool round executed by the real executor, results fed back,
   final text.
-- Phase 4 (in progress): ZDR and reasoning-effort selection
-  done — `CMD_ZDR=1` or the Advanced setting sends
-  `x-cmd-zdr: 1`; the effort is a global Advanced setting
-  (`settings.json` `commandcode.effort`, `default` = the
-  gateway's own choice), sent as `params.reasoning_effort`
-  only for a tier the model declares. Catalog background
-  refresh done (`GET /provider/v1/models`, TTL 5 min, list
-  never emptied on failure). `/modules` usage view done
-  (Enter on the module row, ctrl+t toggles). Still to do:
-  browser login.
+- Phase 4 (done): ZDR and reasoning-effort selection
+  (`CMD_ZDR=1` or the Advanced setting sends `x-cmd-zdr: 1`;
+  the effort is a global Advanced setting,
+  `settings.json` `commandcode.effort`, `default` = the
+  gateway's own choice, sent as `params.reasoning_effort`
+  only for a tier the model declares), catalog background
+  refresh (`GET /provider/v1/models`, TTL 5 min, list never
+  emptied on failure), the `/modules` usage view (Enter on the
+  module row, ctrl+t toggles), and Studio browser login (local
+  callback server, key verified with `/alpha/whoami` before
+  saving, paste fallback in the same dialog).
 
 ## Honest risks (from pi's README/docs)
 

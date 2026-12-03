@@ -169,6 +169,29 @@ type Usage struct {
 	SummaryErr       string
 }
 
+// KeyVerifier is implemented by provider modules that can verify
+// a key (CommandCode's GET /alpha/whoami): the browser login
+// validates the key Studio issued before saving it.
+type KeyVerifier interface {
+	VerifyKey(ctx context.Context, apiKey string) error
+}
+
+// BrowserLoginAttempt is one Studio browser-login attempt: the
+// local callback server is already bound (bind before showing
+// the URL), URL is the Studio authorize page, Wait blocks for
+// the key Studio posts back, and Close cancels it.
+type BrowserLoginAttempt interface {
+	URL() string
+	Wait(ctx context.Context) (string, error)
+	Close() error
+}
+
+// BrowserLoginStarter is implemented by provider modules that
+// support Studio browser login (CommandCode).
+type BrowserLoginStarter interface {
+	StartBrowserLogin() (BrowserLoginAttempt, error)
+}
+
 // CatalogRefresher is implemented by provider modules whose
 // catalog can be refreshed from the server (CommandCode's GET
 // /provider/v1/models): RefreshCatalog filters the embedded

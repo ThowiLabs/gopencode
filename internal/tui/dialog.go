@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
 // Overlay dialogs and the slash-command popup, cloned 1:1 from ocd.
@@ -627,7 +629,8 @@ func (m *Model) authDef() []dialogSection {
 	def = append(def, dialogSection{header: "Custom", rows: custom})
 	// Module providers: one row each, to paste the API key
 	// (never shown back — the detail only says whether a key is
-	// set). The row's action opens the paste prompt.
+	// set). The row's action opens the paste prompt. A module
+	// with a browser login gets a second row for it.
 	if m.modules != nil {
 		var mods []dialogRow
 		for _, mod := range m.modules.Providers() {
@@ -639,6 +642,9 @@ func (m *Model) authDef() []dialogSection {
 				detail = "key set"
 			}
 			mods = append(mods, dialogRow{label: mod.Name(), detail: detail, action: "module-auth:" + mod.ID()})
+			if _, ok := mod.(module.BrowserLoginStarter); ok {
+				mods = append(mods, dialogRow{label: mod.Name(), detail: "login with browser", action: "module-browser-login:" + mod.ID()})
+			}
 		}
 		if len(mods) > 0 {
 			def = append(def, dialogSection{header: "Modules", rows: mods})

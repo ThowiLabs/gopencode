@@ -99,6 +99,9 @@ type Model struct {
 	// (modules.go): the fetch in flight, or the body lines once
 	// it lands.
 	moduleUsage *moduleUsageView
+	// moduleLogin is a Studio browser login in flight
+	// (module_login.go): the callback server, or nil.
+	moduleLogin *moduleBrowserLoginState
 	sessAll     bool // session list scope: all projects (state.json)
 	// modelsPriority is the favorite snapshot taken when the
 	// models dialog opened (ocd sorts by it; toggling a favorite
@@ -570,6 +573,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.moduleUsage.err = ""
 		m.moduleUsage.lines = moduleUsageLines(msg.usage)
 		return m, nil
+	case moduleBrowserLoginDoneMsg:
+		// The browser login finished: the callback delivered a
+		// key (already verified by the wait command), or the
+		// attempt failed. A result for a login that is gone
+		// (cancelled with Esc, or a pasted key) is dropped.
+		// A failure keeps the dialog open with the error: the
+		// paste fallback is still there, and the callback
+		// server is done either way.
+		if m.moduleLogin == nil || msg.moduleID != m.moduleLogin.moduleID {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.moduleLogin.err = msg.err.Error()
+			if m.moduleLogin.attempt != nil {
+				_ = m.moduleLogin.attempt.Close()
+			}
+			return m, nil
+		}
+		attempt := m.moduleLogin.attempt
+		name := m.moduleLogin.moduleName
+		m.moduleLogin = nil
+		if attempt != nil {
+			_ = attempt.Close()
+		}
+		saveModuleKey(msg.moduleID, msg.key)
+		if p := m.findCustomProvider(msg.moduleID); p != nil {
+			p.APIKey = ""
+		}
+		m.ensureModuleProviders()
+		m.moduleAuthValue = ""
+		m.moduleAuthCursor = 0
+		m.closeDialog()
+		m.append(Message{Role: "system", Body: name + " API key saved (browser login)."})
+		m.resize()
+		return m, nil
 	case agentEventMsg:
 		// One event from the running agent loop (stage 2 step 1):
 		// a streamed fragment, a tool call/result, or the end of
@@ -856,6 +894,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case "enter":
 					m.moduleAuthSubmit()
+					return m, nil
+				}
+				m.moduleAuthEdit(msg)
+				return m, nil
+			}
+			// The browser-login dialog is a text input like the
+			// module-auth prompt, plus a callback in flight:
+			// typing edits the pasted key, Enter saves it (and
+			// cancels the callback), Esc cancels the login.
+			if m.dialog.kind == dialogModuleBrowserLogin {
+				switch msg.String() {
+				case "esc":
+					m.cancelModuleBrowserLogin()
+					return m, nil
+				case "enter":
+					m.moduleBrowserLoginSubmit()
 					return m, nil
 				}
 				m.moduleAuthEdit(msg)

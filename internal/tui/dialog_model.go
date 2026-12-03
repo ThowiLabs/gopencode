@@ -534,6 +534,17 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
+	if m.dialog.kind == dialogModuleBrowserLogin {
+		// The browser-login dialog has no selectable rows
+		// either: the URL, the wait status and the masked paste
+		// field (module_login.go).
+		rows := m.moduleBrowserLoginRenderRows()
+		sel := make([]int, len(rows))
+		for i := range sel {
+			sel[i] = -1
+		}
+		return rows, sel
+	}
 	if m.dialog.kind == dialogExport {
 		return m.exportRenderRowsWithMap()
 	}
@@ -698,6 +709,28 @@ func (m *Model) runAction(action string) tea.Cmd {
 		if m.modules != nil {
 			if mod, ok := m.modules.Provider(strings.TrimPrefix(action, "module-auth:")); ok {
 				m.openModuleAuthDialog(mod.ID())
+			}
+		}
+	case strings.HasPrefix(action, "module-browser-login:"):
+		// The auth dialog's browser-login row for a provider
+		// module starts the Studio login (module_login.go):
+		// the callback server binds first, then the browser
+		// opens, then the dialog waits for the key (or a
+		// pasted one). A start failure is reported in the
+		// transcript instead of opening a dead dialog.
+		id := strings.TrimPrefix(action, "module-browser-login:")
+		if m.modules != nil {
+			if mod, ok := m.modules.Provider(id); ok {
+				if starter, ok := mod.(module.BrowserLoginStarter); ok {
+					attempt, err := starter.StartBrowserLogin()
+					if err != nil {
+						m.append(Message{Role: "system", Body: mod.Name() + " browser login could not start: " + err.Error()})
+						break
+					}
+					opened := openBrowser(attempt.URL()) == nil
+					m.openModuleBrowserLoginDialog(id, attempt, opened)
+					return m.waitModuleBrowserLoginCmd(id, attempt, mod)
+				}
 			}
 		}
 	case action == "settings":

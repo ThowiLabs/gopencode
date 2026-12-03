@@ -41,9 +41,11 @@ type Provider struct{}
 
 // Provider implements the module interfaces it offers.
 var (
-	_ module.ProviderModule   = Provider{}
-	_ module.CatalogRefresher = Provider{}
-	_ module.UsageFetcher     = Provider{}
+	_ module.ProviderModule      = Provider{}
+	_ module.CatalogRefresher    = Provider{}
+	_ module.UsageFetcher        = Provider{}
+	_ module.BrowserLoginStarter = Provider{}
+	_ module.KeyVerifier         = Provider{}
 )
 
 func (Provider) ID() string        { return ModuleID }
@@ -65,11 +67,13 @@ func (Provider) Models() []module.ModelInfo {
 }
 
 // AuthMethods lists how the user provides the key: the env var,
-// or a key pasted in /auth (phase 2). Browser login is phase 4.
+// a key pasted in /auth (phase 2), or the Studio browser login
+// (phase 4).
 func (Provider) AuthMethods() []module.AuthMethod {
 	return []module.AuthMethod{
 		{ID: "env", Label: "Environment variable COMMANDCODE_API_KEY", EnvVar: APIKeyEnv},
 		{ID: "paste-key", Label: "Paste an API key in /auth"},
+		{ID: "browser", Label: "Login with browser"},
 	}
 }
 
@@ -101,4 +105,18 @@ func (Provider) RefreshCatalog(ctx context.Context, apiKey string) error {
 func (Provider) FetchUsage(ctx context.Context, apiKey string) (*module.Usage, error) {
 	client := newAlphaClient(apiKey, module.TransportOpts{})
 	return client.FetchUsage(ctx)
+}
+
+// StartBrowserLogin implements module.BrowserLoginStarter: it
+// binds the one-shot Studio callback server (login.go).
+func (Provider) StartBrowserLogin() (module.BrowserLoginAttempt, error) {
+	return StartBrowserLogin()
+}
+
+// VerifyKey implements module.KeyVerifier: it checks the key
+// with GET /alpha/whoami.
+func (Provider) VerifyKey(ctx context.Context, apiKey string) error {
+	client := newAlphaClient(apiKey, module.TransportOpts{})
+	_, err := client.Whoami(ctx)
+	return err
 }

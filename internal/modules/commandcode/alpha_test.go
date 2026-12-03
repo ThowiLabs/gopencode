@@ -716,3 +716,67 @@ func TestWhoami(t *testing.T) {
 		t.Fatalf("whoami = %v, want user_1", doc)
 	}
 }
+
+// TestAlphaReasoningEffort: params.reasoning_effort is sent only
+// when the model declares the tier (phase 4): a reasoning model
+// with the tier set gets it, an unset effort sends nothing, a
+// non-reasoning model (Laguna) takes no effort, and a tier no
+// model declares ("ultra", rejected 400 by the gateway) is never
+// sent.
+func TestAlphaReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name   string
+		model  string
+		effort string
+		want   string
+	}{
+		{"declared tier is sent", "deepseek/deepseek-v4-pro", "high", "high"},
+		{"unset effort sends nothing", "deepseek/deepseek-v4-pro", "", ""},
+		{"non-reasoning model takes no effort", DefaultModelID, "high", ""},
+		{"undeclared tier is never sent", "deepseek/deepseek-v4-pro", "ultra", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeAlpha(t, textTurnNDJSON())
+			client := newAlphaClient("user_test-key", module.TransportOpts{SessionID: "s", ReasoningEffort: tc.effort})
+			client.baseURL = srv.URL
+			client.maxRetries = -1
+			if _, err := client.ChatCompletionStream(context.Background(), openai.ChatRequest{
+				Model:    tc.model,
+				Messages: []openai.Message{{Role: "user", Content: "hi"}},
+			}, nil); err != nil {
+				t.Fatalf("stream: %v", err)
+			}
+			params, _ := f.lastBody["params"].(map[string]any)
+			got, _ := params["reasoning_effort"].(string)
+			if got != tc.want {
+				t.Errorf("params.reasoning_effort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAlphaZDRHeader: the x-cmd-zdr header is sent only when the
+// transport was built with ZDR (CMD_ZDR=1 or the Advanced
+// setting, via TransportOpts).
+func TestAlphaZDRHeader(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		f, srv := newFakeAlpha(t, textTurnNDJSON())
+		client := newAlphaClient("user_test-key", module.TransportOpts{SessionID: "s", ZDR: want})
+		client.baseURL = srv.URL
+		client.maxRetries = -1
+		if _, err := client.ChatCompletionStream(context.Background(), openai.ChatRequest{
+			Model:    DefaultModelID,
+			Messages: []openai.Message{{Role: "user", Content: "hi"}},
+		}, nil); err != nil {
+			t.Fatalf("stream: %v", err)
+		}
+		got := f.lastHeaders.Get("x-cmd-zdr")
+		if want && got != "1" {
+			t.Errorf("x-cmd-zdr = %q, want \"1\"", got)
+		}
+		if !want && got != "" {
+			t.Errorf("x-cmd-zdr = %q, want it absent", got)
+		}
+	}
+}

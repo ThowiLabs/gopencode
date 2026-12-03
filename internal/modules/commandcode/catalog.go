@@ -39,9 +39,12 @@ type catalogModel struct {
 // reasoningEfforts are the selectable reasoning variants for a
 // reasoning model (plan §4). Pi's index.ts carries no per-model
 // effort list — the CLI exposes these levels — so every reasoning
-// model offers the same set; the wire carries no effort field in
-// phase 2 (the gateway's own default applies) and phase 4 makes
-// the choice selectable.
+// model offers the same set until the catalog refresh (phase 4)
+// replaces them with the server-declared reasoningEfforts from
+// GET /provider/v1/models. The effort is sent as
+// params.reasoning_effort (verified against the gateway by
+// third-party providers); a tier the model does not declare is
+// never sent, because the gateway rejects it with 400.
 var reasoningEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 var (
@@ -147,4 +150,21 @@ func lookupModel(id string) (catalogModel, bool) {
 		}
 	}
 	return catalogModel{}, false
+}
+
+// declaresEffort reports whether the model offers this reasoning
+// tier: only reasoning models do, and only the tiers in their
+// list (the shared list below, or the server-declared one after
+// a catalog refresh). The transport sends params.reasoning_effort
+// only for a declared tier.
+func (m catalogModel) declaresEffort(effort string) bool {
+	if !m.Reasoning {
+		return false
+	}
+	for _, e := range reasoningEfforts {
+		if e == effort {
+			return true
+		}
+	}
+	return false
 }

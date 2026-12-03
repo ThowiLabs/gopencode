@@ -53,6 +53,14 @@ type TransportOpts struct {
 	// whose envelope carries one (CommandCode's config) take it
 	// from here. "" means the process working directory.
 	WorkingDir string
+	// ZDR asks for zero data retention where the transport
+	// supports it (CommandCode's x-cmd-zdr header).
+	ZDR bool
+	// ReasoningEffort is the requested reasoning depth
+	// ("low", "medium", "high", "xhigh", "max"); "" means the
+	// provider's default. A transport sends it only when the
+	// model declares that tier.
+	ReasoningEffort string
 }
 
 // Module is the smallest unit the registry knows: every

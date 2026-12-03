@@ -52,12 +52,18 @@ const alphaEndpoint = "/alpha/generate"
 // per turn, built by Provider.NewTransport from the turn's key
 // and session id.
 type AlphaClient struct {
-	apiKey    string
-	sessionID string
+	apiKey     string
+	sessionID  string
 	workingDir string
 	// zdr sends the strict zero-data-retention header (phase 4:
-	// CMD_ZDR=1 / setting; always false in phase 3).
+	// CMD_ZDR=1 or the Advanced setting; the gateway answers
+	// 422 cmd_zdr_no_providers when the model has no ZDR
+	// upstream).
 	zdr bool
+	// effort is the requested reasoning depth ("" = the
+	// gateway's default): sent as params.reasoning_effort
+	// only when the model declares that tier (phase 4).
+	effort string
 	// baseURL overrides alphaBaseURL (tests only: a fake server).
 	baseURL string
 	// httpClient overrides http.DefaultClient (tests only).
@@ -96,6 +102,8 @@ func newAlphaClient(apiKey string, opts module.TransportOpts) *AlphaClient {
 		apiKey:     apiKey,
 		sessionID:  opts.SessionID,
 		workingDir: opts.WorkingDir,
+		zdr:        opts.ZDR,
+		effort:     opts.ReasoningEffort,
 		baseURL:    baseURL,
 	}
 }
@@ -448,14 +456,20 @@ type alphaConfig struct {
 // alphaParams carries the actual request: model, system, the
 // ModelMessage history, the declared tools, the output cap and
 // stream:true (always — stream:false is rejected with 400).
+// ReasoningEffort is params.reasoning_effort (verified against
+// the gateway by third-party providers: opencodex PR #1585,
+// dsh-commandcode-provider — low/medium/high/xhigh/max, omitted
+// when unset so the gateway default applies; "ultra" is rejected
+// with 400). It is sent only for a tier the model declares.
 type alphaParams struct {
-	Model       string       `json:"model"`
-	System      string       `json:"system"`
-	Messages    []cmdMessage `json:"messages"`
-	Tools       []cmdTool    `json:"tools"`
-	MaxTokens   int          `json:"max_tokens"`
-	Temperature *float64     `json:"temperature,omitempty"`
-	Stream      bool         `json:"stream"`
+	Model           string       `json:"model"`
+	System          string       `json:"system"`
+	Messages        []cmdMessage `json:"messages"`
+	Tools           []cmdTool    `json:"tools"`
+	MaxTokens       int          `json:"max_tokens"`
+	Temperature     *float64     `json:"temperature,omitempty"`
+	ReasoningEffort *string      `json:"reasoning_effort,omitempty"`
+	Stream          bool         `json:"stream"`
 }
 
 // alphaRequest is the POST body: { config, memory, taste, skills,
@@ -476,9 +490,11 @@ type alphaRequest struct {
 // catalog's max output for the model, else pi's 8192 default.
 // The loop always sets MaxTokens (OutputLimit), so the catalog
 // fallback rarely applies. Temperature passes through when the
-// request sets it. ReasoningEffort has no wire field in pi's
-// envelope (phase 2: the gateway's own default applies); it is
-// deliberately not sent anywhere.
+// request sets it. ReasoningEffort is sent as
+// params.reasoning_effort only when the model declares that tier:
+// an undeclared tier fails the request (400), and a
+// non-reasoning model takes no effort at all, so both are left
+// to the gateway default instead.
 func (c *AlphaClient) buildRequestBody(req openai.ChatRequest) ([]byte, error) {
 	system, messages := convertMessages(req.Messages)
 	if len(messages) == 0 {
@@ -490,6 +506,12 @@ func (c *AlphaClient) buildRequestBody(req openai.ChatRequest) ([]byte, error) {
 			maxTokens = info.Output
 		} else {
 			maxTokens = 8192
+		}
+	}
+	var effort *string
+	if c.effort != "" {
+		if info, ok := lookupModel(req.Model); ok && info.declaresEffort(c.effort) {
+			effort = &c.effort
 		}
 	}
 	workingDir := c.workingDir
@@ -520,13 +542,14 @@ func (c *AlphaClient) buildRequestBody(req openai.ChatRequest) ([]byte, error) {
 		Skills:         nil,
 		PermissionMode: "standard",
 		Params: alphaParams{
-			Model:       req.Model,
-			System:      system,
-			Messages:    messages,
-			Tools:       convertTools(req.Tools),
-			MaxTokens:   maxTokens,
-			Temperature: req.Temperature,
-			Stream:      true,
+			Model:           req.Model,
+			System:          system,
+			Messages:        messages,
+			Tools:           convertTools(req.Tools),
+			MaxTokens:       maxTokens,
+			Temperature:     req.Temperature,
+			ReasoningEffort: effort,
+			Stream:          true,
 		},
 	}
 	return json.Marshal(body)

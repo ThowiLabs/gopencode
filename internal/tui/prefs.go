@@ -465,6 +465,73 @@ func saveMaxSteps(n int) {
 	saveAdvancedSettingsDoc(doc)
 }
 
+// --- Command Code settings (settings.json "commandcode") ------------
+//
+// Module-specific options for the Command Code provider module
+// (phase 4): zero data retention and the reasoning effort. They
+// live in a nested object, {"commandcode": {"zdr": true,
+// "effort": "high"}}, like "modules.disabled" — so future module
+// settings share the same shape. Only non-default values are
+// saved; when both are default the section is removed.
+
+// commandCodeEfforts are the valid reasoning-effort values
+// ("" = default: the gateway's own choice).
+var commandCodeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// validCommandCodeEffort reports whether the value is a tier the
+// gateway accepts (or "" for the default).
+func validCommandCodeEffort(effort string) bool {
+	if effort == "" {
+		return true
+	}
+	for _, e := range commandCodeEfforts {
+		if e == effort {
+			return true
+		}
+	}
+	return false
+}
+
+// loadCommandCodeSettings reads the Command Code options
+// (false/"" when unset or invalid).
+func loadCommandCodeSettings() (zdr bool, effort string) {
+	doc := loadAdvancedSettingsDoc()
+	mods, ok := doc["commandcode"].(map[string]any)
+	if !ok {
+		return false, ""
+	}
+	if v, ok := mods["zdr"].(bool); ok {
+		zdr = v
+	}
+	if v, ok := mods["effort"].(string); ok && validCommandCodeEffort(v) {
+		effort = v
+	}
+	return zdr, effort
+}
+
+// saveCommandCodeSettings persists the Command Code options. A
+// default pair removes the section instead of leaving an empty
+// object behind.
+func saveCommandCodeSettings(zdr bool, effort string) {
+	if !validCommandCodeEffort(effort) {
+		effort = ""
+	}
+	doc := loadAdvancedSettingsDoc()
+	if !zdr && effort == "" {
+		delete(doc, "commandcode")
+	} else {
+		section := map[string]any{}
+		if zdr {
+			section["zdr"] = true
+		}
+		if effort != "" {
+			section["effort"] = effort
+		}
+		doc["commandcode"] = section
+	}
+	saveAdvancedSettingsDoc(doc)
+}
+
 // --- permission rules in settings.json ------------------------------------
 //
 // Two keys live next to "permissionsMode" in settings.json:

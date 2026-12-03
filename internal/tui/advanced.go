@@ -24,13 +24,16 @@ func defaultAdvancedSettings() []setting {
 	return []setting{
 		{"Permissions", "Permissions mode", []string{permAsk, permFull}, 0, "Ask first, or full access: read, write, cd, run commands"},
 		{"Advanced", "Max steps", maxStepsValues, 2, "Maximum tool rounds per turn before the model summarizes in text"},
+		{"Advanced", "Command Code zero data retention", []string{"off", "on"}, 0, "Send x-cmd-zdr: 1 so Command Code keeps no prompts or replies (a model with no ZDR upstream is refused)"},
+		{"Advanced", "Command Code reasoning effort", []string{"default", "low", "medium", "high", "xhigh", "max"}, 0, "Reasoning depth for Command Code models that offer it (default: the gateway's own choice)"},
 	}
 }
 
 // advancedSettingsFor builds the registry with the Permissions
-// mode row set to mode (loaded from settings.json) and the Max
-// steps row set to maxSteps.
-func advancedSettingsFor(mode string, maxSteps int) []setting {
+// mode row set to mode (loaded from settings.json), the Max steps
+// row set to maxSteps, and the Command Code rows set to ccZDR /
+// ccEffort.
+func advancedSettingsFor(mode string, maxSteps int, ccZDR bool, ccEffort string) []setting {
 	settings := defaultAdvancedSettings()
 	for i := range settings {
 		if settings[i].title == "Permissions mode" {
@@ -43,6 +46,19 @@ func advancedSettingsFor(mode string, maxSteps int) []setting {
 		}
 		if settings[i].title == "Max steps" {
 			settings[i].values, settings[i].idx = maxStepsRowValues(maxSteps)
+		}
+		if settings[i].title == "Command Code zero data retention" {
+			if ccZDR {
+				settings[i].idx = 1
+			}
+		}
+		if settings[i].title == "Command Code reasoning effort" {
+			for j, v := range settings[i].values {
+				if (ccEffort == "" && v == "default") || v == ccEffort {
+					settings[i].idx = j
+					break
+				}
+			}
 		}
 	}
 	return settings
@@ -121,6 +137,52 @@ func (m *Model) setMaxSteps(n int) {
 		}
 	}
 	saveMaxSteps(n)
+}
+
+// syncCommandCodeRows sets the Advanced screen's Command Code
+// rows to m.ccZDR / m.ccEffort.
+func (m *Model) syncCommandCodeRows() {
+	for i := range m.advancedSettings {
+		switch m.advancedSettings[i].title {
+		case "Command Code zero data retention":
+			if m.ccZDR {
+				m.advancedSettings[i].idx = 1
+			} else {
+				m.advancedSettings[i].idx = 0
+			}
+		case "Command Code reasoning effort":
+			for j, v := range m.advancedSettings[i].values {
+				if (m.ccEffort == "" && v == "default") || v == m.ccEffort {
+					m.advancedSettings[i].idx = j
+					break
+				}
+			}
+		}
+	}
+}
+
+// setCommandCodeZDR applies the Command Code zero-data-retention
+// choice: the Advanced screen's row follows it, and the choice
+// persists in settings.json. The next turn's transport reads it
+// (m.ccZDR, via clientForProvider).
+func (m *Model) setCommandCodeZDR(on bool) {
+	m.ccZDR = on
+	m.syncCommandCodeRows()
+	saveCommandCodeSettings(m.ccZDR, m.ccEffort)
+}
+
+// setCommandCodeEffort applies the Command Code reasoning-effort
+// choice ("", or a tier): the Advanced screen's row follows it,
+// and the choice persists in settings.json. The next turn's
+// transport reads it (m.ccEffort, via clientForProvider); the
+// transport sends it only for a model that declares the tier.
+func (m *Model) setCommandCodeEffort(effort string) {
+	if !validCommandCodeEffort(effort) {
+		effort = ""
+	}
+	m.ccEffort = effort
+	m.syncCommandCodeRows()
+	saveCommandCodeSettings(m.ccZDR, m.ccEffort)
 }
 
 // setPermissionsMode applies a permissions mode: both registries

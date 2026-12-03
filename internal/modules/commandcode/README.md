@@ -32,7 +32,13 @@ the `x-command-code-version` header. When the code and
   `stream: true` always, headers `Authorization: Bearer`,
   `x-cli-environment: production`, `x-command-code-version`,
   `x-session-id` (per session) and `x-cmd-zdr: 1` when ZDR is
-  enabled (phase 4).
+  enabled (`CMD_ZDR=1` or the Advanced setting, phase 4). The
+  reasoning effort is sent as `params.reasoning_effort`
+  (`low/medium/high/xhigh/max`, phase 4) only when the model
+  declares that tier — verified against the gateway by
+  third-party providers (opencodex PR #1585,
+  dsh-commandcode-provider); an undeclared tier is never sent,
+  because the gateway rejects it with 400.
 - `ndjson.go` — the NDJSON event parser: reasoning/text/tool-input
   deltas, `tool-call` fallback, doubled end-event dedupe,
   `finish-step`/`finish`, usage (inputTokens is the total input
@@ -69,10 +75,15 @@ binary runs, no Node/Bun.
   Verified with a fake NDJSON server in tmux: a read + shell
   tool round executed by the real executor, results fed back,
   final text.
-- Phase 4: ZDR, reasoning-effort selection, `/modules` usage view
-  (`/alpha/billing/credits` + `/alpha/billing/subscriptions`),
-  catalog background refresh, browser login (or documented as
-  pending if the Studio callback protocol cannot be verified).
+- Phase 4 (in progress): ZDR and reasoning-effort selection
+  done — `CMD_ZDR=1` or the Advanced setting sends
+  `x-cmd-zdr: 1`; the effort is a global Advanced setting
+  (`settings.json` `commandcode.effort`, `default` = the
+  gateway's own choice), sent as `params.reasoning_effort`
+  only for a tier the model declares. Still to do: the
+  `/modules` usage view (`/alpha/billing/credits` +
+  `/alpha/billing/subscriptions`), catalog background refresh,
+  browser login.
 
 ## Honest risks (from pi's README/docs)
 

@@ -78,9 +78,17 @@ type Model struct {
 	// mode ("ask" default, "full access" = no permission prompts).
 	advancedSettings []setting
 	permMode         string
-	dialog           Dialog
-	prefs            modelPrefs       // model.json: favorites + recent models
-	providers        []customProvider // providers.json: saved custom providers
+	// ccZDR / ccEffort are the Command Code module options
+	// (advanced.go, settings.json "commandcode"): zero data
+	// retention, and the reasoning effort ("" = the gateway's
+	// default). The transport reads them per turn through
+	// clientForProvider. ccZDR is also on when CMD_ZDR=1 is in
+	// the environment at startup, like the CLI.
+	ccZDR     bool
+	ccEffort  string
+	dialog    Dialog
+	prefs     modelPrefs       // model.json: favorites + recent models
+	providers []customProvider // providers.json: saved custom providers
 	// modules is the compiled-in module registry (modules.go):
 	// provider modules add their in-memory provider here, and
 	// disabledModules (settings.json modules.disabled) keeps
@@ -358,9 +366,18 @@ func New(cwd string) Model {
 		sessAll:      loadSessionScope(),
 		bgJobs:       newBackgroundRegistry(),
 	}
+	// Command Code options (advanced.go): the ZDR setting, or
+	// CMD_ZDR=1 in the environment at startup, like the CLI —
+	// only "1" turns it on.
+	m.ccZDR, m.ccEffort = loadCommandCodeSettings()
+	if os.Getenv("CMD_ZDR") == "1" {
+		m.ccZDR = true
+	}
 	// The advanced registry mirrors the loaded permissions mode
-	// and the configured max steps.
-	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps())
+	// and the configured max steps, plus the Command Code
+	// options (the ZDR setting, or CMD_ZDR=1 in the environment
+	// at startup, like the CLI).
+	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps(), m.ccZDR, m.ccEffort)
 	// The compiled-in modules (modules.go): registered first,
 	// so their providers are in place before the saved
 	// favorites/selection are pruned and the startup model is

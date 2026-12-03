@@ -777,6 +777,16 @@ func (m *Model) runAction(action string) tea.Cmd {
 						m.setMaxSteps(n)
 					}
 				}
+				if s.title == "Command Code zero data retention" {
+					m.setCommandCodeZDR(s.values[s.idx] == "on")
+				}
+				if s.title == "Command Code reasoning effort" {
+					effort := s.values[s.idx]
+					if effort == "default" {
+						effort = ""
+					}
+					m.setCommandCodeEffort(effort)
+				}
 			}
 			return nil
 		}

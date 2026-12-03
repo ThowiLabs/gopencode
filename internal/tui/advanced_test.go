@@ -318,8 +318,114 @@ func TestMaxStepsPersistence(t *testing.T) {
 	// honestly on the row (inserted, sorted) instead of showing
 	// a different cycle value.
 	saveMaxSteps(40)
-	s := advancedSettingsFor(permAsk, loadMaxSteps())
+	s := advancedSettingsFor(permAsk, loadMaxSteps(), false, "")
 	if s[1].idx != 3 || s[1].values[3] != "40" {
 		t.Errorf("Max steps row = idx %d values %v, want idx 3 (\"40\")", s[1].idx, s[1].values)
+	}
+}
+
+// TestCommandCodeSettingsPersistence: the Command Code options
+// survive a reload in settings.json ("commandcode"), an invalid
+// effort is dropped instead of persisted, and the default pair
+// removes the section instead of leaving an empty object.
+func TestCommandCodeSettingsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if zdr, effort := loadCommandCodeSettings(); zdr || effort != "" {
+		t.Errorf("loadCommandCodeSettings() = %v %q, want false \"\"", zdr, effort)
+	}
+	saveCommandCodeSettings(true, "high")
+	if zdr, effort := loadCommandCodeSettings(); !zdr || effort != "high" {
+		t.Errorf("loadCommandCodeSettings() = %v %q, want true \"high\"", zdr, effort)
+	}
+	saveCommandCodeSettings(false, "ultra")
+	if _, effort := loadCommandCodeSettings(); effort != "" {
+		t.Errorf("loadCommandCodeSettings() effort = %q after \"ultra\", want \"\"", effort)
+	}
+	saveCommandCodeSettings(false, "")
+	data, err := os.ReadFile(filepath.Join(dir, "gopencode", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["commandcode"]; ok {
+		t.Errorf("settings.json still has a commandcode section with defaults: %v", doc["commandcode"])
+	}
+}
+
+// TestCommandCodeAdvancedRows: the Advanced screen carries the
+// Command Code rows, the setters move the rows and persist, and a
+// fresh model picks the stored values up.
+func TestCommandCodeAdvancedRows(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	s := advancedSettingsFor(permAsk, defaultMaxSteps, true, "high")
+	var zdrRow, effortRow *setting
+	for i := range s {
+		switch s[i].title {
+		case "Command Code zero data retention":
+			zdrRow = &s[i]
+		case "Command Code reasoning effort":
+			effortRow = &s[i]
+		}
+	}
+	if zdrRow == nil || effortRow == nil {
+		t.Fatal("Advanced registry has no Command Code rows")
+	}
+	if zdrRow.idx != 1 || zdrRow.values[zdrRow.idx] != "on" {
+		t.Errorf("ZDR row = idx %d values %v, want idx 1 (\"on\")", zdrRow.idx, zdrRow.values)
+	}
+	if effortRow.idx != 3 || effortRow.values[effortRow.idx] != "high" {
+		t.Errorf("effort row = idx %d values %v, want idx 3 (\"high\")", effortRow.idx, effortRow.values)
+	}
+	m := New("/tmp/gopencode-work")
+	m.setCommandCodeZDR(true)
+	m.setCommandCodeEffort("low")
+	if !m.ccZDR || m.ccEffort != "low" {
+		t.Errorf("model ccZDR/ccEffort = %v %q, want true \"low\"", m.ccZDR, m.ccEffort)
+	}
+	if zdr, effort := loadCommandCodeSettings(); !zdr || effort != "low" {
+		t.Errorf("persisted settings = %v %q, want true \"low\"", zdr, effort)
+	}
+	m2 := New("/tmp/gopencode-work")
+	if !m2.ccZDR || m2.ccEffort != "low" {
+		t.Errorf("fresh model ccZDR/ccEffort = %v %q, want true \"low\"", m2.ccZDR, m2.ccEffort)
+	}
+}
+
+// TestCommandCodeZDRFromEnv: CMD_ZDR=1 at startup turns ZDR on
+// even with no setting saved, like the CLI; any other value
+// leaves it off.
+func TestCommandCodeZDRFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CMD_ZDR", "1")
+	m := New("/tmp/gopencode-work")
+	if !m.ccZDR {
+		t.Error("ccZDR = false with CMD_ZDR=1, want true")
+	}
+	t.Setenv("CMD_ZDR", "yes")
+	m2 := New("/tmp/gopencode-work")
+	if m2.ccZDR {
+		t.Error("ccZDR = true with CMD_ZDR=yes, want false (only \"1\" turns it on)")
+	}
+}
+
+// TestCommandCodeRowsCycleInDialog: cycling the ZDR row in the
+// Advanced screen applies and persists the choice.
+func TestCommandCodeRowsCycleInDialog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	m := openAdvancedSettings(t)
+	m = typeText(t, m, "zero data")
+	m = press(t, m, tea.KeyEnter)
+	if !m.ccZDR {
+		t.Error("ccZDR = false after cycling the ZDR row to on, want true")
+	}
+	if zdr, _ := loadCommandCodeSettings(); !zdr {
+		t.Error("persisted ZDR = false after cycling the row, want true")
 	}
 }

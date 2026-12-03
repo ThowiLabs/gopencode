@@ -199,7 +199,7 @@ func init() {
 		Function: openai.ToolFunction{
 			Name: "skill",
 			Description: "Load a specialized skill's instructions and resources into the current conversation when the task at hand matches its description.\n\n" +
-				"Available skills are listed in the system prompt with their descriptions; call this tool when the task matches one of them.\n\n" +
+				"Available skills are listed in the system prompt with their descriptions; call this tool when the task matches one of them. A skill's catalog line may show an argument hint (e.g. [lite|full|ultra|off]): use the skill's slash command with that argument to set a level; this tool itself takes only the id.\n\n" +
 				"The skill ID must match an available skill or a skill explicitly referenced by the user.",
 			Parameters: map[string]any{
 				"type": "object",
@@ -911,6 +911,15 @@ func handleSkill(e *realToolExecutor, ctx context.Context, args json.RawMessage)
 	}
 	if info.Name == "" {
 		info.Name = in.ID
+	}
+	// allowed-tools (phase 3): from this call on, the turn may
+	// only use the mapped tools. Unknown names are reported in
+	// the result, not failed. Without allowed-tools there is no
+	// restriction (the ponytail case).
+	if len(fm.AllowedTools) > 0 {
+		allowed, display, unknown := mapAllowedTools(fm.AllowedTools)
+		info.UnknownAllowed = unknown
+		e.setSkillAllowance(in.ID, allowed, display)
 	}
 	return renderSkillResult(info, body), nil
 }

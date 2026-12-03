@@ -836,6 +836,14 @@ type realToolExecutor struct {
 	// the completion notices belong to ("" means session).
 	bg        *backgroundRegistry
 	bgSession string
+	// skillMu guards skillAllowance: handleSkill sets it when a
+	// skill with allowed-tools activates, Execute reads it, and
+	// the loop dispatches calls in parallel.
+	skillMu sync.Mutex
+	// skillAllowance is the per-turn allowlist of the skill
+	// activated in this turn (skills.go, phase 3); nil when no
+	// skill with allowed-tools is active.
+	skillAllowance *skillAllowance
 }
 
 // backgroundRegistry returns the executor's background registry,
@@ -927,6 +935,12 @@ func (e *realToolExecutor) Execute(ctx context.Context, call openai.ToolCall) (T
 // executeUntruncated is the tool dispatch Execute wraps: it
 // runs the call and returns the full, uncut result.
 func (e *realToolExecutor) executeUntruncated(ctx context.Context, call openai.ToolCall) (ToolResult, error) {
+	// A skill with allowed-tools restricts the rest of the turn
+	// (skills.go, phase 3): a gated tool the skill does not allow
+	// fails here with a clear error, before permission or dispatch.
+	if err := e.checkSkillAllowance(call.Function.Name); err != nil {
+		return ToolResult{}, err
+	}
 	// No lock here on purpose: the loop runs a message's tool
 	// calls in parallel (like opencode), and only the shell
 	// serializes (runBash takes shellMu). Handlers use only local

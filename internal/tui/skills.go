@@ -53,13 +53,14 @@ type skillFrontmatter struct {
 // its display name and description from the frontmatter, where it
 // was found, and its directory on disk.
 type skillInfo struct {
-	ID           string
-	Name         string
-	Description  string
-	Source       string // "project", "global" or "claude-code"
-	Dir          string
-	ArgumentHint string
-	AllowedTools []string
+	ID             string
+	Name           string
+	Description    string
+	Source         string // "project", "global" or "claude-code"
+	Dir            string
+	ArgumentHint   string
+	AllowedTools   []string
+	UnknownAllowed []string // allowed-tools names with no gopencode equivalent
 }
 
 // skillSourceLabel is the human-readable source for /skills.
@@ -346,6 +347,12 @@ func skillsListText(workdir string) string {
 			if desc == "" {
 				desc = s.Name
 			}
+			// The argument hint shows here too (phase 3): it is
+			// what the skill's slash command takes, e.g.
+			// /ponytail lite.
+			if s.ArgumentHint != "" {
+				desc += " (arguments " + s.ArgumentHint + ")"
+			}
 			fmt.Fprintf(&b, "- %s [%s] — %s\n", s.ID, skillSourceLabel(s.Source), desc)
 		}
 	}
@@ -468,6 +475,87 @@ func copyDirSkill(src, dst string) error {
 	})
 }
 
+// claudeToolToGopencode maps Claude Code allowed-tools names to
+// gopencode tool names (case-insensitive). A frontmatter name with
+// no entry here is unknown: ignored with a warning, never fatal.
+var claudeToolToGopencode = map[string]string{
+	"read":  "read",
+	"edit":  "edit",
+	"write": "write",
+	"glob":  "glob",
+	"grep":  "grep",
+	"bash":  "shell",
+}
+
+// skillGatedTools are the gopencode tools an allowed-tools list
+// can restrict: the file and shell tools the Claude Code names
+// map to. Every other tool (skill, question, todowrite, task, MCP
+// tools) is not in the mapping and is never gated by a skill.
+var skillGatedTools = map[string]bool{
+	"read": true, "edit": true, "write": true,
+	"glob": true, "grep": true, "shell": true,
+}
+
+// mapAllowedTools maps a frontmatter allowed-tools list to the
+// gopencode tool names it allows, plus the names with no
+// equivalent (reported, not failed). The display names are the
+// original frontmatter names that mapped, for error messages.
+func mapAllowedTools(names []string) (allowed map[string]bool, display []string, unknown []string) {
+	allowed = map[string]bool{}
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if mapped, ok := claudeToolToGopencode[strings.ToLower(n)]; ok {
+			if !allowed[mapped] {
+				display = append(display, n)
+			}
+			allowed[mapped] = true
+			continue
+		}
+		unknown = append(unknown, n)
+	}
+	return allowed, display, unknown
+}
+
+// skillAllowance is the per-turn allowlist a skill activation
+// sets: after handleSkill loads a skill with allowed-tools, only
+// those tools may run for the rest of the turn (the executor is
+// created per turn, so the allowance dies with it).
+type skillAllowance struct {
+	skillID string
+	allowed map[string]bool
+	display []string // frontmatter names, for error messages
+}
+
+// setSkillAllowance records the allowlist of an activated skill on
+// the executor. The loop dispatches calls in parallel, so the
+// allowance is guarded by the executor's skillMu.
+func (e *realToolExecutor) setSkillAllowance(skillID string, allowed map[string]bool, display []string) {
+	e.skillMu.Lock()
+	defer e.skillMu.Unlock()
+	e.skillAllowance = &skillAllowance{skillID: skillID, allowed: allowed, display: display}
+}
+
+// checkSkillAllowance rejects a gated tool call that the active
+// skill's allowed-tools does not allow. It is a clear error the
+// loop feeds back to the model ("error: …"), so the model sees
+// the refusal and can react instead of the turn dying. Ungated
+// tools, and every call with no skill active, pass.
+func (e *realToolExecutor) checkSkillAllowance(tool string) error {
+	if tool == "bash" {
+		tool = "shell"
+	}
+	e.skillMu.Lock()
+	defer e.skillMu.Unlock()
+	a := e.skillAllowance
+	if a == nil || !skillGatedTools[tool] || a.allowed[tool] {
+		return nil
+	}
+	return fmt.Errorf("skill %s allows only %s: %s is not allowed (allowed-tools: %s)", a.skillID, strings.Join(a.display, ", "), tool, strings.Join(a.display, ", "))
+}
+
 // skillCatalogText renders layer 1 of progressive disclosure: one
 // line per skill, "id: description", for the system prompt. Empty
 // when no skills are installed, so the prompt is unchanged for
@@ -483,6 +571,11 @@ func skillCatalogText(workdir string) string {
 		desc := s.Description
 		if desc == "" {
 			desc = s.Name
+		}
+		// The argument hint rides on the catalog line, so the
+		// model sees it where it sees the skill (phase 3).
+		if s.ArgumentHint != "" {
+			desc += " (arguments " + s.ArgumentHint + ")"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", s.ID, desc)
 	}
@@ -574,6 +667,12 @@ func listSkillScripts(dir string) []string {
 func renderSkillResult(info skillInfo, body string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Skill %s (%s):\n\n%s", info.ID, info.Dir, strings.TrimRight(body, "\n"))
+	if len(info.AllowedTools) > 0 {
+		fmt.Fprintf(&b, "\n\nAllowed tools for this turn (allowed-tools): %s — other file and shell tools are not allowed while this skill is active.", strings.Join(info.AllowedTools, ", "))
+	}
+	if len(info.UnknownAllowed) > 0 {
+		fmt.Fprintf(&b, "\n\nNote: allowed-tools %s have no gopencode equivalent and were ignored.", strings.Join(info.UnknownAllowed, ", "))
+	}
 	if refs := listSkillReferences(info.Dir); len(refs) > 0 {
 		b.WriteString("\n\nReferences — read one with the read tool when it is relevant to the task; do not load them all:\n")
 		for _, r := range refs {

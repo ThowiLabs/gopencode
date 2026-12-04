@@ -262,6 +262,18 @@ func blockText(s string, fg color.Color) string {
 // collapsed shows the collapse_shell preview.
 func (m *Model) renderBashTool(msg Message, width int) []string {
 	input := "$ " + msg.Body
+	if msg.executing {
+		// A shell command still running: the command line
+		// itself carries the spinner + elapsed time, so the
+		// row visibly animates in the transcript while the
+		// command runs quietly — the shell's output is only
+		// collected (persistentShell.run) and lands when the
+		// command finishes, so without this the block would
+		// sit static for the whole run (screenshot 382).
+		// Composed into the input before wrapping, so the
+		// wrapped rows still measure what the terminal shows.
+		input = m.spinnerGlyph() + " " + input + m.liveToolElapsed()
+	}
 	output := strings.TrimSpace(msg.Detail)
 	maxLines := 10
 	maxChars := maxLines * maxInt(20, width-8)

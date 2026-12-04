@@ -919,3 +919,120 @@ func TestLoopEmitsLiveReasoningAndPendingToolEvents(t *testing.T) {
 		t.Errorf("executor ran %d calls, want 1 (the completed write, once)", got)
 	}
 }
+
+// --- visible activity while a long shell command runs (screenshot 382) ---
+
+// TestExecutingShellRowAnimates: while a shell call runs, its
+// transcript row carries the live spinner + elapsed time
+// ("⠋ $ sleep 25 (7s)"), and a later frame shows a different
+// glyph and a larger elapsed time — the row itself animates,
+// not just the strip below it.
+func TestExecutingShellRowAnimates(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	s.running = true
+	s.busyPhase = "shell"
+	s.busySecs = 7
+	m.appendToSession(s, Message{Role: "user", Body: "verifica que compila"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	m.appendToSession(s, Message{Role: "tool", Title: "shell", Body: "sleep 25", executing: true})
+	lines, _ := m.transcriptLines()
+	plain := stripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "⠋ $ sleep 25 (7s)") {
+		t.Errorf("executing shell row = %q, want it to carry the spinner and (7s)", plain)
+	}
+	m.spinnerFrame = 1
+	s.busySecs = 8
+	lines, _ = m.transcriptLines()
+	plain = stripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "⠙ $ sleep 25 (8s)") {
+		t.Errorf("executing shell row after one tick = %q, want the next glyph and (8s)", plain)
+	}
+	if strings.Contains(plain, "(7s)") {
+		t.Errorf("executing shell row after one tick = %q, want the old elapsed time gone", plain)
+	}
+}
+
+// TestSpinnerTickRefreshesExecutingRow: the 80 ms spinner tick
+// refreshes the viewport while a tool row is live — the tick
+// used to repaint only the strip, tab and footer (View
+// recomputes them), while the cached transcript froze between
+// agent events, so a quiet shell run looked frozen.
+func TestSpinnerTickRefreshesExecutingRow(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	s.running = true
+	s.busyPhase = "shell"
+	s.busySecs = 7
+	m.appendToSession(s, Message{Role: "user", Body: "verifica que compila"})
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	m.appendToSession(s, Message{Role: "tool", Title: "shell", Body: "sleep 25", executing: true})
+	if plain := stripANSI(m.viewport.View()); !strings.Contains(plain, "⠋ $ sleep 25 (7s)") {
+		t.Fatalf("viewport before the tick = %q, want the executing row with the first glyph", plain)
+	}
+	updated, _ := m.Update(spinnerTickMsg{})
+	m = updated.(Model)
+	if m.spinnerFrame != 1 {
+		t.Fatalf("spinnerFrame = %d after one tick, want 1", m.spinnerFrame)
+	}
+	if plain := stripANSI(m.viewport.View()); !strings.Contains(plain, "⠙ $ sleep 25 (7s)") {
+		t.Errorf("viewport after the tick = %q, want the executing row with the next glyph", plain)
+	}
+}
+
+// TestToolCallResultToggleExecutingRow: the toolCall event marks
+// the row executing (spinner + elapsed in the transcript, "esc
+// to interrupt" in the strip) and the toolResult event clears
+// it — including an empty result, which Detail alone cannot
+// distinguish from "still running". A turn that ends without a
+// result clears it too, so the row never spins forever.
+func TestToolCallResultToggleExecutingRow(t *testing.T) {
+	m := tempConfigModel(t)
+	s := m.cur()
+	s.messages = []Message{{Role: "user", Body: "verifica que compila"}}
+	m.agentGen = map[string]int{"s1": 3}
+	m.agentChans = map[string]chan agentEvent{"s1": make(chan agentEvent, 64)}
+	apply := func(ev agentEvent) Model {
+		ev.gen = 3
+		ev.sessionID = "s1"
+		updated, _ := m.Update(agentEventMsg{ev: ev})
+		m = updated.(Model)
+		return m
+	}
+	s.running = true
+	m.appendToSession(s, Message{Role: "assistant", Body: ""})
+	shellCall := func(id, cmd string) openai.ToolCall {
+		return openai.ToolCall{ID: id, Type: "function", Function: openai.FunctionCall{Name: "shell", Arguments: `{"command":"` + cmd + `"}`}}
+	}
+	m = apply(agentEvent{kind: "toolCall", toolCall: shellCall("call_1", "sleep 25")})
+	row := m.cur().messages[2]
+	if row.Role != "tool" || !row.executing {
+		t.Fatalf("tool row after toolCall = %+v, want an executing shell row", row)
+	}
+	if plain := stripANSI(m.View()); !strings.Contains(plain, "$ sleep 25 (0s)") || !strings.Contains(plain, "esc to interrupt") {
+		t.Errorf("view while the shell runs = %q, want the live row and the interrupt hint", plain)
+	}
+	// Empty result, like sleep: the row must stop animating.
+	m = apply(agentEvent{kind: "toolResult", toolCall: openai.ToolCall{ID: "call_1"}, result: ""})
+	if m.cur().messages[2].executing {
+		t.Error("tool row is still executing after its (empty) result")
+	}
+	if plain := stripANSI(strings.Join(mustTranscriptLines(t, m), "\n")); strings.Contains(plain, "$ sleep 25 (") {
+		t.Errorf("finished shell row = %q, want no elapsed time on a completed row", plain)
+	}
+	// A second call whose turn ends without a result.
+	m = apply(agentEvent{kind: "toolCall", toolCall: shellCall("call_2", "sleep 5")})
+	if !m.cur().messages[3].executing {
+		t.Fatalf("second tool row after toolCall = %+v, want it executing", m.cur().messages[3])
+	}
+	m = apply(agentEvent{kind: "done", text: "Listo."})
+	if m.cur().messages[3].executing {
+		t.Error("tool row is still executing after the turn ended without a result")
+	}
+}
+
+func mustTranscriptLines(t *testing.T, m Model) []string {
+	t.Helper()
+	lines, _ := m.transcriptLines()
+	return lines
+}

@@ -61,6 +61,16 @@ type Message struct {
 	PendingDiff string
 	pending     bool
 	failed      bool
+	// executing marks a tool row whose call closed and is now
+	// running (toolCall event) until its result lands
+	// (toolResult event) or the turn ends: the row shows the
+	// live spinner + elapsed time, and the spinner tick
+	// refreshes the viewport while it is set, so a long quiet
+	// shell command visibly animates instead of freezing the
+	// transcript (screenshot 382). It is display-only: a
+	// completed row with an empty result is not executing, and
+	// a failed row never was.
+	executing bool
 	// Thinking block (ocd transcript.rs Content::Reasoning):
 	// the reasoning's start/end wall times, for the
 	// "Thought: <duración>" header and the grouped
@@ -774,6 +784,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// while anything is running.
 		m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
 		if m.anyRunning() {
+			// The strip, tab and footer repaint every tick
+			// because View() recomputes them — but the
+			// transcript viewport is cached (refresh skips
+			// SetContent unless the transcript changed), and
+			// the tick never refreshed it. So while a shell
+			// command ran quietly — no agent events, no
+			// output until it finishes — the transcript
+			// froze between events even though the spinner
+			// kept turning below it (screenshot 382). Refresh
+			// while a row is live, so the executing tool row
+			// (spinner + elapsed, messageRenderKey busts its
+			// cache entry every frame) repaints too.
+			if m.liveActivityRow() {
+				m.refresh()
+			}
 			return m, spinnerTickCmd()
 		}
 		return m, nil
@@ -1826,6 +1851,17 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 			write(strconv.Itoa(m.spinnerFrame))
 		}
 	}
+	if msg.Role == "tool" && (msg.executing || msg.pending) {
+		// A tool row still running: its spinner glyph changes
+		// every 80 ms tick (and the elapsed time every second),
+		// so the cached row must re-render — otherwise the
+		// tick refresh below would repaint the same frozen
+		// row, and a long quiet shell command would look
+		// frozen in the transcript (screenshot 382). The
+		// frame alone busts the key; the elapsed rides along,
+		// since the frame changes every tick.
+		write(strconv.Itoa(m.spinnerFrame))
+	}
 	for _, f := range msg.Files {
 		write(f.path)
 		write(f.status)
@@ -1994,7 +2030,10 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		// the tool's block only once the call completes and
 		// executes. While no argument has arrived yet the
 		// summary is just the tool name, so the verb stands
-		// alone ("Writing…", not "Writing write…").
+		// alone ("Writing…", not "Writing write…"). The
+		// spinner replaces the "→" and the elapsed time rides
+		// behind, so the row animates while the arguments
+		// stream in instead of sitting static.
 		if msg.pending {
 			// An edit/write whose arguments are streaming
 			// in with a diff to show: the block header plus
@@ -2005,11 +2044,11 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			if (msg.Title == "edit" || msg.Title == "write") && msg.PendingDiff != "" {
 				return m.renderPendingDiffTool(msg, width)
 			}
-			line := "→ " + pendingToolVerb(msg.Title) + " "
+			line := m.spinnerGlyph() + " " + pendingToolVerb(msg.Title) + " "
 			if msg.Body != "" && msg.Body != msg.Title {
 				line += msg.Body + " "
 			}
-			line += "…"
+			line += "…" + m.liveToolElapsed()
 			return wrapToolLine(line, width)
 		}
 		// Tool calls are expandable (ocd: clicking a tool call
@@ -2028,6 +2067,9 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			if msg.Detail != "" {
 				line += " " + msg.Detail
 			}
+			if msg.executing {
+				line = m.liveToolLine(line)
+			}
 			return wrapToolLine(line, width)
 		case "bash", "shell":
 			return m.renderBashTool(msg, width)
@@ -2039,6 +2081,9 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 				line := "→ Read " + msg.Body
 				if msg.Detail != "" {
 					line += " " + msg.Detail
+				}
+				if msg.executing {
+					line = m.liveToolLine(line)
 				}
 				return wrapToolLine(line, width)
 			}
@@ -2054,6 +2099,9 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			line := "→ " + verb + " " + msg.Body
 			if msg.Detail != "" {
 				line += " " + msg.Detail
+			}
+			if msg.executing {
+				line = m.liveToolLine(line)
 			}
 			return wrapToolLine(line, width)
 		}

@@ -47,6 +47,44 @@ func (m Model) spinnerGlyph() string {
 	return spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
 }
 
+// liveToolElapsed is the running tool row's elapsed time,
+// "(7s)", from the session's busy-seconds counter — the same
+// counter the status strip shows, so the row and the strip
+// agree while a tool runs.
+func (m Model) liveToolElapsed() string {
+	return " (" + formatElapsed(int64(m.cur().busySecs)*1000) + ")"
+}
+
+// liveToolLine decorates a one-line tool row that is still
+// executing: the spinner glyph in front, the elapsed time
+// behind — the row itself becomes visible activity, not just
+// the strip below it. The glyph and the elapsed are plain
+// text inside the line (before wrapping), so the wrapped row
+// still measures exactly what the terminal shows.
+func (m Model) liveToolLine(line string) string {
+	return m.spinnerGlyph() + " " + line + m.liveToolElapsed()
+}
+
+// liveActivityRow reports whether the shown session has a row
+// that animates on the spinner tick: a tool row still running
+// (its call closed and executing, or its arguments still
+// streaming in) or a live thinking block. Only then does the
+// tick refresh the viewport; otherwise the 80 ms tick
+// repaints just the strip, tab and footer as before.
+func (m Model) liveActivityRow() bool {
+	s := m.cur()
+	for i := range s.messages {
+		msg := &s.messages[i]
+		if msg.Role == "tool" && (msg.executing || msg.pending) {
+			return true
+		}
+		if msg.Role == "thinking" && !msg.thinkDone() {
+			return true
+		}
+	}
+	return false
+}
+
 // anyRunning reports whether any session is running (a tab spinner
 // or a status strip is showing somewhere).
 func (m Model) anyRunning() bool {

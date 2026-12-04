@@ -1416,12 +1416,26 @@ func failPendingToolRows(s *Session, reason string) {
 		m := &s.messages[i]
 		if m.Role == "tool" && m.pending {
 			m.pending = false
+			m.executing = false
 			m.failed = true
 			m.Detail = reason
 			m.toolCallID = ""
 			// The preview was of a diff that never ran:
 			// discard it with the row, like the call.
 			m.PendingDiff = ""
+		}
+	}
+}
+
+// clearExecutingToolRows marks every executing tool row of the
+// session finished: the turn ended (done, error, refusal,
+// cancel) without a toolResult for it, so the row must stop
+// animating instead of spinning forever. Called next to
+// failPendingToolRows at every turn end.
+func clearExecutingToolRows(s *Session) {
+	for i := range s.messages {
+		if s.messages[i].Role == "tool" {
+			s.messages[i].executing = false
 		}
 	}
 }
@@ -1703,6 +1717,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		}
 		if row := pendingToolRow(s, ev.toolCall); row != nil {
 			row.pending = false
+			row.executing = true
 			row.Body = toolCallDisplay(ev.toolCall)
 			// The arguments closed: the preview was of a
 			// diff not yet run, so it goes — the row shows
@@ -1716,6 +1731,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 				Role: "tool", Title: ev.toolCall.Function.Name,
 				Body:       toolCallDisplay(ev.toolCall),
 				toolCallID: ev.toolCall.ID,
+				executing:  true,
 			})
 		}
 		setToolBusyPhase(s, ev.toolCall, toolCallDisplay(ev.toolCall))
@@ -1739,6 +1755,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 				s.messages[i].Detail = ev.result
 				s.messages[i].Patch = ev.patch
 				s.messages[i].Files = ev.files
+				// The call finished: the row stops animating
+				// (a completed row with an empty result is
+				// not executing — Detail alone cannot tell
+				// them apart, so the flag is what does).
+				s.messages[i].executing = false
 				// The real diff replaces the preview (already
 				// cleared when the call closed; cleared again
 				// so a row that never went through toolCall
@@ -1929,6 +1950,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		collapseThinking(s)
 		collapseToolRows(s)
 		failPendingToolRows(s, "the turn ended before the tool call completed")
+		clearExecutingToolRows(s)
 		m.dropEmptyStreamingAssistant(s)
 		// A stream that ended early (stalled server, connection
 		// cut without [DONE]) says so in the transcript, right
@@ -1980,8 +2002,10 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		collapseToolRows(s)
 		if ev.err != nil {
 			failPendingToolRows(s, ev.err.Error())
+			clearExecutingToolRows(s)
 		} else {
 			failPendingToolRows(s, "the turn failed")
+			clearExecutingToolRows(s)
 		}
 		m.dropEmptyStreamingAssistant(s)
 		m.appendToSession(s, Message{Role: "system", Body: "Agent error: " + ev.err.Error()})
@@ -2013,6 +2037,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		collapseThinking(s)
 		collapseToolRows(s)
 		failPendingToolRows(s, reason)
+		clearExecutingToolRows(s)
 		m.appendToSession(s, Message{Role: "system", Body: reason})
 		m.dropAgentStream(s.id)
 		// Files may have changed before the refusal: the turn's
@@ -2026,6 +2051,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		collapseThinking(s)
 		collapseToolRows(s)
 		failPendingToolRows(s, "interrupted")
+		clearExecutingToolRows(s)
 		m.dropAgentStream(s.id)
 		// Files may have changed before the cancel: the turn's
 		// checkpoint finalizes so /rewind can undo them.

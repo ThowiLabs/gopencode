@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	lipgloss "charm.land/lipgloss/v2"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
@@ -37,6 +38,15 @@ type moduleBrowserLoginState struct {
 	// err is a callback/verification failure, shown in the
 	// dialog with the paste fallback still available.
 	err string
+	// copyFocus is Tab focus: false edits the paste field
+	// (Enter submits), true focuses the Copy link button
+	// (Enter copies the URL). A bare "c" cannot copy: the
+	// paste field eats it as part of a key.
+	copyFocus bool
+	// copied is set after a successful copy; copyFailed after
+	// a copy the terminal could not do (no OSC52).
+	copied     bool
+	copyFailed bool
 }
 
 // moduleBrowserLoginDoneMsg is the result of the wait command:
@@ -108,6 +118,41 @@ func (m *Model) moduleBrowserLoginSubmit() {
 	m.moduleAuthSubmit()
 }
 
+// moduleBrowserLoginCopyLink copies the Studio URL with the
+// shared OSC52 helper (clipboard.go). On success the dialog says
+// so; on a terminal without OSC52 support nothing is copied and
+// the dialog says so honestly, with the URL already shown above
+// as plain text to copy by hand (the export.go fallback pattern).
+func (m *Model) moduleBrowserLoginCopyLink() {
+	if m.moduleLogin == nil || m.moduleLogin.attempt == nil {
+		return
+	}
+	if copyToClipboard(m.moduleLogin.attempt.URL()) {
+		m.moduleLogin.copied = true
+		m.moduleLogin.copyFailed = false
+	} else {
+		m.moduleLogin.copied = false
+		m.moduleLogin.copyFailed = true
+	}
+}
+
+// moduleBrowserLoginButtonRow is the dialog's button row: Copy
+// link on the left, Submit on the right (promptDialogRows draws
+// Submit alone; this replaces that row). The focused button is
+// white on #23344B, the other muted.
+func (m *Model) moduleBrowserLoginButtonRow() string {
+	copyFocused := m.moduleLogin != nil && m.moduleLogin.copyFocus
+	var copyBtn, submitBtn string
+	if copyFocused {
+		copyBtn = lipgloss.NewStyle().Foreground(fgBase).Background(selectedBG).Render(" Copy link ")
+		submitBtn = dlgStyle(fgMuted, false).Render(" Submit ")
+	} else {
+		copyBtn = dlgStyle(fgMuted, false).Render(" Copy link ")
+		submitBtn = lipgloss.NewStyle().Foreground(fgBase).Background(selectedBG).Render(" Submit ")
+	}
+	return dialogSpaces(dialogWidth-3-12-1-8) + copyBtn + dialogSpaces(1) + submitBtn + dialogSpaces(3)
+}
+
 // waitModuleBrowserLoginCmd waits for Studio to post the key
 // back, then verifies it with /alpha/whoami before reporting
 // it: a key that does not verify is an error, not a save.
@@ -160,8 +205,20 @@ func (m *Model) moduleBrowserLoginRenderRows() []string {
 	} else {
 		extra = append(extra, dialogSpaces(3)+dlgStyle(fgMuted, false).Render("Waiting for the browser… (or paste a key below)"))
 	}
+	if m.moduleLogin != nil && m.moduleLogin.copied {
+		extra = append(extra, dialogSpaces(3)+lipgloss.NewStyle().Foreground(successFG).Background(dialogBG).Render("Link copied"))
+	}
+	if m.moduleLogin != nil && m.moduleLogin.copyFailed {
+		for _, line := range wrapText("Clipboard is not supported by this terminal — nothing was copied. Copy the URL above by hand.", inner) {
+			extra = append(extra, dialogSpaces(3)+line)
+		}
+	}
+	extra = append(extra, dialogSpaces(3)+dlgStyle(fgMuted, false).Render("Tab: Copy link"))
 	extra = append(extra, d.blankRow())
 	rows := append(append([]string{}, base[:3]...), extra...)
 	rows = append(rows, base[3:]...)
+	// The prompt's Submit row becomes the two-button row: Copy
+	// link + Submit (second to last: the last row is blank).
+	rows[len(rows)-2] = m.moduleBrowserLoginButtonRow()
 	return rows
 }

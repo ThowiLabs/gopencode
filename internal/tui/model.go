@@ -989,13 +989,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// module-auth prompt, plus a callback in flight:
 			// typing edits the pasted key, Enter saves it (and
 			// cancels the callback), Esc cancels the login.
+			// Tab moves focus to the Copy link button (Enter
+			// copies the URL); typing while it is focused is
+			// ignored so no keystroke lands in the paste field.
 			if m.dialog.kind == dialogModuleBrowserLogin {
 				switch msg.String() {
 				case "esc":
 					m.cancelModuleBrowserLogin()
 					return m, nil
+				case "tab", "shift+tab":
+					if m.moduleLogin != nil {
+						m.moduleLogin.copyFocus = !m.moduleLogin.copyFocus
+					}
+					return m, nil
 				case "enter":
+					if m.moduleLogin != nil && m.moduleLogin.copyFocus {
+						m.moduleBrowserLoginCopyLink()
+						return m, nil
+					}
 					m.moduleBrowserLoginSubmit()
+					return m, nil
+				}
+				if m.moduleLogin != nil && m.moduleLogin.copyFocus {
 					return m, nil
 				}
 				m.moduleAuthEdit(msg)

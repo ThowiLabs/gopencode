@@ -1,58 +1,59 @@
 # gopencode
 
-A pure-Go terminal coding agent, built in stages. Stage 1 is the visual
-skeleton only: it clones the opencode TUI layout, with sample data, and
-calls no model.
+A pure-Go terminal coding agent, a 1:1 clone of the ocd/opencode TUI.
+Go only — no Node, no TypeScript, no Bun, no C compiler, no MSVC.
+One static binary (`CGO_ENABLED=0`), no background server, no extra
+console windows on Windows.
 
-## Stage 1 — visual skeleton
+![gopencode home screen](assets/screenshots/gopencode.png)
 
-A 1:1 visual clone of the ocd/opencode TUI (verified cell by cell
-against the real ocd capture; see `ocd-reference.png` and
-`side-by-side-home.png`).
+## What it is
 
-- Home screen: big centred block wordmark (`gopencode`, same block
-  font as ocd's `opencode-d`), no top bar, no status bar.
+The opencode TUI rebuilt in Go: same layout, same dialogs, same
+keymap, verified cell by cell against the real ocd capture.
+
+- Home screen: big centred block wordmark (`gopencode`), no top bar,
+  no status bar.
 - Composer: centred box, 75 cells wide, blue left bar `┃`, bottom
   cap `╹▀▀▀▀`, placeholder `Ask anything… "Fix a TODO in the codebase"`,
   metadata `Build · <model> <provider>` inside the box.
 - Footer under the composer: current folder left, `shift+tab agents`
   and `ctrl+p commands` right; version bottom-right.
-- Session view: tab strip (`New session` + ` + `), user messages as
-  raised blocks with a blue left bar on `#141414`, assistant text
-  plain, tool calls as single muted lines (`✱ Grep "…" (3 matches)`,
-  `→ Read <path>`), shell calls as a block (`$ <cmd>`, blank, output),
-  a `Build · <model>` footer after each assistant message, one blank
-  line before every entry, a blank status strip above the composer
-  (`⠹ Waiting for <model>… (Ns · esc to interrupt)` while a turn
-  runs), and no placeholder in the session composer.
+- Session view: tab strip (`New session` + ` + `, visible `×` to close
+  a tab), user messages as raised blocks with a blue left bar on
+  `#141414`, assistant text plain, tool calls as single muted lines
+  (`✱ Grep "…" (3 matches)`, `→ Read <path>`), shell calls as a block
+  (`$ <cmd>`, blank, output), a `Build · <model>` footer after each
+  assistant message, one blank line before every entry, a blank
+  status strip above the composer (`⠹ Waiting for <model>… (Ns · esc
+  to interrupt)` while a turn runs), and no placeholder in the
+  session composer.
 - Dark theme: background `#080808`, composer/tab panels `#202020`,
   message blocks `#141414`, muted `#808080`, single blue accent
   `#7699FE`.
-- Commands in the TUI: `/help`, `/quit` (or Ctrl+C), `/clear`,
-  `/plan`, `/build`, `/model <name>`, `/demo` (loads the sample
-  conversation). No LLM call is made.
-- Dialogs and menus (all 1:1 clones of ocd, verified cell by cell):
-  command palette (ctrl+p), slash-command autocomplete (`/`, 43
-  commands with fuzzy matching), `/help`, `/agents` (build/plan),
-  `/models` (free models), `/theme` (10 themes), `/auth` (connect an
-  integration), `/settings` (full registry), and the session list
-  (ctrl+x l, `/sessions`, `/resume`, `/continue`). Dialogs are 60 cells
-  wide, top row 8, background `#141414`, selected row `#23344B`,
-  and dim the view behind them; the session list is ocd's Large
-  dialog (88 cells wide). Shift+Tab cycles build/plan.
-  No plugin UI, no web UI, no Bun, nothing depending on TypeScript.
+- Dialogs and menus (1:1 clones of ocd): command palette (ctrl+p),
+  slash-command autocomplete (`/`, 50 commands with fuzzy matching),
+  `/help`, `/agents` (build/plan), `/models`, `/theme` (10 themes),
+  `/settings` (full registry), and the session list (ctrl+x l,
+  `/sessions`, `/resume`, `/continue`). Dialogs are 60 cells wide,
+  top row 8, background `#141414`, selected row `#23344B`, and dim
+  the view behind them; the session list is ocd's Large dialog
+  (88 cells wide). Shift+Tab cycles build/plan. Tab alone also
+  toggles build/plan — same as ocd, left as is.
+  No plugin UI, no web UI, nothing depending on TypeScript.
 - Mouse and sessions: the mouse is captured (Bubble Tea
   `WithMouseAllMotion`, on/off with the Mouse setting) and works
   like ocd — click a tab to switch, ` + ` for a new session,
-  middle-click closes a tab, right-click opens the tab menu (New
-  session / Rename / Copy session ID / Close, or the recently-closed
-  list on the empty strip), click a dialog row or a `/` popup row to
-  select it, click a tool call to expand/collapse it, click the
-  composer to place the cursor, wheel scrolls the transcript.
-  Several sessions at once, each with its own transcript, draft and
-  scroll position; ctrl+x n creates one, ctrl+x l lists them, and
-  `/new` / `/sessions` do the same. Switching tabs preserves what
-  was typed and the scroll of each session.
+  middle-click or the tab `×` closes a tab, right-click opens the
+  tab menu (New session / Rename / Copy session ID / Close, or the
+  recently-closed list on the empty strip), click a dialog row or a
+  `/` popup row to select it, click a tool call to expand/collapse
+  it, click the composer to place the cursor, wheel scrolls the
+  transcript. Several sessions at once, each with its own
+  transcript, draft and scroll position; ctrl+x n creates one,
+  ctrl+x l lists them, and `/new` / `/sessions` do the same.
+  Switching tabs preserves what was typed and the scroll of each
+  session.
 - Footer shortcuts do what they say (ocd's keymap): in `/models`,
   ctrl+f toggles a favorite on the selected model (a `*` in
   `#7699FE` at the right, the footer flips to "unfavorite", the list
@@ -65,6 +66,91 @@ against the real ocd capture; see `ocd-reference.png` and
   prefilled with the session title). The tab menu's Rename opens the
   same prompt.
 
+## Agent
+
+OpenAI-compatible streaming client (`internal/openai`, SSE with
+`data:` chunks, tool-call merging) and the agent loop
+(`internal/tui/agent.go`): system prompt (build/plan), the session's
+history, streamed text into the transcript with markdown render and
+busy spinner, tool calls executed through `ToolExecutor` and fed
+back as tool messages until the model answers with plain text. It
+runs against the session model's saved custom provider (`/models` →
+connect a provider); models with no provider keep the stage-1 echo.
+
+Tools (all native Go, matching opencode behaviour): read, write,
+edit, grep, glob, shell (the system's own shell — bash on
+Linux/macOS, PowerShell or cmd on Windows — launched as a child
+process, so `|`, `&&`, `cd` work as the real shell interprets them),
+task (subagents), skill, plus web fetch and LSP helpers. The shell
+runs with a live spinner and elapsed time on the running-tool row.
+
+Permissions: `full access` (auto accept) or prompt per tool call,
+set in `/settings`; the setting persists in `settings.json`.
+
+## Providers and models
+
+Custom providers (OpenAI-compatible base URL + API key) via
+`/models` → connect, or `/login` (Custom / Modules only — the dead
+provider rows were removed). `/credits` shows credits, including
+the GitHub user ThowiLabs.
+
+CommandCode module (`internal/modules/commandcode`): a Go code
+module for the CommandCode Go ($1) plan — no command-code CLI
+installed, only a `user_...` key. Free models on the Go plan:
+Beam 1.0 Contributor Free (default, ~1.05M context), Flint 1.1
+Free (262K), Glyph Cluster Free (256K). All three may keep
+prompts/outputs for training and do not run with `CMD_ZDR=1` —
+none is for sensitive/proprietary code. The module can be disabled
+at runtime in `/modules` or `settings.json`, or removed from
+source by deleting `internal/modules/commandcode/` and its import
+in `internal/modules/all.go`.
+
+## Skills
+
+Claude Code-style skills, gopencode's own only (project
+`.gopencode/skills` + global `~/.gopencode/skills`). The model
+sees the skill catalog in the system prompt and loads a skill with
+the `skill` tool (load by id, or list). `/skills` lists them;
+`/skill seed` installs the bundled seed set (the 7 ponytail-pro
+skills + the `gopencode` self-knowledge skill) into the global
+skills dir, live from the next turn with no restart. First run
+seeds them once; deleting one does not recreate it. A skill folder
+must be named exactly like its frontmatter `name`, or it is
+ignored. Ponytail is a persistent mode: `/ponytail [lite|full|ultra]`
+sets it for the session; saying just "ponytail" loads the skill
+for that turn only. Subagents are on/off in `settings.json` and
+`/settings` (default on); off hides the `task` tool from the model
+entirely.
+
+## Vision
+
+Attach images with `@` in the composer. Images are normalized
+with opencode's rules, Go stdlib only: 20 MiB cap, max 2000×2000,
+PNG over 384 KiB base64 → JPEG q80, sent as `image_url` parts.
+Works for the main agent and for subagents (an extension beyond
+opencode). Whether the CommandCode alpha endpoint accepts image
+parts is unverified server-side.
+
+## Sessions, export, rewind
+
+Sessions persist in SQLite under the config dir (`sessions.db`);
+`/export` saves a conversation to markdown or JSON (no `/import`).
+`/rewind` undoes a turn's file changes: every turn that changes
+files leaves a copy-on-write checkpoint (pre-turn content under
+`rewind/<sessionID>/<checkpointID>/`, max 20 per session); picking
+one shows exactly what will be restored and truncates the
+conversation to there. Shell commands are not covered, files
+outside the workdir are never touched, binaries and files over
+1 MiB are not snapshotted.
+
+## Config
+
+Config lives in `~/.gopencode` (`%USERPROFILE%\.gopencode` on
+Windows), like Claude Code's `~/.claude`. A one-time migration
+moves the old `%APPDATA%\gopencode` contents there, so nothing is
+lost. `settings.json`, `model.json`, `providers.json`,
+`sessions.db` and `skills/` all live under it.
+
 ## Usage
 
 ```sh
@@ -73,17 +159,11 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
-No background server is started, no child processes are spawned,
-no extra console windows open on Windows.
-
 ## Build (100% static, pure Go, no CGO)
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gopencode.exe ./cmd/gopencode
 ```
-
-Go only. No Visual Studio / MSVC, no MinGW, no Node, no TypeScript,
-no Bun, no C compiler.
 
 ## Custom prompt builds (one binary per employee)
 
@@ -151,61 +231,18 @@ what you may do:
 - Answer in Spanish.
 ```
 
-## Stage 2 (in progress)
-
-Step 1 done (2026-12-02): OpenAI-compatible streaming client
-(`internal/openai`, SSE with `data:` chunks, tool-call merging) plus
-the minimal agent loop (`internal/tui/agent.go`): system prompt
-(build/plan), the session's history, streamed text into the
-transcript with the existing markdown render and busy spinner, tool
-calls executed through `ToolExecutor` and fed back as tool messages
-until the model answers with plain text. It runs against the
-session model's saved custom provider (`/models` → connect a
-provider); models with no provider keep the stage-1 echo. No real
-tools yet — the loop's `Model.agentTools` is the hook where step 2
-plugs read/bash in. Verified against a local fake server
-(httptest + tmux captures `gopencode-real-reply.png`,
-`gopencode-loop-busy.png`); no real provider or API key is used.
-
-Still to do: agent loop tools (read, bash, edit, grep), sessions
-in SQLite (pure Go), HTTP API, MCP client. Still pure Go, still
-static.
-
-### /rewind — undo a turn's file changes
-
-Claude Code style. Every turn that changes files leaves a
-checkpoint behind: the first time the turn is about to modify a
-file (`write`, `edit`, `apply_patch` — including files a `task`
-subagent changes), the file's previous content is snapshotted
-copy-on-write to disk, under the config dir next to
-`sessions.db` (`rewind/<sessionID>/<checkpointID>/`, `meta.json`
-plus the pre-turn content), so checkpoints survive closing and
-reopening. `/rewind` lists the session's checkpoints (time + the
-user message that started the turn + the files it changed);
-picking one shows a confirmation with exactly what will be
-restored, created or deleted, and confirming restores the files
-to their pre-turn state, truncates the conversation to just
-after that turn's user message, and leaves a system message
-("Rewound to …") as a trace. Checkpoints of turns already
-rewound past are kept on disk but hidden; at most 20
-checkpoints per session (older ones are pruned).
-
-Limits, by design: shell commands are **not** covered — a shell
-call can touch any file, and snapshotting the whole workdir
-before every turn would be slow and fragile; the checkpoint
-records that its turn ran shell commands and the confirmation
-says so. Files outside the workdir are never touched; binaries
-and files over 1 MiB are not snapshotted. When a file changed
-on disk after the turn (by anything other than the agent), the
-confirmation flags it as a conflict instead of overwriting it
-blindly. Nothing is restored without the confirmation dialog.
-
 ## Layout
 
 ```
 cmd/gopencode/        entrypoint: flags, TUI startup
 internal/tui/         Bubble Tea model, styles, sample messages,
-                      mouse handling, sessions/tabs
+                      mouse handling, sessions/tabs, agent loop,
+                      tools, skills, vision, rewind
+internal/openai/      OpenAI-compatible streaming client
+internal/modules/     provider modules (CommandCode)
+internal/image/       image normalization (opencode rules)
+internal/store/       session persistence (SQLite)
+internal/module/      module registry
 internal/version/     version constants
 build.ps1 / build.sh  build, optionally embedding a per-employee
                       custom prompt (see "Custom prompt builds")

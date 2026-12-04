@@ -661,7 +661,18 @@ func (m *Model) authDef() []dialogSection {
 		if p.ModuleID != "" {
 			continue
 		}
-		custom = append(custom, dialogRow{label: p.Name, detail: "edit provider", action: "edit-provider:" + p.ID})
+		row := dialogRow{label: p.Name, detail: "edit provider", action: "edit-provider:" + p.ID}
+		if m.deleteArmed == p.ID {
+			// First ctrl+d arms the delete (the session
+			// list's two-step confirm): the row shows
+			// "Press ctrl+d again to confirm" in the
+			// destructive style, with no detail left over
+			// from the edit row.
+			row.label = "Press ctrl+d again to confirm"
+			row.detail = ""
+			row.danger = true
+		}
+		custom = append(custom, row)
 	}
 	custom = append(custom, dialogRow{label: "Add custom provider", action: "custom-provider"})
 	def = append(def, dialogSection{header: "Custom", rows: custom})

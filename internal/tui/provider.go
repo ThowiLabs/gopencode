@@ -231,6 +231,18 @@ func (m *Model) findCustomProvider(id string) *customProvider {
 // hasCustomProviders reports whether any custom provider is saved.
 func (m *Model) hasCustomProviders() bool { return len(m.providers) > 0 }
 
+// hasDeletableProviders reports whether any saved provider can be
+// deleted: a plain custom provider, not a module provider (the
+// module owns its catalog and auth).
+func (m *Model) hasDeletableProviders() bool {
+	for _, p := range m.providers {
+		if p.ModuleID == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // upsertCustomProvider saves a provider (matched by id) and updates
 // the in-memory list.
 func (m *Model) upsertCustomProvider(p customProvider) {
@@ -243,6 +255,61 @@ func (m *Model) upsertCustomProvider(p customProvider) {
 	}
 	m.providers = append(m.providers, p)
 	saveCustomProviders(m.providers)
+}
+
+// deleteCustomProvider removes a saved custom provider, its models
+// from the /models selector and providers.json — immediately, no
+// restart. A provider whose model is currently selected falls back
+// to the first model of another provider, or to no model when none
+// is left (never a dangling selection); every session on one of its
+// models falls back the same way, and its favorites/recents are
+// pruned. Module providers (e.g. CommandCode) are not deletable:
+// the module owns its catalog and auth, so they are refused here
+// and never get a delete row in /login.
+func (m *Model) deleteCustomProvider(id string) bool {
+	idx := -1
+	for i := range m.providers {
+		if m.providers[i].ID == id {
+			if m.providers[i].ModuleID != "" {
+				return false
+			}
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	m.providers = append(m.providers[:idx], m.providers[idx+1:]...)
+	saveCustomProviders(m.providers)
+	// Fallback: the first model of the remaining providers, in
+	// list order ("provider/model"), or "" when none is left.
+	fallback := ""
+	var fallbackKey *modelKey
+	for _, p := range m.providers {
+		if len(p.Models) > 0 {
+			fallback = p.ID + "/" + p.Models[0]
+			fallbackKey = &modelKey{Provider: p.ID, Model: p.Models[0]}
+			break
+		}
+	}
+	changed := false
+	if m.prefs.Selected != nil && m.prefs.Selected.Provider == id {
+		m.prefs.Selected = fallbackKey
+		changed = true
+	}
+	for i := range m.sessions {
+		if k := prefsKeyForSession(m.sessions[i].model); k.Provider == id {
+			m.sessions[i].model = fallback
+		}
+	}
+	if m.prefs.pruneUnknownProviders(m.providers) {
+		changed = true
+	}
+	if changed {
+		m.prefs.save()
+	}
+	return true
 }
 
 // --- the OpenAI-compatible model list client -------------------------------

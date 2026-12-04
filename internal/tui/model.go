@@ -1135,7 +1135,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// shortcuts work too (ocd keymap defs): ctrl+f
 			// favorites a model, ctrl+a opens the provider
 			// list / toggles the session scope, ctrl+d arms a
-			// session delete, ctrl+r renames a session.
+			// session delete (or a provider delete in /login),
+			// ctrl+r renames a session.
 			switch msg.String() {
 			case "esc":
 				// Esc on the advanced screen goes back to the
@@ -1211,6 +1212,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "ctrl+d":
 				if m.dialog.kind == dialogSessions {
 					m.sessionDeleteKey()
+				}
+				if m.dialog.kind == dialogAuth {
+					m.providerDeleteKey()
 				}
 				return m, nil
 			case "ctrl+r":

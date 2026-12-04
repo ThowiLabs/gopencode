@@ -91,7 +91,11 @@ set in `/settings`; the setting persists in `settings.json`.
 
 Custom providers (OpenAI-compatible base URL + API key) via
 `/models` → connect, or `/login` (Custom / Modules only — the dead
-provider rows were removed). `/credits` shows credits, including
+provider rows were removed). A saved custom provider deletes from
+`/login` with `ctrl+d` (press twice to confirm); its models leave
+`/models` at once and the selected model falls back to another
+model, or to no model. Module providers (CommandCode) cannot be
+deleted. `/credits` shows credits, including
 the GitHub user ThowiLabs.
 
 CommandCode module (`internal/modules/commandcode`): a Go code

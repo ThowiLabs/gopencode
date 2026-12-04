@@ -206,6 +206,14 @@ func (m *Model) currentDialog() *listDialog {
 			title: "Connect an integration", titleWhite: true, headerRight: "esc", indent: 4,
 			searchRow: true,
 			list:      flattenList(m.authDef()),
+			// A saved custom provider deletes with ctrl+d
+			// (two-step confirm, like the session list):
+			// the hint is muted when there is nothing to
+			// delete. Module providers are never deletable.
+			footer: &dialogFooter{
+				right: []footerPart{{text: "delete", muted: !m.hasDeletableProviders()}, {text: " ctrl+d", muted: true}},
+			},
+			footerTrail: true,
 			// The list is short now — only the "Custom" and
 			// "Modules" sections remain (the dead Popular /
 			// Services rows were removed by user order, a
@@ -1019,6 +1027,35 @@ func (m *Model) toggleModelFavorite() {
 func (m *Model) toggleSessionScope() {
 	m.sessAll = !m.sessAll
 	saveSessionScope(m.sessAll)
+}
+
+// providerDeleteKey handles ctrl+d in the /login list (the
+// session list's two-step confirm): the first press arms the
+// selected custom provider (its row shows "Press ctrl+d again to
+// confirm" in the destructive style), the second press on the
+// same row deletes it. The list stays open. "Add custom provider"
+// and module rows are not deletable: ctrl+d on them does nothing.
+func (m *Model) providerDeleteKey() {
+	rows := m.dialogRows()
+	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
+		return
+	}
+	action := rows[m.dialog.sel].action
+	if !strings.HasPrefix(action, "edit-provider:") {
+		return
+	}
+	id := strings.TrimPrefix(action, "edit-provider:")
+	if m.deleteArmed == id {
+		m.deleteArmed = ""
+		if m.deleteCustomProvider(id) {
+			// Keep the selection inside the list.
+			if rows := m.dialogRows(); m.dialog.sel >= len(rows) {
+				m.dialog.sel = maxInt(0, len(rows)-1)
+			}
+		}
+		return
+	}
+	m.deleteArmed = id
 }
 
 // sessionDeleteKey handles ctrl+d in the session list (ocd's

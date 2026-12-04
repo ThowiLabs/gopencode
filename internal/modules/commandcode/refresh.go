@@ -6,8 +6,9 @@
 // server's limits — context window, output cap, declared
 // reasoning tiers — so the catalog cannot drift stale. It never
 // empties the list: a failed fetch or an empty answer leaves the
-// embedded catalog in place, and Laguna S 2.1 free is kept even
-// when the server does not list it (pi does not list it either).
+// embedded catalog in place, and the default model (Beam 1.0
+// Contributor free) is kept even when the server does not list
+// it (pi does not list it either).
 
 package commandcode
 
@@ -142,12 +143,13 @@ var (
 
 // RefreshCatalog applies a fetched server list to the catalog:
 // the embedded models the server lists, with the server's
-// limits; Laguna S 2.1 free is kept even when the server does
-// not list it, and a server list with no embedded model in it
-// still leaves at least Laguna — the list is never emptied. An
-// empty server list is a no-op. Models the server returns that
-// the embedded catalog does not know are ignored (the module
-// only ships models it was built with).
+// limits; the default model (Beam 1.0 Contributor free) is kept
+// even when the server does not list it, and a server list with
+// no embedded model in it still leaves at least the default —
+// the list is never emptied. An empty server list is a no-op.
+// Models the server returns that the embedded catalog does not
+// know are ignored (the module only ships models it was built
+// with).
 func RefreshCatalog(server []serverModel) {
 	if len(server) == 0 {
 		return
@@ -166,9 +168,9 @@ func RefreshCatalog(server []serverModel) {
 	for _, m := range embedded {
 		s, ok := byID[m.ID]
 		if !ok {
-			// Laguna S 2.1 free is the default model and is
-			// not in pi's catalog (nor necessarily in the
-			// server's): it survives every refresh.
+			// Beam 1.0 Contributor free is the default model
+			// and is not in pi's catalog (nor necessarily in
+			// the server's): it survives every refresh.
 			if m.ID == DefaultModelID {
 				out = append(out, m)
 			}

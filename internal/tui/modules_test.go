@@ -406,21 +406,21 @@ func TestModuleAuthSubmit(t *testing.T) {
 
 func TestCommandCodeRegisteredByDefault(t *testing.T) {
 	// New() registers the compiled-in CommandCode module: a
-	// fresh install lists its catalog, starting on Laguna.
+	// fresh install lists its catalog, starting on Beam.
 	isolateConfigDir(t)
 	m := New(t.TempDir())
 	p := m.findCustomProvider("commandcode")
 	if p == nil {
 		t.Fatal("no commandcode provider after New()")
 	}
-	if len(p.Models) != 26 || p.Models[0] != "poolside/laguna-s-2.1-free" {
+	if len(p.Models) != 28 || p.Models[0] != "reflection/beam-contributor:free" {
 		t.Fatalf("commandcode models = %d, first = %q", len(p.Models), p.Models[0])
 	}
-	if got := p.ContextWindowFor("poolside/laguna-s-2.1-free"); got != 262144 {
-		t.Fatalf("Laguna context = %d, want 262144", got)
+	if got := p.ContextWindowFor("reflection/beam-contributor:free"); got != 1048576 {
+		t.Fatalf("Beam context = %d, want 1048576", got)
 	}
-	if m.cur().model != "commandcode/poolside/laguna-s-2.1-free" {
-		t.Fatalf("startup model = %q, want the Laguna default", m.cur().model)
+	if m.cur().model != "commandcode/reflection/beam-contributor:free" {
+		t.Fatalf("startup model = %q, want the Beam default", m.cur().model)
 	}
 	// /modules lists it with its wire version.
 	m.openDialog(dialogModules)
@@ -498,8 +498,8 @@ func TestModuleCatalogRefreshApplies(t *testing.T) {
 	if p == nil {
 		t.Fatal("no commandcode provider")
 	}
-	if len(p.Models) != 26 {
-		t.Fatalf("commandcode models = %d, want 26", len(p.Models))
+	if len(p.Models) != 28 {
+		t.Fatalf("commandcode models = %d, want 28", len(p.Models))
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/provider/v1/models" {
@@ -537,8 +537,8 @@ func TestModuleCatalogRefreshApplies(t *testing.T) {
 	if p.LastRefresh.IsZero() {
 		t.Error("LastRefresh is zero after a successful refresh")
 	}
-	if len(p.Models) != 26 {
-		t.Errorf("models after refresh = %d, want 26", len(p.Models))
+	if len(p.Models) != 28 {
+		t.Errorf("models after refresh = %d, want 28", len(p.Models))
 	}
 	// Fresh now: no second refresh until the TTL passes.
 	if cmd := m.refreshModuleCatalogCmdIfStale(*p); cmd != nil {
@@ -585,8 +585,8 @@ func TestModuleCatalogRefreshFailureKeepsList(t *testing.T) {
 	if !p.LastRefresh.IsZero() {
 		t.Error("LastRefresh set after a failed refresh, want zero")
 	}
-	if len(p.Models) != 26 {
-		t.Errorf("models after failed refresh = %d, want the embedded 26", len(p.Models))
+	if len(p.Models) != 28 {
+		t.Errorf("models after failed refresh = %d, want the embedded 28", len(p.Models))
 	}
 	if note := m.modelsRefreshNote(); !strings.Contains(note, "Command Code") {
 		t.Errorf("modelsRefreshNote = %q, want it to name Command Code", note)

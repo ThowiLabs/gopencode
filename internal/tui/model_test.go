@@ -37,7 +37,7 @@ func TestHomeScreen(t *testing.T) {
 	for _, want := range []string{
 		"Ask anything…",
 		"Build",
-		"poolside/laguna-s-2.1-free",
+		"reflection/beam-contributor:free (go)",
 		"Command Code",
 		"shift+tab",
 		"ctrl+p",
@@ -212,7 +212,7 @@ func TestSlashPopup(t *testing.T) {
 	// connect a provider.
 	m = press(t, m, tea.KeyEnter)
 	view = render120x32(t, m)
-	viewHas(t, view, "Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration")
+	viewHas(t, view, "Search models", "Command Code", "reflection/beam-contributor:free (go)", "connect integration")
 	for _, fake := range []string{"Big Pickle", "Free models", "Seaglass", "Tidepool", "OpenCode"} {
 		if strings.Contains(view, fake) {
 			t.Errorf("models dialog must not show fake model %q", fake)
@@ -263,7 +263,7 @@ func TestModelsDialog(t *testing.T) {
 	// No custom provider configured: the list shows the
 	// compiled-in CommandCode models — no fake models — and the
 	// option to connect a provider.
-	viewHas(t, view, "Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration")
+	viewHas(t, view, "Search models", "Command Code", "reflection/beam-contributor:free (go)", "connect integration")
 	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K"} {
 		if strings.Contains(stripANSI(view), fake) {
 			t.Errorf("models dialog must not show %q", fake)

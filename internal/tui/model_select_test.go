@@ -30,7 +30,8 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 	view := stripANSI(render120x32(t, m))
 	// With no custom provider the list shows only the compiled-in
 	// CommandCode models — no fake models, no "Free" section.
-	for _, want := range []string{"Search models", "Command Code", "poolside/laguna-s-2.1-free", "connect integration"} {
+	// The Go-plan free models carry the " (go)" tag on the row.
+	for _, want := range []string{"Search models", "Command Code", "reflection/beam-contributor:free (go)", "recursive/flint-v1.1:free (go)", "stealth/glyph-cluster:free (go)", "connect integration"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("models view missing %q", want)
 		}
@@ -40,8 +41,8 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 			t.Errorf("models view must not show %q", fake)
 		}
 	}
-	if rows := m.dialogRows(); len(rows) != 26 {
-		t.Errorf("dialogRows = %d, want 26 (the CommandCode catalog)", len(rows))
+	if rows := m.dialogRows(); len(rows) != 28 {
+		t.Errorf("dialogRows = %d, want 28 (the CommandCode catalog)", len(rows))
 	}
 	// With a real provider, the list shows only its models.
 	m.closeDialog()
@@ -176,7 +177,7 @@ func TestSelectedModelFallbackWhenGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	m3 := size120x32(t, New(t.TempDir()))
-	if m3.cur().model != "commandcode/poolside/laguna-s-2.1-free" {
+	if m3.cur().model != "commandcode/reflection/beam-contributor:free" {
 		t.Errorf("restarted model = %q, want the CommandCode default", m3.cur().model)
 	}
 	// With the module disabled too there is no model at all —

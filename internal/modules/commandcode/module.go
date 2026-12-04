@@ -21,10 +21,14 @@ const (
 	// APIKeyEnv is the environment variable carrying the key
 	// (a user_... token from Studio, commandcode.ai/settings).
 	APIKeyEnv = "COMMANDCODE_API_KEY"
-	// DefaultModelID is the default model: Laguna S 2.1 free,
-	// the first entry of the embedded catalog, so a fresh
-	// install with no saved selection starts on it.
-	DefaultModelID = "poolside/laguna-s-2.1-free"
+	// DefaultModelID is the default model: Beam 1.0 Contributor
+	// free, the first entry of the embedded catalog — the best
+	// free model on the Go plan (1M context, reasoning for
+	// code/agentic work), so a fresh install with no saved
+	// selection starts on it. It replaces Laguna S 2.1 free,
+	// whose free tier ended 2026-11-04 ("No longer served /
+	// free tier has ended").
+	DefaultModelID = "reflection/beam-contributor:free"
 )
 
 // Register adds the Command Code provider module to the
@@ -53,10 +57,10 @@ func (Provider) Name() string      { return ModuleName }
 func (Provider) Version() string   { return WireVersion }
 func (Provider) Transport() string { return TransportName }
 
-// Models returns the embedded catalog in catalog order (Laguna
-// S 2.1 free first: it is the default model). A broken embedded
-// catalog returns nothing — the provider registers with no
-// models instead of the app crashing (see catalog.go).
+// Models returns the embedded catalog in catalog order (Beam
+// 1.0 Contributor free first: it is the default model). A broken
+// embedded catalog returns nothing — the provider registers with
+// no models instead of the app crashing (see catalog.go).
 func (Provider) Models() []module.ModelInfo {
 	entries := catalogModels()
 	out := make([]module.ModelInfo, 0, len(entries))

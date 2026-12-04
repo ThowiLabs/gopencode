@@ -20,12 +20,17 @@ import (
 var embeddedModelsJSON []byte
 
 // catalogModel is one entry of models.json: the pi MODELS array
-// (plus the Laguna default, which pi does not list) in the same
-// field meanings — id, display name, reasoning flag, input kinds,
-// context window and max output in tokens. "free" mirrors pi's
-// ZERO_COST: pi reports $0 for every model; the Go plan still
-// debits credits with per-model multipliers, so this is not a
-// promise of zero cost (see README.md).
+// (plus the three Go-plan free models, which pi does not list)
+// in the same field meanings — id, display name, reasoning flag,
+// input kinds, context window and max output in tokens. "free"
+// mirrors pi's ZERO_COST: pi reports $0 for every model; the Go
+// plan still debits credits with per-model multipliers, so this
+// is not a promise of zero cost (see README.md). The three Go
+// free models carry " (go)" in their display name and their own
+// reasoning tiers in "efforts" (commandcode.ai model pages:
+// Beam 1.05M context / 131072 max output, Flint 262K / 235929,
+// Glyph 256K / 256000 — the refresh replaces them with
+// server-declared values at runtime).
 type catalogModel struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
@@ -34,22 +39,24 @@ type catalogModel struct {
 	Context   int      `json:"context"`
 	Output    int      `json:"output"`
 	Free      bool     `json:"free"`
-	// Efforts is the server-declared reasoning tiers for this
-	// model, set only by a catalog refresh (refresh.go); nil
+	// Efforts is the model's reasoning tiers: from the embedded
+	// catalog (models.json "efforts") when the entry declares
+	// them, else set by a catalog refresh (refresh.go); nil
 	// means the shared reasoningEfforts list. A non-nil empty
 	// list means the server declared no tiers for it.
-	Efforts []string `json:"-"`
+	Efforts []string `json:"efforts,omitempty"`
 }
 
 // reasoningEfforts are the selectable reasoning variants for a
 // reasoning model (plan §4). Pi's index.ts carries no per-model
-// effort list — the CLI exposes these levels — so every reasoning
-// model offers the same set until the catalog refresh (phase 4)
-// replaces them with the server-declared reasoningEfforts from
-// GET /provider/v1/models. The effort is sent as
-// params.reasoning_effort (verified against the gateway by
-// third-party providers); a tier the model does not declare is
-// never sent, because the gateway rejects it with 400.
+// effort list — the CLI exposes these levels — so a reasoning
+// model with no per-model list in the catalog offers this set
+// until the catalog refresh (phase 4) replaces it with the
+// server-declared reasoningEfforts from GET /provider/v1/models.
+// The effort is sent as params.reasoning_effort (verified
+// against the gateway by third-party providers); a tier the
+// model does not declare is never sent, because the gateway
+// rejects it with 400.
 var reasoningEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 var (

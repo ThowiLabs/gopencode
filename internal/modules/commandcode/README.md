@@ -20,13 +20,31 @@ the `x-command-code-version` header. When the code and
   "Command Code", transport `alpha-generate`.
 - `catalog.go` + `models.json` — the embedded catalog: pi's 25
   open-weight models (code values win over the README table:
-  DeepSeek max out is 131072, not 128K) plus **Laguna S 2.1 free**
-  (`poolside/laguna-s-2.1-free`, 256k) first — it is the default
-  model. Proprietary models (claude-*, gpt-*, google/gemini-*) are
-  intentionally omitted, like pi. Laguna's output limit (65536)
-  and reasoning flag (false) are the module's assumptions: pi does
-  not list Laguna, and no published limit was found; the gateway
-  clamps `max_tokens` to the model's true limit.
+  DeepSeek max out is 131072, not 128K) plus the three Go-plan
+  free models first — **Beam 1.0 Contributor (go)**
+  (`reflection/beam-contributor:free`, 1M context, 131072 max
+  output), **Flint 1.1 (go)** (`recursive/flint-v1.1:free`,
+  262K, 235929) and **Glyph Cluster (go)**
+  (`stealth/glyph-cluster:free`, 256K, 256000) — all `$0` on
+  Go, all with their own reasoning tiers in `models.json`
+  (`efforts`: Beam low/medium/high/xhigh/max, Flint
+  low/medium/high, Glyph low/medium/high/xhigh). Beam is the
+  default model. Proprietary models (claude-*, gpt-*,
+  google/gemini-*) are intentionally omitted, like pi. The
+  context windows come from the official CommandCode model
+  pages; the max-output caps from the model vendors (Reflection
+  131072, OpenRouter 235929 for Flint, Vercel AI Gateway
+  256000 for Glyph) — the refresh replaces them with the
+  server's values at runtime. The dead Laguna S 2.1 free
+  (`poolside/laguna-s-2.1-free`) was removed: its free tier
+  ended 2026-11-04 ("No longer served / free tier has
+  ended"). The ` (go)` suffix on the display name is also
+  shown on the `/models` row and in the footer (dialog.go
+  `modelLabel`): the dialog shows model ids, not display
+  names, so the tag rides on the row label to be visible.
+  Caveat, not shown in the UI: the three free models may keep
+  prompts/outputs for training and do not run with `CMD_ZDR=1`
+  — none is for sensitive/proprietary code.
 - `alpha.go` — the transport: the envelope
   `{config, memory, taste, skills, permissionMode, params}`,
   `stream: true` always, headers `Authorization: Bearer`,
@@ -81,12 +99,13 @@ the `x-command-code-version` header. When the code and
 - `refresh.go` — catalog background refresh (phase 4): `GET
   /provider/v1/models` (readable with a `user_...` key) filters
   the embedded catalog to the ids the server returns and applies
-  the server's limits and declared `reasoningEfforts`; Laguna S
-  2.1 free is kept even when the server does not list it, and a
-  failed fetch or an empty answer leaves the embedded catalog in
-  place — the list is never emptied by a network failure. The
-  TUI refreshes it in the background like the custom providers
-  (TTL 5 min, on `/models` open and on model pick).
+  the server's limits and declared `reasoningEfforts`; Beam 1.0
+  Contributor free is kept even when the server does not list
+  it, and a failed fetch or an empty answer leaves the embedded
+  catalog in place — the list is never emptied by a network
+  failure. The TUI refreshes it in the background like the
+  custom providers (TTL 5 min, on `/models` open and on model
+  pick).
 
 ## Auth
 
@@ -151,7 +170,7 @@ capture runs against a local fake NDJSON server with
 `COMMANDCODE_BASE_URL=http://127.0.0.1:18080` (a testing hook that
 mirrors the CLI's `--local`; only an explicit env var enables it).
 A real-key turn can only be tested by the user on his PC: pick
-Laguna S 2.1 free in `/models` and ask anything; a 401 means the
+Beam 1.0 Contributor (go) in `/models` and ask anything; a 401 means the
 key is wrong, a 403 `MODEL_NOT_IN_PLAN` means the model is outside
 the plan.
 

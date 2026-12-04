@@ -414,7 +414,7 @@ func (m *Model) modelsDef() []dialogSection {
 			k := knownModel{
 				key: modelKey{Provider: p.ID, Model: id},
 				sessionID: p.ID + "/" + id,
-				name: id, providerName: p.Name,
+				name: m.modelLabel(p.ModuleID, id), providerName: p.Name,
 			}
 			if sectioned[k.key.String()] {
 				continue
@@ -454,8 +454,32 @@ func (m *Model) modelsDefFiltered(q string) []dialogSection {
 type knownModel struct {
 	key          modelKey
 	sessionID    string // "provider/model" for the session's model field
-	name         string // display name (the model id)
+	name         string // display name (the model id, plus " (go)" for a Go-plan model)
 	providerName string // display name of the provider
+}
+
+// modelLabel is the /models row label for a model id: the id
+// itself — the dialog and the footer show ids, not display
+// names — plus " (go)" when the model is a Go-plan model: its
+// display name in the module catalog carries the " (go)"
+// suffix (commandcode catalog.go), and the tag has to ride on
+// the label to be visible at all. The id itself is untouched:
+// the key, the session model and the row action still carry the
+// bare id.
+func (m *Model) modelLabel(moduleID, id string) string {
+	if moduleID == "" || m.modules == nil {
+		return id
+	}
+	mod, ok := m.modules.Provider(moduleID)
+	if !ok {
+		return id
+	}
+	for _, info := range mod.Models() {
+		if info.ID == id && strings.HasSuffix(info.Name, " (go)") {
+			return id + " (go)"
+		}
+	}
+	return id
 }
 
 // knownModels returns every known model (custom providers only).
@@ -466,7 +490,7 @@ func (m *Model) knownModels() []knownModel {
 			out = append(out, knownModel{
 				key: modelKey{Provider: p.ID, Model: id},
 				sessionID: p.ID + "/" + id,
-				name: id, providerName: p.Name,
+				name: m.modelLabel(p.ModuleID, id), providerName: p.Name,
 			})
 		}
 	}

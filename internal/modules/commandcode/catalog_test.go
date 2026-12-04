@@ -3,6 +3,8 @@ package commandcode
 import (
 	"strings"
 	"testing"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
 func TestCatalogLoads(t *testing.T) {
@@ -10,8 +12,8 @@ func TestCatalogLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadCatalog: %v", err)
 	}
-	if len(models) != 26 {
-		t.Fatalf("catalog has %d models, want 26 (25 pi + Laguna)", len(models))
+	if len(models) != 28 {
+		t.Fatalf("catalog has %d models, want 28 (25 pi + 3 Go free)", len(models))
 	}
 	// The default model is first: a fresh install with no saved
 	// selection starts on it.
@@ -48,6 +50,9 @@ func TestCatalogMatchesPi(t *testing.T) {
 	// where they differ (DeepSeek max out is 131072, not 128K).
 	cases := map[string]struct{ context, output int; reasoning bool }{
 		"deepseek/deepseek-v4-pro":        {1000000, 131072, true},
+		"reflection/beam-contributor:free": {1048576, 131072, true},
+		"recursive/flint-v1.1:free":       {262144, 235929, true},
+		"stealth/glyph-cluster:free":      {256000, 256000, true},
 		"moonshotai/Kimi-K2.7-Code":       {256000, 65536, true},
 		"moonshotai/Kimi-K2.7-Code-Highspeed": {262000, 65536, true},
 		"moonshotai/Kimi-K2.6":            {256000, 65536, false},
@@ -66,11 +71,59 @@ func TestCatalogMatchesPi(t *testing.T) {
 				id, m.Context, m.Output, m.Reasoning, want.context, want.output, want.reasoning)
 		}
 	}
-	if _, ok := lookupModel("poolside/laguna-s-2.1-free"); !ok {
-		t.Fatal("default Laguna model missing from the catalog")
+	// The dead Laguna S 2.1 free model (free tier ended
+	// 2026-11-04) is gone; the three Go-plan free models are in.
+	if _, ok := lookupModel("poolside/laguna-s-2.1-free"); ok {
+		t.Fatal("dead Laguna model still in the catalog")
 	}
 	if _, ok := lookupModel("claude-sonnet-4-6"); ok {
 		t.Fatal("proprietary model in the catalog: pi omits them on purpose")
+	}
+}
+
+// TestGoFreeModels: the three Go-plan free models (Beam, Flint,
+// Glyph) are in the catalog, marked Free, labelled " (go)" in
+// the display name, with the published limits and the reasoning
+// tiers from the CommandCode model pages.
+func TestGoFreeModels(t *testing.T) {
+	cases := map[string]struct {
+		name    string
+		context int
+		output  int
+		efforts string
+	}{
+		"reflection/beam-contributor:free": {"Beam 1.0 Contributor (go)", 1048576, 131072, "low,medium,high,xhigh,max"},
+		"recursive/flint-v1.1:free":       {"Flint 1.1 (go)", 262144, 235929, "low,medium,high"},
+		"stealth/glyph-cluster:free":      {"Glyph Cluster (go)", 256000, 256000, "low,medium,high,xhigh"},
+	}
+	for id, want := range cases {
+		m, ok := lookupModel(id)
+		if !ok {
+			t.Fatalf("lookupModel(%q) not found", id)
+		}
+		if m.Name != want.name || !m.Free {
+			t.Fatalf("model %q = name %q free %v, want %q free true", id, m.Name, m.Free, want.name)
+		}
+		if m.Context != want.context || m.Output != want.output || !m.Reasoning {
+			t.Fatalf("model %q = ctx %d out %d reasoning %v, want %d %d true",
+				id, m.Context, m.Output, m.Reasoning, want.context, want.output)
+		}
+		info := toModelInfo(m)
+		if got := strings.Join(info.ReasoningEfforts, ","); got != want.efforts {
+			t.Fatalf("model %q efforts = %q, want %q", id, got, want.efforts)
+		}
+		if !m.declaresEffort("low") || m.declaresEffort("ultra") {
+			t.Fatalf("model %q declares low=%v ultra=%v, want true/false",
+				id, m.declaresEffort("low"), m.declaresEffort("ultra"))
+		}
+	}
+	// Flint offers no xhigh/max and Glyph no max, even though
+	// the shared list has them: the embedded tiers win.
+	if m, _ := lookupModel("recursive/flint-v1.1:free"); m.declaresEffort("xhigh") {
+		t.Error("Flint declares xhigh, want only low/medium/high")
+	}
+	if m, _ := lookupModel("stealth/glyph-cluster:free"); m.declaresEffort("max") {
+		t.Error("Glyph declares max, want only low/medium/high/xhigh")
 	}
 }
 
@@ -83,8 +136,8 @@ func TestProviderModels(t *testing.T) {
 		t.Fatalf("transport = %q, want alpha-generate", p.Transport())
 	}
 	models := p.Models()
-	if len(models) != 26 {
-		t.Fatalf("Models() = %d, want 26", len(models))
+	if len(models) != 28 {
+		t.Fatalf("Models() = %d, want 28", len(models))
 	}
 	if models[0].ID != DefaultModelID {
 		t.Fatalf("Models()[0] = %q, want the default %q", models[0].ID, DefaultModelID)
@@ -103,11 +156,23 @@ func TestProviderModels(t *testing.T) {
 			t.Fatalf("non-reasoning model %q has reasoning efforts", m.ID)
 		}
 	}
-	// Reasoning efforts are the plan's set (pi carries no
-	// per-model list).
-	want := "low,medium,high,xhigh,max"
-	if got := strings.Join(models[1].ReasoningEfforts, ","); got != want {
-		t.Fatalf("reasoning efforts = %q, want %q", got, want)
+	// Reasoning efforts: the shared set for a model with no
+	// per-model list (DeepSeek), the embedded tiers for the Go
+	// free models (Beam the full set, Flint low/medium/high,
+	// Glyph low/medium/high/xhigh).
+	byID := map[string]module.ModelInfo{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	for id, want := range map[string]string{
+		"deepseek/deepseek-v4-pro":        "low,medium,high,xhigh,max",
+		"reflection/beam-contributor:free": "low,medium,high,xhigh,max",
+		"recursive/flint-v1.1:free":       "low,medium,high",
+		"stealth/glyph-cluster:free":      "low,medium,high,xhigh",
+	} {
+		if got := strings.Join(byID[id].ReasoningEfforts, ","); got != want {
+			t.Fatalf("reasoning efforts for %q = %q, want %q", id, got, want)
+		}
 	}
 }
 

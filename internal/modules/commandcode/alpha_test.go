@@ -787,7 +787,7 @@ func TestWhoami(t *testing.T) {
 // TestAlphaReasoningEffort: params.reasoning_effort is sent only
 // when the model declares the tier (phase 4): a reasoning model
 // with the tier set gets it, an unset effort sends nothing, a
-// non-reasoning model (Laguna) takes no effort, and a tier no
+// non-reasoning model (Kimi K2.6) takes no effort, and a tier no
 // model declares ("ultra", rejected 400 by the gateway) is never
 // sent.
 func TestAlphaReasoningEffort(t *testing.T) {
@@ -799,7 +799,7 @@ func TestAlphaReasoningEffort(t *testing.T) {
 	}{
 		{"declared tier is sent", "deepseek/deepseek-v4-pro", "high", "high"},
 		{"unset effort sends nothing", "deepseek/deepseek-v4-pro", "", ""},
-		{"non-reasoning model takes no effort", DefaultModelID, "high", ""},
+		{"non-reasoning model takes no effort", "moonshotai/Kimi-K2.6", "high", ""},
 		{"undeclared tier is never sent", "deepseek/deepseek-v4-pro", "ultra", ""},
 	}
 	for _, tc := range cases {

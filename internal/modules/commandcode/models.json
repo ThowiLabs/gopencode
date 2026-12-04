@@ -1,5 +1,7 @@
 [
-  {"context":262144,"free":true,"id":"poolside/laguna-s-2.1-free","input":["text"],"name":"Laguna S 2.1 Free","output":65536,"reasoning":false},
+  {"context":1048576,"efforts":["low","medium","high","xhigh","max"],"free":true,"id":"reflection/beam-contributor:free","input":["text"],"name":"Beam 1.0 Contributor (go)","output":131072,"reasoning":true},
+  {"context":262144,"efforts":["low","medium","high"],"free":true,"id":"recursive/flint-v1.1:free","input":["text"],"name":"Flint 1.1 (go)","output":235929,"reasoning":true},
+  {"context":256000,"efforts":["low","medium","high","xhigh"],"free":true,"id":"stealth/glyph-cluster:free","input":["text"],"name":"Glyph Cluster (go)","output":256000,"reasoning":true},
   {"context":1000000,"free":true,"id":"deepseek/deepseek-v4-pro","input":["text"],"name":"DeepSeek V4 Pro","output":131072,"reasoning":true},
   {"context":1000000,"free":true,"id":"deepseek/deepseek-v4-flash","input":["text"],"name":"DeepSeek V4 Flash","output":131072,"reasoning":true},
   {"context":1000000,"free":true,"id":"moonshotai/Kimi-K3","input":["text","image"],"name":"Kimi K3","output":65536,"reasoning":true},

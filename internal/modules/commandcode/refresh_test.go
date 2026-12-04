@@ -110,7 +110,7 @@ func TestFetchModelsHTTPError(t *testing.T) {
 
 // TestRefreshCatalogFilters: the refresh keeps only the embedded
 // models the server lists, applies the server's limits and
-// tiers, keeps Laguna even when the server does not list it,
+// tiers, keeps Beam even when the server does not list it,
 // and ignores unknown server ids.
 func TestRefreshCatalogFilters(t *testing.T) {
 	resetCatalog(t)
@@ -120,10 +120,10 @@ func TestRefreshCatalogFilters(t *testing.T) {
 	})
 	models := catalogModels()
 	if len(models) != 2 {
-		t.Fatalf("catalog after refresh = %d models, want 2 (Laguna + deepseek)", len(models))
+		t.Fatalf("catalog after refresh = %d models, want 2 (Beam + deepseek)", len(models))
 	}
 	if models[0].ID != DefaultModelID {
-		t.Errorf("catalog[0] = %q, want Laguna first (kept)", models[0].ID)
+		t.Errorf("catalog[0] = %q, want Beam first (kept)", models[0].ID)
 	}
 	deepseek := models[1]
 	if deepseek.ID != "deepseek/deepseek-v4-pro" || deepseek.Context != 999 || deepseek.Output != 111 {
@@ -141,7 +141,7 @@ func TestRefreshCatalogFilters(t *testing.T) {
 
 // TestRefreshCatalogNeverEmpties: an empty server list is a
 // no-op, and a list with no embedded model in it still leaves
-// Laguna standing.
+// Beam standing.
 func TestRefreshCatalogNeverEmpties(t *testing.T) {
 	resetCatalog(t)
 	before := len(catalogModels())
@@ -152,7 +152,7 @@ func TestRefreshCatalogNeverEmpties(t *testing.T) {
 	RefreshCatalog([]serverModel{{ID: "unknown/unknown-model"}})
 	models := catalogModels()
 	if len(models) != 1 || models[0].ID != DefaultModelID {
-		t.Errorf("catalog = %v after unknown-only refresh, want only Laguna", models)
+		t.Errorf("catalog = %v after unknown-only refresh, want only Beam", models)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestProviderRefreshCatalog(t *testing.T) {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
 	if got := len(catalogModels()); got != 3 {
-		t.Errorf("catalog after refresh = %d models, want 3 (Laguna + 2)", got)
+		t.Errorf("catalog after refresh = %d models, want 3 (Beam + 2)", got)
 	}
 	// A failed fetch keeps the embedded catalog: reset first,
 	// then fail.

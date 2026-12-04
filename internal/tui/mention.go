@@ -424,6 +424,7 @@ func (m *Model) mentionInsert(item mentionItem, dismiss bool) {
 		// in the text and submit() rewrites it to "[Image N]".
 		m.attachImageFile(item.value)
 	}
+	m.syncComposerHeight()
 }
 
 // --- popup rows ------------------------------------------------------------

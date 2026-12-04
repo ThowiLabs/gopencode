@@ -16,7 +16,9 @@ keymap, verified cell by cell against the real ocd capture.
   no status bar.
 - Composer: centred box, 75 cells wide, blue left bar `┃`, bottom
   cap `╹▀▀▀▀`, placeholder `Ask anything… "Fix a TODO in the codebase"`,
-  metadata `Build · <model> <provider>` inside the box.
+  metadata `Build · <model> <provider>` inside the box. Long input
+  wraps and the box grows with the text (up to 10 rows, then it
+  scrolls internally).
 - Footer under the composer: current folder left, `shift+tab agents`
   and `ctrl+p commands` right; version bottom-right.
 - Session view: tab strip (`New session` + ` + `, visible `×` to close

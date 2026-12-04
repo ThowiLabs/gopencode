@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"strings"
+
+	"charm.land/lipgloss/v2"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -341,11 +344,15 @@ func (m Model) mousePress(msg tea.MouseMsg) Model {
 			return m
 		}
 	}
-	// Composer input row: focus and place the cursor.
-	if msg.Y == m.composerTopY()+1 {
-		m.placeCursor(msg.X)
-		m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "composer", index: -1}
-		return m
+	// Composer input rows: focus and place the cursor. The rows
+	// are the composer's, not a panel's: while a permission or
+	// question panel replaces the composer the click is not one.
+	if m.permission == nil && m.question == nil {
+		if top := m.composerTopY(); msg.Y > top && msg.Y <= top+m.composerInputRows() {
+			m.placeCursor(msg.X, msg.Y)
+			m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "composer", index: -1}
+			return m
+		}
 	}
 	// "Jump to latest ↓" in the status strip (piece 10, ocd
 	// Click::JumpBottom): press and release on the label jumps
@@ -503,18 +510,49 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 }
 
 // placeCursor focuses the composer and moves the text cursor to the
-// clicked column (ocd: a click in the prompt places the cursor).
-func (m *Model) placeCursor(x int) {
+// clicked cell (ocd: a click in the prompt places the cursor). The
+// click may land on any wrapped row of the input; while the input
+// is scrolled past the max height the row maps from the top of the
+// text (bubbles/textarea does not expose its scroll offset).
+func (m *Model) placeCursor(x, y int) {
 	m.textarea.Focus()
 	taX := m.promptX() + 3 // bar (1) + 2-space padding
 	col := x - taX
 	if col < 0 {
 		col = 0
 	}
-	if col > len([]rune(m.textarea.Value())) {
-		col = len([]rune(m.textarea.Value()))
+	row := y - m.composerTopY() - 1 // 0-based row within the input
+	if row < 0 {
+		row = 0
 	}
-	m.textarea.SetCursor(col)
+	m.textarea.SetCursor(m.composerOffset(row, col))
+}
+
+// composerOffset maps a click (visual row within the input, cell
+// column) to a rune offset in the composer value, walking the
+// wrapped rows (see wrapRows).
+func (m Model) composerOffset(row, col int) int {
+	width := m.textarea.Width()
+	off := 0 // rune offset in the whole value
+	for _, line := range strings.Split(m.textarea.Value(), "\n") {
+		rows := wrapRows(line, width)
+		if row >= len(rows) {
+			row -= len(rows)
+			off += len([]rune(line)) + 1 // +1 for the newline
+			continue
+		}
+		start, end := rows[row][0], rows[row][1]
+		// Walk the row's runes to the clicked cell column.
+		c := 0
+		for i, r := range []rune(line)[start:end] {
+			if c >= col {
+				return off + start + i
+			}
+			c += lipgloss.Width(string(r))
+		}
+		return off + end
+	}
+	return len([]rune(m.textarea.Value()))
 }
 
 // --- hit-testing ------------------------------------------------------------
@@ -555,7 +593,7 @@ func (m Model) homeComposerTop() int {
 		}
 	}
 	bodyH := hh - footerH
-	fixed := logoH + 1 + 1 + 6
+	fixed := logoH + 1 + 1 + m.composerHeight()
 	spacer3 := 3
 	if bodyH-fixed < spacer3 {
 		spacer3 = bodyH - fixed

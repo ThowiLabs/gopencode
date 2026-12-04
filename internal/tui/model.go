@@ -301,6 +301,7 @@ type Model struct {
 	followBottom bool
 
 	composerTop int // row where the composer starts (set by View)
+	composerRows int // visible composer input rows (cached for syncComposerHeight)
 }
 
 // sampleMarkdownAnswer is the first assistant message of the demo
@@ -395,7 +396,14 @@ func New(cwd string) Model {
 	ta.Prompt = ""
 	ta.CharLimit = 4000
 	ta.SetWidth(70)
-	ta.SetHeight(1)
+	// The textarea itself stays at the max height: bubbles
+	// scrolls its viewport to follow the cursor, and changing
+	// the height after it scrolled leaves a stale offset that
+	// hides the first wrapped rows. The visible composer height
+	// is computed from the wrapped input instead (see
+	// composerInputRows), and promptRows renders only those rows.
+	ta.SetHeight(composerMaxHeight)
+	ta.MaxHeight = composerMaxHeight
 	ta.ShowLineNumbers = false
 	ta.Focus()
 	// bubbles/textarea styles use lipgloss v1, not v2.
@@ -425,6 +433,7 @@ func New(cwd string) Model {
 	m := Model{
 		viewport:     vp,
 		textarea:     ta,
+		composerRows: 1,
 		followBottom: true,
 		sessions:     []Session{newSession("s1", "anthropic/claude-sonnet-4-5", "build")},
 		active:       0,
@@ -1270,6 +1279,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case "esc":
 				m.textarea.Reset()
+				m.syncComposerHeight()
 				m.slashSel = 0
 				return m, nil
 			case "enter":
@@ -1403,6 +1413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if g := m.ghostSuggestion(); g != "" {
 				m.textarea.SetValue(m.textarea.Value() + g)
 				m.textarea.CursorEnd()
+				m.syncComposerHeight()
 				return m, nil
 			}
 			// No ghost: fall through so the textarea moves the
@@ -1426,6 +1437,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.textarea, cmd = m.textarea.Update(msg)
+	m.syncComposerHeight()
 	cmds = append(cmds, cmd)
 	m.viewport, cmd = m.viewport.Update(msg)
 	cmds = append(cmds, cmd)
@@ -1573,7 +1585,7 @@ func (m Model) dockHeight() int {
 	if m.question != nil {
 		return len(m.questionRows(m.width - 4))
 	}
-	return 6
+	return m.composerHeight()
 }
 
 // dockRows is the dock at the bottom of the session view: the
@@ -1639,6 +1651,7 @@ func (m *Model) resize() {
 		return
 	}
 	m.textarea.SetWidth(m.promptWidth() - 5)
+	m.syncComposerHeight()
 	if len(m.cur().messages) == 0 {
 		m.viewport.Width = m.width
 		m.viewport.Height = 1
@@ -1741,6 +1754,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	m.followBottom = true
 	m.viewport.GotoBottom()
 	m.textarea.Reset()
+	m.syncComposerHeight()
 	m.slashSel = 0
 
 	if strings.HasPrefix(text, "/") {
@@ -2309,7 +2323,8 @@ func (m Model) viewHome() ([]string, int) {
 	}
 	hh := h - stripH
 	promptW := m.promptWidth()
-	promptH := 6
+	prompt := m.promptRows(promptW, true)
+	promptH := len(prompt)
 	logoH := 4
 	if hh < 12 {
 		logoH = 0
@@ -2351,8 +2366,8 @@ func (m Model) viewHome() ([]string, int) {
 		rows = append(rows, baseSpaces(w)) // spacer
 		rows = append(rows, baseSpaces(w)) // prompt paddingTop
 	}
-	rows = append(rows, m.promptRows(promptW, true)...)
-	composerTop := stripH + len(rows) - 6
+	rows = append(rows, prompt...)
+	composerTop := stripH + len(rows) - len(prompt)
 	// Blank rows up to the version row (bottom - 2).
 	for len(rows) < hh-2 {
 		rows = append(rows, baseSpaces(w))
@@ -2666,6 +2681,181 @@ func truncateWidth(s string, width int) string {
 	return string(runes[:width])
 }
 
+// composerMaxHeight is the tallest the composer input grows: past
+// this many rows the textarea scrolls internally instead of growing
+// (ocd's editor expands with the text up to its max height).
+const composerMaxHeight = 10
+
+// composerHeight is the composer's rendered height: bar, input,
+// bar, metadata, cap, footer.
+func (m Model) composerHeight() int {
+	return 5 + m.composerInputRows()
+}
+
+// composerInputRows is how many rows of the composer input are
+// visible: the wrapped input, up to composerMaxHeight — past that
+// the textarea scrolls internally.
+func (m Model) composerInputRows() int {
+	n := wrappedLineCount(m.textarea.Value(), m.textarea.Width())
+	if n > composerMaxHeight {
+		return composerMaxHeight
+	}
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// syncComposerHeight resizes the transcript viewport when the
+// composer's visible height changed (the input wrapped to more
+// rows, or shrank back), and re-anchors the textarea viewport
+// when the input fits again (see resetComposerScroll).
+func (m *Model) syncComposerHeight() {
+	rows := m.composerInputRows()
+	if rows == m.composerRows {
+		return
+	}
+	m.composerRows = rows
+	if wrappedLineCount(m.textarea.Value(), m.textarea.Width()) <= composerMaxHeight {
+		m.resetComposerScroll()
+	}
+	m.resize()
+}
+
+// resetComposerScroll returns the textarea viewport to the top
+// after the composer shrank: bubbles keeps a stale scroll offset
+// when rows disappear above the cursor, hiding the first wrapped
+// rows (typing a long message, then deleting most of it, left
+// only the last rows visible). Moving the cursor to the first row
+// and back re-anchors the viewport — Update repositions it after
+// every key — and the cursor ends where it was. Only the row and
+// column the textarea itself reports are used, so the trip is
+// exact even where the wrap count differs by a row.
+func (m *Model) resetComposerScroll() {
+	row, rowOff := m.textarea.Line(), m.textarea.LineInfo().RowOffset
+	if row == 0 && rowOff == 0 {
+		return
+	}
+	// Column within the cursor's logical line, restored at the end.
+	lines := strings.Split(m.textarea.Value(), "\n")
+	start := 0
+	for i := 0; i < row && i < len(lines); i++ {
+		start += len([]rune(lines[i])) + 1
+	}
+	col := m.cursorOffset() - start
+	if col < 0 {
+		col = 0
+	}
+	for i := 0; i < 64 && (m.textarea.Line() > 0 || m.textarea.LineInfo().RowOffset > 0); i++ {
+		m.textarea, _ = m.textarea.Update(tea.KeyMsg{Type: tea.KeyUp})
+	}
+	for i := 0; i < 64 && (m.textarea.Line() < row || (m.textarea.Line() == row && m.textarea.LineInfo().RowOffset < rowOff)); i++ {
+		m.textarea, _ = m.textarea.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	m.textarea.SetCursor(col)
+}
+
+// wrappedLineCount is how many visual rows value occupies in a
+// textarea width cells wide: explicit newlines plus word wrap.
+func wrappedLineCount(v string, width int) int {
+	total := 0
+	for _, line := range strings.Split(v, "\n") {
+		total += len(wrapRows(line, width))
+	}
+	if total < 1 {
+		return 1
+	}
+	return total
+}
+
+// wrapRows splits one logical line into visual rows with the same
+// greedy word wrap bubbles/textarea renders: words fill the row
+// (the space after a word counts against the row), a word that
+// does not fit moves to the next row, a word longer than the row
+// hard-wraps across rows, and a row that ends exactly full leaves
+// an extra empty row for the cursor. Each row is a rune range
+// [start, end) within the line.
+func wrapRows(line string, width int) [][2]int {
+	if width < 1 {
+		width = 1
+	}
+	runes := []rune(line)
+	rows := [][2]int{}
+	rowStart := 0 // rune offset where the current visual row starts
+	col := 0      // cells used on the current visual row, trailing space included
+	i := 0
+	// cut ends the current row at rune j and starts a new one there.
+	cut := func(j int) {
+		rows = append(rows, [2]int{rowStart, j})
+		rowStart = j
+		col = 0
+	}
+	for i < len(runes) {
+		// One word plus its trailing spaces.
+		j := i
+		ww := 0
+		for j < len(runes) && runes[j] != ' ' {
+			ww += lipgloss.Width(string(runes[j]))
+			j++
+		}
+		spaces := 0
+		for j < len(runes) && runes[j] == ' ' {
+			spaces++
+			j++
+		}
+		last := j == len(runes)
+		if col > 0 {
+			if last {
+				// Final word: bubbles' flush wraps when the
+				// row would fill exactly (>=).
+				if col+ww >= width {
+					cut(i)
+				}
+			} else if col+ww+1 > width {
+				cut(i)
+			}
+		}
+		if ww > width {
+			// The word hard-wraps: it starts on the current
+			// row and fills whole rows from there.
+			k := i
+			for ww > width {
+				// Consume one full row of the word.
+				rowBegin := k
+				w := 0
+				for k < j && w+lipgloss.Width(string(runes[k])) <= width {
+					w += lipgloss.Width(string(runes[k]))
+					k++
+				}
+				if k == rowBegin {
+					// A single rune wider than the row
+					// still advances one rune, like bubbles.
+					w = lipgloss.Width(string(runes[k]))
+					k++
+				}
+				cut(k)
+				ww -= w
+				if ww < 0 {
+					ww = 0
+				}
+			}
+			col = ww
+			i = k
+		} else {
+			col += ww
+		}
+		col += spaces
+		i = j
+	}
+	rows = append(rows, [2]int{rowStart, len(runes)})
+	// A row ending exactly full leaves an extra empty row for
+	// the cursor (bubbles' flush).
+	if col == width {
+		rows = append(rows, [2]int{len(runes), len(runes)})
+	}
+	return rows
+}
+
 // promptRows renders the composer box (ocd prompt_lines): bar row,
 // input row, bar row, metadata row, cap row, footer row. Each row is
 // exactly width cells wide and starts at the prompt x offset.
@@ -2686,13 +2876,16 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 
 	// Bar-only row on the raised background.
 	barRow := barSeg(agentColor(m.cur().mode)) + raisedSpaces(width-1)
-	// Input row: bar + 2 spaces + textarea + right pad, raised bg.
+	// Input rows: bar + 2 spaces + textarea + right pad, raised bg.
 	// When the input is empty, render the placeholder ourselves:
 	// bubbles/textarea's placeholder view leaves its padding
 	// unpainted, which would show a black gap inside the box.
 	// (ocd shows the placeholder on the raised background.)
-	var input string
+	// A long input wraps and the box grows with it: the textarea
+	// view is one row per wrapped line.
+	var inputRows []string
 	if m.textarea.Value() == "" {
+		var input string
 		if showPlaceholder {
 			ph := truncateWidth(m.textarea.Placeholder, inner)
 			input = lipgloss.NewStyle().Foreground(fgMuted).Background(bgRaised).Render(ph) +
@@ -2701,27 +2894,34 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 			// Session composer: no placeholder, empty raised row.
 			input = raisedSpaces(inner)
 		}
+		inputRows = []string{barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + input + raisedSpaces(2)}
 	} else {
-		input = m.textarea.View()
-		input = strings.TrimSuffix(input, "\n")
+		lines := strings.Split(strings.TrimSuffix(m.textarea.View(), "\n"), "\n")
+		// The textarea is always at the max height: keep only
+		// the visible input rows (the rest is its padding, or
+		// the scrolled-off rows past the max height).
+		if n := m.composerInputRows(); len(lines) > n {
+			lines = lines[:n]
+		}
 		// Ghost text: the grey completion of the input (see
-		// ghost.go). The textarea view is padded to the full
-		// inner width, so there is no room to append the ghost
-		// after it: splice it in at cell level, keeping the
-		// text and the cursor cell and replacing the padding
-		// after them with the ghost plus fresh padding.
-		if g := m.ghostSuggestion(); g != "" {
-			if spliced := spliceGhost(input, m.textarea.Value(), g, inner); spliced != "" {
-				input = spliced
+		// ghost.go). It only ever shows on a single unwrapped
+		// row: splice it into that row, keeping the text and
+		// the cursor cell and replacing the padding after them
+		// with the ghost plus fresh padding.
+		if g := m.ghostSuggestion(); g != "" && len(lines) == 1 {
+			if spliced := spliceGhost(lines[0], m.textarea.Value(), g, inner); spliced != "" {
+				lines[0] = spliced
 			}
 		}
-		// The textarea view is exactly its width; pad it to the inner width.
-		inputW := lipgloss.Width(input)
-		if inputW < inner {
-			input += raisedSpaces(inner - inputW)
+		for _, line := range lines {
+			// The textarea view pads each row to its width;
+			// pad to the inner width when narrower.
+			if w := lipgloss.Width(line); w < inner {
+				line += raisedSpaces(inner - w)
+			}
+			inputRows = append(inputRows, barSeg(agentColor(m.cur().mode))+raisedSpaces(2)+line+raisedSpaces(2))
 		}
 	}
-	inputRow := barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + input + raisedSpaces(2)
 	// Metadata row: "Build · <model> <provider>".
 	meta := barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + m.metadataSegs() + raisedSpaces(maxInt(0, width-3-lipgloss.Width(m.metadataSegs())))
 	// Cap row: ╹ + ▀ (ocd: no background on the cap).
@@ -2729,14 +2929,12 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 	// Footer row: folder left, key hints right, on the base background.
 	foot := m.footerRow(width)
 
-	return []string{
-		wrap(barRow),
-		wrap(inputRow),
-		wrap(barRow),
-		wrap(meta),
-		wrap(cap),
-		wrap(foot),
+	rows := []string{wrap(barRow)}
+	for _, r := range inputRows {
+		rows = append(rows, wrap(r))
 	}
+	rows = append(rows, wrap(barRow), wrap(meta), wrap(cap), wrap(foot))
+	return rows
 }
 
 // metadataSegs is "Build · <model name> <provider>": agent in the

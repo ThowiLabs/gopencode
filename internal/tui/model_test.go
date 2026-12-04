@@ -901,16 +901,21 @@ func assistantRow(t *testing.T, m Model) (Model, int) {
 	return messageRow(t, m, "assistant", "pure-Go")
 }
 
-func TestTabAloneCyclesAgent(t *testing.T) {
+func TestTabAloneDoesNothing(t *testing.T) {
 	m := sessionModel(t)
 	if m.cur().mode != "build" {
 		t.Fatalf("mode = %q, want build", m.cur().mode)
 	}
-	// Tab alone cycles Build -> Plan -> Build. This is the user's
-	// explicit decision ("ejalo asi"): do NOT change it.
+	// ocd: plain Tab with no popup open does nothing — only
+	// Shift+Tab cycles the agent. It also inserts no literal
+	// tab into the text.
+	m = typeText(t, m, "hello")
 	m = press(t, m, tea.KeyTab)
-	if m.cur().mode != "plan" {
-		t.Errorf("mode = %q after Tab, want plan", m.cur().mode)
+	if m.cur().mode != "build" {
+		t.Errorf("mode = %q after Tab, want build (Tab must not cycle the agent)", m.cur().mode)
+	}
+	if got := m.textarea.Value(); got != "hello" {
+		t.Errorf("textarea after Tab = %q, want \"hello\" (no literal tab)", got)
 	}
 	m = press(t, m, tea.KeyTab)
 	if m.cur().mode != "build" {
@@ -920,7 +925,8 @@ func TestTabAloneCyclesAgent(t *testing.T) {
 
 func TestShiftTabCyclesAgent(t *testing.T) {
 	m := sessionModel(t)
-	// Shift+Tab cycles exactly like Tab (ocd does the same).
+	// Only Shift+Tab cycles the agent (ocd: plain Tab does
+	// nothing with no popup open).
 	m = press(t, m, tea.KeyShiftTab)
 	if m.cur().mode != "plan" {
 		t.Errorf("mode = %q after Shift+Tab, want plan", m.cur().mode)
@@ -928,6 +934,35 @@ func TestShiftTabCyclesAgent(t *testing.T) {
 	m = press(t, m, tea.KeyShiftTab)
 	if m.cur().mode != "build" {
 		t.Errorf("mode = %q after Shift+Tab twice, want build", m.cur().mode)
+	}
+}
+
+func TestSlashTabRunsNoArgCommand(t *testing.T) {
+	// ocd complete: Tab on a no-arg command runs it at once.
+	m := sessionModel(t)
+	m = typeText(t, m, "/mod")
+	m = press(t, m, tea.KeyTab)
+	view := render120x32(t, m)
+	viewHas(t, view, "Search models")
+	if m.textarea.Value() != "" {
+		t.Errorf("textarea after slash Tab = %q, want empty (command ran)", m.textarea.Value())
+	}
+}
+
+func TestSlashTabFillsArgsCommand(t *testing.T) {
+	// ocd complete: Tab on a command with args fills "/name "
+	// and closes the popup instead of running it.
+	m := sessionModel(t)
+	m = typeText(t, m, "/cd")
+	m = press(t, m, tea.KeyTab)
+	if got := m.textarea.Value(); got != "/cd " {
+		t.Errorf("textarea after slash Tab = %q, want \"/cd \"", got)
+	}
+	if m.slashActive() {
+		t.Error("slash popup must be closed after Tab fills \"/cd \"")
+	}
+	if m.cur().mode != "build" {
+		t.Errorf("mode = %q after slash Tab, want build", m.cur().mode)
 	}
 }
 
@@ -944,15 +979,15 @@ func TestGhostSuggestion(t *testing.T) {
 	if got := m.textarea.Value(); got != "Explain this repo in one paragraph" {
 		t.Errorf("textarea after → = %q, want the full message", got)
 	}
-	// Tab does not accept the ghost (Tab cycles the agent instead).
+	// Tab accepts the ghost too (the standard inline-accept key).
 	m = sessionModel(t)
 	m = typeText(t, m, "Explain")
 	m = press(t, m, tea.KeyTab)
-	if got := m.textarea.Value(); got != "Explain" {
-		t.Errorf("textarea after Tab = %q, want Tab not to accept the ghost", got)
+	if got := m.textarea.Value(); got != "Explain this repo in one paragraph" {
+		t.Errorf("textarea after Tab = %q, want the completed message", got)
 	}
-	if m.cur().mode != "plan" {
-		t.Errorf("mode = %q after Tab, want plan (Tab cycles the agent)", m.cur().mode)
+	if m.cur().mode != "build" {
+		t.Errorf("mode = %q after Tab, want build (Tab must not cycle the agent)", m.cur().mode)
 	}
 }
 

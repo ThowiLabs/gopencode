@@ -1255,9 +1255,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.slashActive() {
 			// The "/" autocomplete popup is showing: arrows move
-			// the selection (wrapping), Tab completes the command
-			// name, Esc dismisses the popup, Enter runs the
-			// highlighted command.
+			// the selection (wrapping), Tab completes like ocd
+			// (a no-arg command runs at once, a command with
+			// args fills "/name " and closes the popup), Esc
+			// dismisses the popup, Enter runs the highlighted
+			// command.
 			switch msg.String() {
 			case "up":
 				cmds := slashFiltered(m.slashQuery())
@@ -1273,8 +1275,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case "tab":
 				if cmds := slashFiltered(m.slashQuery()); m.slashSel < len(cmds) {
-					m.textarea.SetValue("/" + cmds[m.slashSel].name)
-					m.textarea.CursorEnd()
+					name := cmds[m.slashSel].name
+					if slashTakesArgs(name) {
+						// The space ends the "/" popup
+						// (slashActive needs no space yet),
+						// so the user types the arguments.
+						m.textarea.SetValue("/" + name + " ")
+						m.textarea.CursorEnd()
+						m.syncComposerHeight()
+						return m, nil
+					}
+					m.textarea.SetValue("/" + name)
+					return m.submit()
 				}
 				return m, nil
 			case "esc":
@@ -1408,8 +1420,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Accept the ghost-text suggestion (ocd has no ghost
 			// text and no key for it; Right is free at the end of
 			// the input and is the standard inline-accept key).
-			// Tab is deliberately NOT used here: it cycles the
-			// agent (see below).
+			// Tab accepts it too (see the "tab" case below).
 			if g := m.ghostSuggestion(); g != "" {
 				m.textarea.SetValue(m.textarea.Value() + g)
 				m.textarea.CursorEnd()
@@ -1418,12 +1429,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// No ghost: fall through so the textarea moves the
 			// cursor right as usual.
-		case "tab", "shift+tab":
-			// Both Tab and Shift+Tab cycle the agent between
-			// build and plan. The user explicitly said to leave
-			// it like this ("ejalo asi", 2026-12-02) and
-			// confirmed the original ocd works the same way.
-			// Do NOT change it.
+		case "tab":
+			// ocd: plain Tab with no popup open only completes
+			// a suggestion. With a ghost-text suggestion
+			// showing, Tab accepts it (the standard
+			// inline-accept key, like Right); with no
+			// suggestion it does nothing. It is swallowed
+			// here so it never reaches the textarea as a
+			// literal tab character.
+			if g := m.ghostSuggestion(); g != "" {
+				m.textarea.SetValue(m.textarea.Value() + g)
+				m.textarea.CursorEnd()
+				m.syncComposerHeight()
+			}
+			return m, nil
+		case "shift+tab":
+			// Only Shift+Tab cycles the agent between build
+			// and plan (ocd keymap: the agent cycle is
+			// shift+tab only).
 			if m.cur().mode == "build" {
 				m.cur().mode = "plan"
 			} else {

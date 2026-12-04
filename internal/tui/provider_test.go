@@ -478,10 +478,11 @@ func TestCustomProviderFormTabMovesFocus(t *testing.T) {
 	if m.cur().mode != "build" {
 		t.Errorf("mode = %q after Tab in the form, want build", m.cur().mode)
 	}
-	// And Tab at the prompt still cycles the agent (unchanged).
+	// And Tab at the prompt does nothing (ocd: only Shift+Tab
+	// cycles the agent).
 	m.closeDialog()
 	m = press(t, m, tea.KeyTab)
-	if m.cur().mode != "plan" {
-		t.Errorf("mode = %q after Tab at the prompt, want plan", m.cur().mode)
+	if m.cur().mode != "build" {
+		t.Errorf("mode = %q after Tab at the prompt, want build", m.cur().mode)
 	}
 }

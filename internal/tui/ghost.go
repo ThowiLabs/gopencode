@@ -34,9 +34,10 @@ import (
 //   - rendering: the remainder in muted grey (#808080, the
 //     placeholder colour) on the raised composer background, right
 //     after the cursor; the cursor stays at the end of the real text.
-//   - acceptance: Right arrow (→). Tab is NOT used: in gopencode
-//     Tab completes the "/" popup (and the user explicitly decided
-//     Tab must keep its current behaviour), and Return submits.
+//   - acceptance: Tab or Right arrow (→). Tab is the standard
+//     inline-accept key: in ocd Tab completes the autocomplete
+//     suggestion, and the ghost is gopencode's inline suggestion,
+//     so Tab accepts it; Right is kept as a second accept key.
 //     At the end of the input Right otherwise does nothing, so it is
 //     free for this.
 

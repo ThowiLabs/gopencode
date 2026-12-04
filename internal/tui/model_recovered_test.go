@@ -426,20 +426,21 @@ func TestGhostAcceptRight(t *testing.T) {
 	}
 }
 
-func TestGhostTabDoesNotAccept(t *testing.T) {
+func TestGhostTabAccepts(t *testing.T) {
 	m := sessionModel(t)
 	m = typeText(t, m, "Explain")
 	if m.ghostSuggestion() == "" {
 		t.Fatal("ghost must be present for this test")
 	}
-	// Tab does NOT accept the ghost: it cycles the agent instead
-	// (the user's explicit decision, "ejalo asi").
+	// Tab accepts the ghost: it is the inline suggestion, and
+	// Tab is the standard inline-accept key (ocd: Tab only
+	// completes a suggestion; with no suggestion it does nothing).
 	m = press(t, m, tea.KeyTab)
-	if got := m.textarea.Value(); got != "Explain" {
-		t.Errorf("textarea after Tab = %q, want the text uncompleted", got)
+	if got := m.textarea.Value(); got != "Explain this repo in one paragraph" {
+		t.Errorf("textarea after Tab = %q, want the completed message", got)
 	}
-	if m.cur().mode != "plan" {
-		t.Errorf("mode = %q after Tab, want plan (Tab cycles the agent)", m.cur().mode)
+	if m.cur().mode != "build" {
+		t.Errorf("mode = %q after Tab, want build (Tab must not cycle the agent)", m.cur().mode)
 	}
 }
 

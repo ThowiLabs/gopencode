@@ -40,8 +40,10 @@ keymap, verified cell by cell against the real ocd capture.
   `/sessions`, `/resume`, `/continue`). Dialogs are 60 cells wide,
   top row 8, background `#141414`, selected row `#23344B`, and dim
   the view behind them; the session list is ocd's Large dialog
-  (88 cells wide). Shift+Tab cycles build/plan. Tab alone also
-  toggles build/plan — same as ocd, left as is.
+  (88 cells wide). Shift+Tab cycles build/plan; Tab alone accepts
+  the ghost-text suggestion when one is shown and otherwise does
+  nothing with no popup open. Tab in the `/` popup runs a no-arg
+  command at once, or fills `/name ` for a command with arguments.
   No plugin UI, no web UI, nothing depending on TypeScript.
 - Mouse and sessions: the mouse is captured (Bubble Tea
   `WithMouseAllMotion`, on/off with the Mouse setting) and works

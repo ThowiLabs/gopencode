@@ -238,6 +238,21 @@ func slashFiltered(query string) []slashCommand {
 	return res
 }
 
+// slashTakesArgs reports whether a slash command takes arguments
+// (ocd's Cmd.args): Tab on one fills "/name " and closes the
+// popup instead of running it. ocd marks cd and btw; skill, model,
+// goal and review take arguments in gopencode too (their popup
+// text or dispatch consumes them), and plugin commands take
+// {{args}} in their prompt template.
+func slashTakesArgs(name string) bool {
+	switch name {
+	case "cd", "btw", "skill", "model", "goal", "review":
+		return true
+	}
+	_, ok := findPluginCommand(name)
+	return ok
+}
+
 // --- dialog kinds ----------------------------------------------------------
 
 type dialogKind int

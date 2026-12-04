@@ -165,6 +165,21 @@ gopencode --version  # show the version
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gopencode.exe ./cmd/gopencode
 ```
 
+## Releases
+
+Versioning is SemVer: `vMAJOR.MINOR.PATCH`. Pre-1.0, a minor
+version adds features and a patch version fixes bugs. First
+release: v0.1.0.
+
+The git tag is the single source of truth for the version.
+Release builds inject the version from the tag at build time
+(`-X github.com/ThowiLabs/gopencode/internal/version.Version=<version>`);
+`--version` prints it (without the leading `v`). A local build
+without those flags prints `dev`.
+
+To cut a release: tag the version from the PC:
+`git tag vX.Y.Z && git push origin vX.Y.Z`.
+
 ## Custom prompt builds (one binary per employee)
 
 The same binary, with all the tools, can be built once per

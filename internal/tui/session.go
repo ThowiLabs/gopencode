@@ -27,7 +27,7 @@ type Session struct {
 	// Inbox / steer queue (inbox.go, opencode's session inbox):
 	// messages sent while a turn runs in this session, delivered
 	// as a new turn when it ends. In memory only, never persisted.
-	inbox []string
+	inbox []inboxItem
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting
 	// phase ("Waiting for <model>…"). Permission/Question are

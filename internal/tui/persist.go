@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/image"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 	"github.com/ThowiLabs/gopencode/internal/store"
 )
@@ -308,6 +309,17 @@ func messageToRow(m Message) store.MessageRow {
 			Deletions: f.deletions,
 		})
 	}
+	for _, img := range m.Images {
+		row.Images = append(row.Images, store.StoredImage{
+			Name:   img.Name,
+			Path:   img.Path,
+			MIME:   img.MIME,
+			Data:   img.Data,
+			Width:  img.Width,
+			Height: img.Height,
+			Bytes:  img.Bytes,
+		})
+	}
 	return row
 }
 
@@ -356,6 +368,17 @@ func rowToMessage(mr store.MessageRow) Message {
 			patch:     f.Patch,
 			additions: f.Additions,
 			deletions: f.Deletions,
+		})
+	}
+	for _, img := range mr.Images {
+		m.Images = append(m.Images, image.AttachedImage{
+			Name:   img.Name,
+			Path:   img.Path,
+			MIME:   img.MIME,
+			Data:   img.Data,
+			Width:  img.Width,
+			Height: img.Height,
+			Bytes:  img.Bytes,
 		})
 	}
 	return m

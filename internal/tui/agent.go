@@ -441,7 +441,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// subagent's first request exactly like an empty tool result
 	// 400s the parent's.
 	for i := range history {
-		if history[i].Role != "assistant" {
+		if history[i].Role != "assistant" && len(history[i].Parts) == 0 {
 			history[i].Content = nonEmptyMessageContent(history[i].Content)
 		}
 	}
@@ -1017,7 +1017,29 @@ func (m Model) agentHistory(s *Session) []openai.Message {
 	for _, msg := range s.messages {
 		switch msg.Role {
 		case "user":
-			out = append(out, openai.Message{Role: "user", Content: nonEmptyMessageContent(msg.Body)})
+			// A message with attached images goes out as
+			// parts (opencode's to-llm-message.ts
+			// userAttachmentContent): the text first, then
+			// per image a "Attached file: <path>" text part
+			// (opencode adds it for file-source images) and
+			// the image_url part with the normalized data
+			// URL. The "[Image N]" chips in Body already
+			// name the images in the text.
+			if len(msg.Images) == 0 {
+				out = append(out, openai.Message{Role: "user", Content: nonEmptyMessageContent(msg.Body)})
+				continue
+			}
+			var parts []openai.ContentPart
+			if strings.TrimSpace(msg.Body) != "" {
+				parts = append(parts, openai.TextPart(msg.Body))
+			}
+			for _, img := range msg.Images {
+				if img.Path != "" {
+					parts = append(parts, openai.TextPart("Attached file: "+img.Path))
+				}
+				parts = append(parts, openai.ImagePart(img.DataURL()))
+			}
+			out = append(out, openai.Message{Role: "user", Parts: parts})
 		case "compaction":
 			// A checkpoint from an earlier compaction: it goes
 			// back as a user message carrying the summary, so

@@ -4,7 +4,16 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/image"
 )
+
+// inboxItem is one queued message: the text plus any images
+// attached to it (vision), delivered together as a new turn.
+type inboxItem struct {
+	text   string
+	images []image.AttachedImage
+}
 
 // Inbox / steer queue (opencode's session inbox, phase 2 part 2).
 //
@@ -28,9 +37,10 @@ const stage1EchoReply = "Stage 1 skeleton: no model is called. This message is o
 
 // enqueueInbox queues a message sent while a turn runs in the
 // session. The caller clears the composer; the message is
-// delivered by deliverInbox when the turn ends.
-func (m *Model) enqueueInbox(s *Session, text string) {
-	s.inbox = append(s.inbox, text)
+// delivered by deliverInbox when the turn ends. Images attached
+// to the message ride along with it.
+func (m *Model) enqueueInbox(s *Session, text string, imgs []image.AttachedImage) {
+	s.inbox = append(s.inbox, inboxItem{text: text, images: imgs})
 }
 
 // discardInbox drops a session's queued messages: cancelling a
@@ -54,9 +64,9 @@ func (m *Model) deliverInbox(s *Session) tea.Cmd {
 		if s.running {
 			return nil
 		}
-		text := s.inbox[0]
+		item := s.inbox[0]
 		s.inbox = s.inbox[1:]
-		m.appendToSession(s, Message{Role: "user", Body: text})
+		m.appendToSession(s, Message{Role: "user", Body: item.text, Images: item.images})
 		if cmd := m.startAgentLoopFor(s); cmd != nil {
 			return cmd
 		}

@@ -91,7 +91,7 @@ func TestInboxEnqueueWhileRunning(t *testing.T) {
 	mm = typeText(t, mm, "second question")
 	updated, _ = mm.submit()
 	mm = updated.(Model)
-	if len(mm.cur().inbox) != 1 || mm.cur().inbox[0] != "second question" {
+	if len(mm.cur().inbox) != 1 || mm.cur().inbox[0].text != "second question" {
 		t.Fatalf("inbox = %v, want [second question]", mm.cur().inbox)
 	}
 	if mm.textarea.Value() != "" {
@@ -288,7 +288,7 @@ func TestInboxEchoNoProvider(t *testing.T) {
 	// messages are answered by the stage-1 echo right away.
 	m.setModuleDisabled("commandcode", true)
 	s := m.cur()
-	s.inbox = []string{"hello", "again"}
+	s.inbox = []inboxItem{{text: "hello"}, {text: "again"}}
 	if cmd := m.deliverInbox(s); cmd != nil {
 		t.Errorf("deliverInbox returned a command with no provider, want nil (echo answers inline)")
 	}

@@ -61,6 +61,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ThowiLabs/gopencode/internal/image"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -74,7 +75,9 @@ func init() {
 				"When it finishes, its answer comes back as a <background-result kind=\"subagent\"> report, so the parent can continue with it in mind. " +
 				"Subagents cannot spawn their own subagents (depth limit 1). " +
 				"New subagents start with fresh context, so include all relevant context and instructions in the prompt. " +
-				"Only the \"general\" agent exists in gopencode.",
+				"Only the \"general\" agent exists in gopencode. " +
+				"Pass image file paths in \"images\" (relative to the working directory) when the subagent needs to look at an image: " +
+				"they are normalized like attached images and sent with the subagent's first message as image parts.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -89,6 +92,11 @@ func init() {
 					"agent": map[string]any{
 						"type":        "string",
 						"description": "The type of specialized agent to use for this task. Only \"general\" exists in gopencode; omit it or pass \"general\".",
+					},
+					"images": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional image file paths (relative to the working directory, e.g. [\"docs/shot.png\"]) for the subagent to look at. Each is sent with the subagent's first message as an image part.",
 					},
 				},
 				"required": []string{"description", "prompt"},
@@ -349,9 +357,10 @@ func subagentSystemPrompt(e *realToolExecutor) string {
 // the depth first.
 func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
 	var in struct {
-		Description string `json:"description"`
-		Prompt      string `json:"prompt"`
-		Agent       string `json:"agent"`
+		Description string   `json:"description"`
+		Prompt      string   `json:"prompt"`
+		Agent       string   `json:"agent"`
+		Images      []string `json:"images"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("task: could not parse arguments: %w", err)
@@ -399,8 +408,32 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	sub.bgSession = e.bgSessionID()
 	var final string
 	var loopErr error
+	// Images for the subagent (a gopencode extension: opencode's
+	// task sends text only — packages/core/src/tool/plugin/
+	// subagent.ts sessions.prompt({text}) — so the parent model
+	// cannot hand an image to a subagent there). Each path is
+	// resolved against the working directory and normalized
+	// like an attached image; a path that cannot be read or
+	// normalized fails the call before the subagent starts.
+	first := openai.Message{Role: "user", Content: in.Prompt}
+	if len(in.Images) > 0 {
+		parts := []openai.ContentPart{openai.TextPart(in.Prompt)}
+		for _, p := range in.Images {
+			full := p
+			if !filepath.IsAbs(full) {
+				full = filepath.Join(e.workdir, p)
+			}
+			img, err := image.LoadFile(full)
+			if err != nil {
+				return "", fmt.Errorf("task: could not attach image %q: %w", p, err)
+			}
+			parts = append(parts, openai.TextPart("Attached file: "+full))
+			parts = append(parts, openai.ImagePart(img.DataURL()))
+		}
+		first = openai.Message{Role: "user", Parts: parts}
+	}
 	runAgentLoop(ctx, e.client, e.model, e.contextWindow, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
-		[]openai.Message{{Role: "user", Content: in.Prompt}},
+		[]openai.Message{first},
 		sub, func(ev agentEvent) {
 			switch ev.kind {
 			case "done":

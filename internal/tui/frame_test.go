@@ -55,7 +55,7 @@ func TestFrameHeightNeverExceedsTerminal(t *testing.T) {
 
 	// The user types a follow-up while the turn runs: it queues
 	// in the inbox and the strip gains a "1 queued" row.
-	m.sessions[0].inbox = append(m.sessions[0].inbox, "y el css?")
+	m.sessions[0].inbox = append(m.sessions[0].inbox, inboxItem{text: "y el css?"})
 	check(t, "running shell + queued", m)
 
 	// The follow-up is multi-line in the composer (pasted text):

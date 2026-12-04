@@ -516,7 +516,7 @@ func TestSubmitWhileRunningQueuesInInbox(t *testing.T) {
 	if len(mm.cur().messages) != 0 {
 		t.Errorf("messages = %+v, want none: a message sent while running must not start a second turn", mm.cur().messages)
 	}
-	if got := mm.cur().inbox; len(got) != 1 || got[0] != "not yet" {
+	if got := mm.cur().inbox; len(got) != 1 || got[0].text != "not yet" {
 		t.Errorf("inbox = %v, want [not yet]: the message must be queued, not lost", got)
 	}
 	if mm.textarea.Value() != "" {

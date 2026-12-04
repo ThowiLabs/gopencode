@@ -419,6 +419,10 @@ func (m *Model) mentionInsert(item mentionItem, dismiss bool) {
 	if dismiss {
 		m.mentionDismissed = m.textarea.Value()
 		m.mentionSel = 0
+		// An image file picked from the "@" popup attaches to
+		// the composer (vision.go): the "@<path>" token stays
+		// in the text and submit() rewrites it to "[Image N]".
+		m.attachImageFile(item.value)
 	}
 }
 

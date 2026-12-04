@@ -58,7 +58,11 @@ type DiffFile struct {
 // MessageRow is one row of the session_messages table. ToolCalls is
 // the openai.ToolCall list of an assistant message, kept as JSON so
 // the agent loop can rebuild the chat history for the next turn
-// (the same reason the TUI keeps them on the message).
+// (the same reason the TUI keeps them on the message). Images is
+// the attached-image list of a user message, also JSON: the
+// normalized bytes (already resized to opencode's limits) travel
+// inline, like opencode's blob rows hold the admitted bytes —
+// reopening the session re-sends the same bytes.
 type MessageRow struct {
 	Role       string
 	Title      string // tool name, for Role == "tool"
@@ -68,6 +72,20 @@ type MessageRow struct {
 	ToolCalls  []ToolCall
 	Patch      string // unified diff, for edit/patch tool messages
 	Files      []DiffFile
+	Images     []StoredImage
+}
+
+// StoredImage is one attached image in a MessageRow, in the same
+// JSON shape as image.AttachedImage (kept here so the store does
+// not depend on the image package; the TUI adapter converts).
+type StoredImage struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	MIME   string `json:"mime"`
+	Data   string `json:"data"` // base64 of the normalized bytes
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Bytes  int    `json:"bytes"`
 }
 
 // ToolCall is one function call the model asked for, in the same
@@ -122,6 +140,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
   tool_calls   TEXT NOT NULL DEFAULT '[]',
   patch        TEXT NOT NULL DEFAULT '',
   files        TEXT NOT NULL DEFAULT '[]',
+  images       TEXT NOT NULL DEFAULT '[]',
   UNIQUE(session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS session_messages_session_seq_idx
@@ -133,6 +152,10 @@ CREATE INDEX IF NOT EXISTS session_messages_session_seq_idx
 // lives next to the other gopencode state (see
 // tui.DefaultSessionsDBPath): ~/.gopencode/sessions.db
 // (%USERPROFILE%\.gopencode\sessions.db on Windows).
+//
+// Databases created before the images column existed are
+// migrated: the column is added when missing, so old sessions
+// keep loading (their messages simply have no images).
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: empty database path")
@@ -155,7 +178,42 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
+	if err := migrateAddImagesColumn(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, path: path}, nil
+}
+
+// migrateAddImagesColumn adds the images column to databases
+// created before it existed (CREATE TABLE IF NOT EXISTS never
+// touches an existing table).
+func migrateAddImagesColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(session_messages)`)
+	if err != nil {
+		return fmt.Errorf("store: migrate images column: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return fmt.Errorf("store: migrate images column: %w", err)
+		}
+		if name == "images" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: migrate images column: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE session_messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return fmt.Errorf("store: migrate images column: %w", err)
+	}
+	return nil
 }
 
 // Close closes the database.
@@ -301,12 +359,19 @@ func (s *Store) SaveSession(row SessionRow, msgs []MessageRow) error {
 		if fl == nil {
 			fl = []byte("[]")
 		}
+		im, err := json.Marshal(m.Images)
+		if err != nil {
+			return fmt.Errorf("store: save session messages: %w", err)
+		}
+		if im == nil {
+			im = []byte("[]")
+		}
 		if _, err := tx.Exec(
 			`INSERT INTO session_messages
-			   (session_id, seq, role, title, body, detail, tool_call_id, tool_calls, patch, files)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			   (session_id, seq, role, title, body, detail, tool_call_id, tool_calls, patch, files, images)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			row.ID, i, m.Role, m.Title, m.Body, m.Detail, m.ToolCallID,
-			string(tc), m.Patch, string(fl),
+			string(tc), m.Patch, string(fl), string(im),
 		); err != nil {
 			return fmt.Errorf("store: save session messages: %w", err)
 		}
@@ -325,7 +390,7 @@ func (s *Store) LoadSession(id string) (SessionRow, []MessageRow, error) {
 		return SessionRow{}, nil, err
 	}
 	rows, err := s.db.Query(
-		`SELECT role, title, body, detail, tool_call_id, tool_calls, patch, files
+		`SELECT role, title, body, detail, tool_call_id, tool_calls, patch, files, images
 		   FROM session_messages WHERE session_id = ? ORDER BY seq ASC`, id)
 	if err != nil {
 		return SessionRow{}, nil, fmt.Errorf("store: load messages: %w", err)
@@ -334,8 +399,8 @@ func (s *Store) LoadSession(id string) (SessionRow, []MessageRow, error) {
 	var msgs []MessageRow
 	for rows.Next() {
 		var m MessageRow
-		var tcJSON, flJSON string
-		if err := rows.Scan(&m.Role, &m.Title, &m.Body, &m.Detail, &m.ToolCallID, &tcJSON, &m.Patch, &flJSON); err != nil {
+		var tcJSON, flJSON, imJSON string
+		if err := rows.Scan(&m.Role, &m.Title, &m.Body, &m.Detail, &m.ToolCallID, &tcJSON, &m.Patch, &flJSON, &imJSON); err != nil {
 			return SessionRow{}, nil, fmt.Errorf("store: load messages: %w", err)
 		}
 		if err := json.Unmarshal([]byte(tcJSON), &m.ToolCalls); err != nil {
@@ -343,6 +408,9 @@ func (s *Store) LoadSession(id string) (SessionRow, []MessageRow, error) {
 		}
 		if err := json.Unmarshal([]byte(flJSON), &m.Files); err != nil {
 			return SessionRow{}, nil, fmt.Errorf("store: load messages: bad files JSON: %w", err)
+		}
+		if err := json.Unmarshal([]byte(imJSON), &m.Images); err != nil {
+			return SessionRow{}, nil, fmt.Errorf("store: load messages: bad images JSON: %w", err)
 		}
 		msgs = append(msgs, m)
 	}

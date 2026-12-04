@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	lipgloss1 "github.com/charmbracelet/lipgloss"
 
+	"github.com/ThowiLabs/gopencode/internal/image"
 	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/modules"
 	"github.com/ThowiLabs/gopencode/internal/openai"
@@ -71,6 +72,14 @@ type Message struct {
 	// completed row with an empty result is not executing, and
 	// a failed row never was.
 	executing bool
+	// Images are the attached images of a user message (vision):
+	// normalized at attach time (internal/image, opencode's
+	// rules), shown in the transcript as "[Image N] name
+	// (WxH, mime, size)" lines, persisted with the session, and
+	// sent to the model as image_url parts by agentHistory.
+	// Body keeps the "[Image N]" chip text, like opencode's
+	// composer keeps the chip in the prompt text.
+	Images []image.AttachedImage
 	// Thinking block (ocd transcript.rs Content::Reasoning):
 	// the reasoning's start/end wall times, for the
 	// "Thought: <duración>" header and the grouped
@@ -172,6 +181,14 @@ type Model struct {
 	// stays closed while the text still equals it.
 	mentionDismissed string
 	mentionFiles     []mentionItem // working-directory listing for "@"
+	// pendingImages are the images attached to the composer text
+	// (vision): each was picked from the "@" popup and normalized
+	// at pick time; submit() takes the ones whose "@<path>"
+	// token is still in the text, rewrites the token to
+	// "[Image N]" and sends them with the turn. Dropping the
+	// token (or sending a slash command) drops the attachment,
+	// like opencode drops a file whose mention text is gone.
+	pendingImages []pendingImage
 	placeholderIdx   int           // rotating home placeholder (ocd: random 0..2)
 	leader           bool          // ctrl+x pressed: next key is a leader command
 	leaderAt         time.Time
@@ -1670,7 +1687,20 @@ func (m *Model) syncFollow() {
 func (m Model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.textarea.Value())
 	if text == "" {
+		// Nothing to send: attachments picked for a message
+		// that no longer exists are dropped with it.
+		m.pendingImages = nil
 		return m, nil
+	}
+	// Attached images ride with a plain message: their "@<path>"
+	// tokens become "[Image N]" chips and the images join the
+	// turn. A slash command is not a message, so its images
+	// are dropped instead.
+	var imgs []image.AttachedImage
+	if strings.HasPrefix(text, "/") {
+		m.pendingImages = nil
+	} else {
+		text, imgs = m.takePendingImages(text)
 	}
 	// While a turn runs in this session, a plain message is not
 	// sent: it goes to the session's inbox (opencode's steer
@@ -1679,7 +1709,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// sitting in it. Slash commands still work — /quit, /demo
 	// and friends must stay available.
 	if !strings.HasPrefix(text, "/") && m.cur().running {
-		m.enqueueInbox(m.cur(), text)
+		m.enqueueInbox(m.cur(), text, imgs)
 		m.textarea.Reset()
 		m.slashSel = 0
 		m.resize()
@@ -1760,7 +1790,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	if m.handleSkillModeStop(text) {
 		return m, nil
 	}
-	m.append(Message{Role: "user", Body: text})
+	m.append(Message{Role: "user", Body: text, Images: imgs})
 	// Stage 2 step 1: when the session's model belongs to a saved
 	// custom provider, the message starts a real agent turn
 	// against it (streaming reply, tool loop, busy spinner). With
@@ -1817,6 +1847,14 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 	write(msg.Title)
 	write(msg.Body)
 	write(msg.Detail)
+	for _, img := range msg.Images {
+		write(img.Name)
+		write(img.Path)
+		write(img.MIME)
+		write(strconv.Itoa(img.Width))
+		write(strconv.Itoa(img.Height))
+		write(img.Data)
+	}
 	if msg.expanded {
 		write("1")
 	} else {
@@ -1983,6 +2021,15 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		out = append(out, blockBarRow(width, agentColor(mode)))
 		for _, line := range wrapText(msg.Body, width-5) {
 			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+lipgloss.NewStyle().Foreground(fgBase).Background(bgBlock).Render(line)+blockSpaces(width-3-lipgloss.Width(line)))
+		}
+		// Attached images render as muted lines inside the
+		// user block, one per image: opencode shows the
+		// attached images as thumbnails in the transcript
+		// (SessionImages); a terminal TUI cannot show pixels,
+		// so the name, dimensions, mime and size stand in.
+		for i, img := range msg.Images {
+			line := truncateWidth(img.SizeLabel(i+1), width-5)
+			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+lipgloss.NewStyle().Foreground(fgMuted).Background(bgBlock).Render(line)+blockSpaces(width-3-lipgloss.Width(line)))
 		}
 		out = append(out, blockBarRow(width, agentColor(mode)))
 		return out

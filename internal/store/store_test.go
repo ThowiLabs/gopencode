@@ -246,6 +246,62 @@ func TestSaveReplacesMessages(t *testing.T) {
 	}
 }
 
+func TestImagesRoundTripAndOldSchemaMigration(t *testing.T) {
+	st := openTestStore(t)
+	row, err := st.CreateSession(SessionRow{
+		Title: "vision", Model: "fake/auto", Mode: "build",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msgs := []MessageRow{{
+		Role: "user",
+		Body: "look [Image 1]",
+		Images: []StoredImage{{
+			Name: "shot.png", Path: "/work/shot.png", MIME: "image/png",
+			Data: "iVBORw0KGgo=", Width: 320, Height: 240, Bytes: 1234,
+		}},
+	}}
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	_, loaded, err := st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded) != 1 || len(loaded[0].Images) != 1 || loaded[0].Images[0].Data != "iVBORw0KGgo=" ||
+		loaded[0].Images[0].Width != 320 || loaded[0].Images[0].Name != "shot.png" {
+		t.Fatalf("loaded = %+v, want the image row back", loaded)
+	}
+	// A database from before the images column existed (drop
+	// it, reopen): Open must add the column back and old
+	// messages must keep loading with no images.
+	if _, err := st.db.Exec(`ALTER TABLE session_messages DROP COLUMN images`); err != nil {
+		t.Fatalf("drop images column: %v", err)
+	}
+	st.Close()
+	// Reopen the SAME file: the column must be re-added.
+	st3, err := Open(st.path)
+	if err != nil {
+		t.Fatalf("Open migrated database: %v", err)
+	}
+	defer st3.Close()
+	_, loaded, err = st3.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after migration: %v", err)
+	}
+	if len(loaded) != 1 || len(loaded[0].Images) != 0 {
+		t.Fatalf("loaded after migration = %+v, want the message back with no images", loaded)
+	}
+	if err := st3.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession after migration: %v", err)
+	}
+	_, loaded, err = st3.LoadSession(row.ID)
+	if err != nil || len(loaded) != 1 || len(loaded[0].Images) != 1 {
+		t.Fatalf("loaded = %+v, err = %v, want the image back after re-save", loaded, err)
+	}
+}
+
 func TestOpenEmptyPath(t *testing.T) {
 	if _, err := Open(""); err == nil {
 		t.Fatal("Open(\"\") should fail")

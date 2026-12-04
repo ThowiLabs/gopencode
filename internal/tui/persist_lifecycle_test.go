@@ -263,6 +263,109 @@ func TestDeleteSessionRemovesStoredRow(t *testing.T) {
 	}
 }
 
+// TestClosedTabsStayClosedAfterRestart: closing every tab, then
+// quitting and reopening, restores no tabs — the fresh "New
+// session" tab stays — while the closed sessions remain in the
+// store (the session list still shows them).
+func TestClosedTabsStayClosedAfterRestart(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "Alpha"
+	b := samplePersistSession()
+	b.title = "Beta"
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dir, path)
+	if len(m.sessions) != 2 {
+		t.Fatalf("got %d tabs, want 2", len(m.sessions))
+	}
+	m.closeSession(1)
+	m.closeSession(0)
+	if len(m.sessions) != 1 || len(m.sessions[0].messages) != 0 {
+		t.Fatalf("after closing all tabs: %+v, want the single fresh tab", m.sessions)
+	}
+	m.SaveSessions()
+
+	m2 := NewWithPersistence(dir, path)
+	defer m2.SaveSessions()
+	if len(m2.sessions) != 1 || len(m2.sessions[0].messages) != 0 {
+		t.Fatalf("reopened tabs = %+v, want the single fresh tab", m2.sessions)
+	}
+	if m2.sessions[0].title != "New session" {
+		t.Errorf("reopened tab title = %q, want New session", m2.sessions[0].title)
+	}
+	list, err := ListPersistedSessions(m2.sessionStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("stored sessions after restart = %d, want 2 (close keeps history)", len(list))
+	}
+}
+
+// TestOpenTabRestoredClosedTabNot: closing one of two tabs, then
+// quitting and reopening, restores only the tab that was still
+// open, with its transcript.
+func TestOpenTabRestoredClosedTabNot(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "Alpha"
+	b := samplePersistSession()
+	b.title = "Beta"
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dir, path)
+	if len(m.sessions) != 2 {
+		t.Fatalf("got %d tabs, want 2", len(m.sessions))
+	}
+	m.closeSession(1)
+	m.SaveSessions()
+
+	m2 := NewWithPersistence(dir, path)
+	defer m2.SaveSessions()
+	if len(m2.sessions) != 1 {
+		t.Fatalf("reopened tabs = %d, want 1", len(m2.sessions))
+	}
+	if m2.sessions[0].title != "Alpha" {
+		t.Errorf("reopened tab = %q, want Alpha (the tab left open)", m2.sessions[0].title)
+	}
+	if len(m2.sessions[0].messages) != len(a.messages) {
+		t.Errorf("reopened tab has %d messages, want %d", len(m2.sessions[0].messages), len(a.messages))
+	}
+	list, err := ListPersistedSessions(m2.sessionStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("stored sessions after restart = %d, want 2 (close keeps history)", len(list))
+	}
+}
+
 // TestRenameSubmitPersistsTitle: renaming a stored session
 // updates its row, so the new title survives a restart.
 func TestRenameSubmitPersistsTitle(t *testing.T) {

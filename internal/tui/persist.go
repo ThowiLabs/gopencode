@@ -27,7 +27,11 @@ import (
 //   - Quit (ctrl+c / /quit, and every tea.Quit path): main.go
 //     calls SaveSessions on the final model, which persists every
 //     open tab and closes the store (WAL checkpoint) before the
-//     process exits.
+//     process exits. It also records the open tabs in
+//     settings.json ("openTabs", prefs.go), so startup restores
+//     only the tabs that were still open — a tab closed before
+//     quitting stays closed. closeSession records the list too,
+//     so a crash after closing does not resurrect the tab either.
 //   - Recently closed tabs (m.closed): they are NOT persisted;
 //     reopening one re-saves it under its durable id, which is
 //     still in the database (close only drops the tab, delete
@@ -169,16 +173,56 @@ func (m *Model) openSessionStore(path string) {
 	pruneRewindSessions(keep)
 }
 
-// loadPersistedSessions rebuilds the tab strip from the store:
+// loadPersistedSessions rebuilds the tab strip from the store.
+// When the open-tab record exists (settings.json "openTabs",
+// prefs.go), only the tabs that were open at quit come back, in
+// strip order, with the recorded active tab active. A tab closed
+// before quitting is not in the record, so it stays closed —
+// its row is still in the store (close only drops the tab), so
+// /sessions still lists it. Without a record (a pre-fix install)
 // every stored session with a transcript becomes a tab, oldest
-// first, the most recently updated one active. Sessions without
-// messages stay out (ocd only persists a session once it has a
-// message; an empty row is a fresh home tab). A session that
-// fails to load is skipped, never fatal. With nothing stored, the
-// fresh "New session" tab from New stays.
+// first, the most recently updated one active, as before.
+// Sessions without messages stay out (ocd only persists a session
+// once it has a message; an empty row is a fresh home tab). A
+// session that fails to load is skipped, never fatal. With
+// nothing stored, the fresh "New session" tab from New stays.
 func (m *Model) loadPersistedSessions() {
 	list, err := ListPersistedSessions(m.sessionStore)
 	if err != nil || len(list) == 0 {
+		return
+	}
+	if openIDs, activeID, ok := loadOpenTabs(); ok {
+		byID := map[string]store.SessionSummary{}
+		for _, s := range list {
+			byID[s.ID] = s
+		}
+		var loaded []Session
+		for _, id := range openIDs {
+			sum, exists := byID[id]
+			if !exists || sum.MessageCount == 0 {
+				continue
+			}
+			s, err := LoadPersistedSession(m.sessionStore, id)
+			if err != nil {
+				continue
+			}
+			loaded = append(loaded, s)
+		}
+		if len(loaded) == 0 {
+			return
+		}
+		m.sessions = loaded
+		m.active = len(loaded) - 1
+		for i := range loaded {
+			if loaded[i].id == activeID {
+				m.active = i
+				break
+			}
+		}
+		m.textarea.Reset()
+		if m.ready {
+			m.loadSession()
+		}
 		return
 	}
 	var loaded []Session
@@ -248,12 +292,40 @@ func (m *Model) persistAllSessions() {
 	}
 }
 
+// persistOpenTabs records the open tabs (durable ids, tab-strip
+// order) and the active tab in settings.json, so startup restores
+// exactly these tabs and a closed tab stays closed. Only durable
+// ids are recorded: a tab with no messages yet has no stored row
+// and nothing to restore. No-op without a session store (the
+// in-memory model in tests, or a store that failed to open —
+// then no tab was restored either, so there is nothing to
+// record).
+func (m *Model) persistOpenTabs() {
+	if m.sessionStore == nil {
+		return
+	}
+	ids := []string{}
+	for i := range m.sessions {
+		if isDurableSessionID(m.sessions[i].id) {
+			ids = append(ids, m.sessions[i].id)
+		}
+	}
+	active := ""
+	if isDurableSessionID(m.cur().id) {
+		active = m.cur().id
+	}
+	saveOpenTabs(ids, active)
+}
+
 // SaveSessions persists every open tab and closes the session
 // store — the quit path (main.go calls it on the final model
 // after the program exits, so it covers every tea.Quit path:
 // ctrl+c, /quit, /exit). Safe with no store open.
 func (m *Model) SaveSessions() {
 	m.persistAllSessions()
+	// The ids migrated above, so the open-tab record now holds
+	// the durable ids of exactly the tabs still open.
+	m.persistOpenTabs()
 	if m.sessionStore != nil {
 		_ = CloseSessionStore(m.sessionStore)
 		m.sessionStore = nil

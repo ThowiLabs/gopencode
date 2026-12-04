@@ -744,6 +744,57 @@ func saveBaseSetting(section, title, value string) {
 	saveAdvancedSettingsDoc(doc)
 }
 
+// --- open tabs (settings.json "openTabs") -------------------------------
+//
+// The tabs that were open when the app last quit (or last closed a
+// tab): {"tabs": ["ses_...", ...], "active": "ses_..."} in tab-strip
+// order, written by persistOpenTabs (persist.go). Startup restores
+// only these: a tab closed before quitting stays closed — closing
+// only drops the tab, the session row stays in sessions.db, so the
+// session is still listed in /sessions; it just does not reopen as
+// a tab. No record (a pre-fix install, or a damaged file) means the
+// old behaviour: restore every stored session with messages.
+
+// loadOpenTabs reads the open-tab record (tabs, active, present).
+// present is false when the record is missing or damaged.
+func loadOpenTabs() (tabs []string, active string, present bool) {
+	doc := loadAdvancedSettingsDoc()
+	section, ok := doc["openTabs"].(map[string]any)
+	if !ok {
+		return nil, "", false
+	}
+	raw, ok := section["tabs"].([]any)
+	if !ok {
+		return nil, "", false
+	}
+	tabs = []string{}
+	for _, v := range raw {
+		if s, ok := v.(string); ok && s != "" {
+			tabs = append(tabs, s)
+		}
+	}
+	if s, ok := section["active"].(string); ok {
+		active = s
+	}
+	return tabs, active, true
+}
+
+// saveOpenTabs writes the open-tab record. An empty list is a real
+// record (every tab closed), not an absent one, so it is written
+// as {"tabs": [], "active": ""}.
+func saveOpenTabs(tabs []string, active string) {
+	if tabs == nil {
+		tabs = []string{}
+	}
+	raw := make([]any, 0, len(tabs))
+	for _, id := range tabs {
+		raw = append(raw, id)
+	}
+	doc := loadAdvancedSettingsDoc()
+	doc["openTabs"] = map[string]any{"tabs": raw, "active": active}
+	saveAdvancedSettingsDoc(doc)
+}
+
 func saveSessionScope(all bool) {
 	path := sessionStateFile()
 	if path == "" {

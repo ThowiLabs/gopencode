@@ -175,7 +175,10 @@ func (m *Model) switchSessionIndex(i int) bool {
 // closeSession closes the tab at index i (ocd: middle-click on a
 // tab, or the tab menu's Close). The closed session is kept for the
 // "Recently closed tabs" menu. At least one session always remains:
-// closing the only tab opens a fresh empty one.
+// closing the only tab opens a fresh empty one. The open-tab
+// record is updated, so the closed tab stays closed after a
+// restart (its row stays in the store, so /sessions still lists
+// it — close only drops the tab, delete drops the row).
 func (m *Model) closeSession(i int) {
 	if i < 0 || i >= len(m.sessions) {
 		return
@@ -190,6 +193,7 @@ func (m *Model) closeSession(i int) {
 		m.active = 0
 		m.textarea.Reset()
 		m.loadSession()
+		m.persistOpenTabs()
 		return
 	}
 	closingActive := i == m.active
@@ -206,6 +210,7 @@ func (m *Model) closeSession(i int) {
 	if closingActive {
 		m.loadSession()
 	}
+	m.persistOpenTabs()
 }
 
 // deleteSession removes the session entirely (ocd's session

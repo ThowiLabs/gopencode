@@ -146,10 +146,12 @@ restringe las herramientas que el turno puede usar mientras la
 skill está activa.
 
 Fuentes de skills, en este orden (la primera gana si el id se
-repite): proyecto (`.gopencode/skills`), global
-(`~/.gopencode/skills`), y Claude Code en solo lectura
-(`~/.claude/skills` y `~/.claude/plugins/*/skills/*`). De Claude
-Code nunca se escribe: instalar copia DESDE ahí.
+repite): proyecto (`.gopencode/skills`) y global
+(`~/.gopencode/skills`). Solo esas dos: gopencode NO descubre
+skills de otros CLI (ni `~/.claude/skills` ni
+`~/.claude/plugins/*/skills/*`); si el usuario quiere una skill
+de fuera, la instala con `/skill install <ruta>` y queda copiada
+en una de las dos carpetas propias.
 
 Cómo funciona la carga: el catálogo (una línea `id: descripción`
 por skill) viaja en el prompt del sistema en cada turno. Cuando
@@ -168,8 +170,7 @@ turno.
 ### Cómo instalar una skill para el usuario
 
 1. Consigue el directorio de la skill (una ruta que el usuario te
-   dé, o una skill que `/skills` ya liste, incluidas las de
-   Claude Code).
+   dé, o una skill que `/skills` ya liste).
 2. Instálala con `/skill install <id|ruta> [global|project]`
    (por defecto `global` → `~/.gopencode/skills/<id>`; `project`
    → `<proyecto>/.gopencode/skills/<id>`). O copia el directorio

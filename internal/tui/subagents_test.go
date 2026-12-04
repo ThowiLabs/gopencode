@@ -1,6 +1,6 @@
 package tui
 
-// Tests for the subagents on/off switch (claude-skills phase 6):
+// Tests for the subagents on/off switch (skills phase 6):
 // settings.json "subagents", the task tool not being declared to
 // the model when off, and a direct task call failing with a clear
 // error.

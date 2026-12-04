@@ -1,6 +1,6 @@
 package tui
 
-// Tests for Claude Code skills, phase 3: allowed-tools enforcement
+// Tests for gopencode skills, phase 3: allowed-tools enforcement
 // per turn after activation, unknown names warned (not failed),
 // and argument-hint visibility in /skills and the catalog.
 

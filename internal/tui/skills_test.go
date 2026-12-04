@@ -1,6 +1,6 @@
 package tui
 
-// Tests for Claude Code skills, phase 0: frontmatter parsing,
+// Tests for gopencode skills, phase 0: frontmatter parsing,
 // the catalog in the system prompt, and handleSkill returning the
 // body without frontmatter plus the references list.
 

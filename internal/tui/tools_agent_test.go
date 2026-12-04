@@ -623,12 +623,10 @@ func TestSkillListNoID(t *testing.T) {
 	workdir := t.TempDir()
 	writeSkill(t, filepath.Join(workdir, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
 	cfg := isolateConfigDir(t)
-	home := filepath.Dir(cfg)
 	writeSkill(t, filepath.Join(cfg, "skills"), "deploy", "---\nname: deploy\ndescription: Ship it to production.\n---\n\n# Deploy\n\nShip it.\n")
-	writeSkill(t, filepath.Join(home, ".claude", "skills"), "review", "---\nname: review\ndescription: Review the diff carefully.\n---\n\n# Review\n\nCheck the diff.\n")
-	// The Claude Code skill lives under HOME/.claude/skills: HOME
-	// is the isolated config home, so configDir() and the claude
-	// discovery both land there.
+	writeSkill(t, filepath.Join(cfg, "skills"), "review", "---\nname: review\ndescription: Review the diff carefully.\n---\n\n# Review\n\nCheck the diff.\n")
+	// The review skill lives in the global skills directory
+	// (the isolated config home), alongside deploy.
 	exec := newRealToolExecutor(workdir, nil)
 	for _, args := range []string{`{}`, `{"id":""}`, `{"id":"  "}`} {
 		result, err := exec.Execute(context.Background(), openai.ToolCall{
@@ -640,7 +638,7 @@ func TestSkillListNoID(t *testing.T) {
 		for _, want := range []string{
 			"ponytail", "desarrollador senior perezoso", "project",
 			"deploy", "Ship it to production.", "global",
-			"review", "Review the diff carefully.", "Claude Code",
+			"review", "Review the diff carefully.",
 		} {
 			if !strings.Contains(result.Text, want) {
 				t.Errorf("skill list %s = %q, want it to contain %q", args, result.Text, want)

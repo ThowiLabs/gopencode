@@ -1,6 +1,6 @@
 package tui
 
-// Claude Code skills, phase 5: first-run seed installation.
+// gopencode skills, phase 5: first-run seed installation.
 //
 // The bundled skills are NOT built in as always-present skills.
 // The binary carries them only as an install source (//go:embed
@@ -51,8 +51,13 @@ var skillsSeedFS embed.FS
 // skillsSeedVersion is the seed set's version: bump it when the
 // bundled skills change, so the next run installs only the ids
 // that are new (see ensureSkillsSeeded). Version 2 adds the
-// gopencode self-knowledge skill to the ponytail set.
-const skillsSeedVersion = 2
+// gopencode self-knowledge skill to the ponytail set. Version 3
+// corrects that skill's text (it used to list Claude Code as a
+// skill source; gopencode no longer discovers those) — note the
+// seed never overwrites a skill already on disk, so an existing
+// install keeps its old copy until the user deletes it and runs
+// /skill seed; new installs get the corrected text.
+const skillsSeedVersion = 3
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

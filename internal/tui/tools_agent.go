@@ -54,7 +54,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -845,24 +844,18 @@ func todosForSession(sessionID string) []todoItem {
 
 // --- skill -----------------------------------------------------------------
 
-// skillDirectories are where skills are discovered, opencode's
-// locations adapted to gopencode: the project's .gopencode/skills
-// and the global ~/.gopencode/skills (opencode uses
-// .opencode/skills and ~/.config/opencode/skills), plus — read-only,
-// never written to — Claude Code's ~/.claude/skills and the plugin
-// layout ~/.claude/plugins/*/skills/* (a plugin's skills live
-// under its own skills/ directory). Precedence is the order
-// returned: project > global gopencode > Claude Code.
+// skillDirectories are where skills are discovered: the
+// project's .gopencode/skills and the global ~/.gopencode/skills
+// (opencode uses .opencode/skills and ~/.config/opencode/skills).
+// Only gopencode's own skills count — skills from other CLIs
+// (Claude Code's ~/.claude/skills, ~/.claude/plugins/*/skills/*)
+// are deliberately NOT discovered: the user found listing them,
+// plus their mismatch warnings, annoying. Precedence is the order
+// returned: project > global.
 func skillDirectories(workdir string) []string {
 	dirs := []string{filepath.Join(workdir, ".gopencode", "skills")}
 	if d := configDir(); d != "" {
 		dirs = append(dirs, filepath.Join(d, "skills"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dirs = append(dirs, filepath.Join(home, ".claude", "skills"))
-		plugins, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "*", "skills"))
-		sort.Strings(plugins)
-		dirs = append(dirs, plugins...)
 	}
 	return dirs
 }

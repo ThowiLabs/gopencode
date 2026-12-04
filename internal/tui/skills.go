@@ -1,6 +1,6 @@
 package tui
 
-// Claude Code skills, phase 0: frontmatter + catalog.
+// gopencode skills, phase 0: frontmatter + catalog.
 //
 // gopencode already had a `skill` tool (tools_agent.go) that loaded a
 // skill's SKILL.md by id from .gopencode/skills or
@@ -8,7 +8,7 @@ package tui
 // existed (no catalog ever reached the system prompt) and the raw
 // SKILL.md, YAML frontmatter included, was handed to it. This file
 // closes both gaps, following the Agent Skills spec (agentskills.io)
-// and Claude Code's progressive disclosure:
+// and its progressive disclosure:
 //
 //   - Layer 1, always in context: the catalog — one line per skill,
 //     "id: description" — injected into the system prompt
@@ -56,7 +56,7 @@ type skillInfo struct {
 	ID             string
 	Name           string
 	Description    string
-	Source         string // "project", "global" or "claude-code"
+	Source         string // "project" or "global"
 	Dir            string
 	ArgumentHint   string
 	AllowedTools   []string
@@ -70,8 +70,6 @@ func skillSourceLabel(source string) string {
 		return "project (.gopencode/skills)"
 	case "global":
 		return "global (~/.gopencode/skills)"
-	case "claude-code":
-		return "Claude Code (~/.claude)"
 	default:
 		return source
 	}
@@ -251,10 +249,9 @@ func skillMismatchWarning(dir, name string) string {
 
 // listSkillsInfoWithWarnings returns every discovered skill — id,
 // name, description, source — sorted by id, de-duplicated (the
-// project one wins on a name clash, then global, then Claude Code,
-// which is the order skillDirectories returns), plus one warning
-// per ignored directory whose frontmatter name mismatches its
-// directory name.
+// project one wins on a name clash, then global, which is the
+// order skillDirectories returns), plus one warning per ignored
+// directory whose frontmatter name mismatches its directory name.
 func listSkillsInfoWithWarnings(workdir string) ([]skillInfo, []string) {
 	seen := map[string]bool{}
 	var out []skillInfo
@@ -301,9 +298,8 @@ func readSkillFile(dir string) string {
 
 // skillSourceForDir reports which discovery source a skill
 // directory belongs to: the project's .gopencode/skills first,
-// then the global gopencode directory, then the Claude Code
-// directories (phase 1 adds those; until then only the first two
-// can occur).
+// then the global gopencode directory. A directory under neither
+// (an explicit path the user gave to /skill install) reports "".
 func skillSourceForDir(workdir, dir string) string {
 	dirs := skillDirectories(workdir)
 	if len(dirs) > 0 && dirHasPrefix(dir, dirs[0]) {
@@ -312,7 +308,7 @@ func skillSourceForDir(workdir, dir string) string {
 	if len(dirs) > 1 && dirHasPrefix(dir, dirs[1]) {
 		return "global"
 	}
-	return "claude-code"
+	return ""
 }
 
 func dirHasPrefix(dir, prefix string) bool {
@@ -323,10 +319,10 @@ func dirHasPrefix(dir, prefix string) bool {
 
 // listSkillsInfo returns every discovered skill — id, name,
 // description, source — sorted by id, de-duplicated (the project
-// one wins on a name clash, then global, then Claude Code, which
-// is the order skillDirectories returns). It is the warning-free
-// view of listSkillsInfoWithWarnings (skills.go); /skills shows
-// the warnings too.
+// one wins on a name clash, then global, which is the order
+// skillDirectories returns). It is the warning-free view of
+// listSkillsInfoWithWarnings (skills.go); /skills shows the
+// warnings too.
 func listSkillsInfo(workdir string) []skillInfo {
 	infos, _ := listSkillsInfoWithWarnings(workdir)
 	return infos
@@ -339,7 +335,7 @@ func skillsListText(workdir string) string {
 	infos, warnings := listSkillsInfoWithWarnings(workdir)
 	var b strings.Builder
 	if len(infos) == 0 {
-		b.WriteString("No skills installed yet.\n\nInstall one with /skill install <id|path> (copies it to the global skills directory, or add \"project\" to install it in this project), or place a skill directory with a SKILL.md in .gopencode/skills. Skills from Claude Code (~/.claude/skills and ~/.claude/plugins/*/skills/*) are listed here read-only and can be installed the same way.")
+		b.WriteString("No skills installed yet.\n\nInstall one with /skill install <id|path> (copies it to the global skills directory, or add \"project\" to install it in this project), or place a skill directory with a SKILL.md in .gopencode/skills.")
 	} else {
 		fmt.Fprintf(&b, "Skills (%d):\n", len(infos))
 		for _, s := range infos {
@@ -364,9 +360,9 @@ func skillsListText(workdir string) string {
 
 // installSkill copies a skill into the global skills directory
 // (or the project's, when dest is "project"). src is a skill id —
-// looked up in every discovery directory, Claude Code included —
-// or a path to a skill directory. The Claude Code directories are
-// never written to: installing copies FROM them. It returns the
+// looked up in every discovery directory — or a path to a skill
+// directory (an explicit path the user gives is always accepted,
+// even outside the discovery directories). It returns the
 // confirmation text for the transcript.
 func installSkill(workdir, src, dest string) (string, error) {
 	var srcDir string
@@ -450,7 +446,7 @@ func (m *Model) runSkillSlash(args []string) tea.Cmd {
 			body = msg
 		}
 	} else {
-		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists, including Claude Code skills; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set plus the gopencode self-knowledge skill) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
+		body = "Usage: /skill install <id|path> [global|project]\n       /skill seed\n\n\"install\" copies a skill into the global skills directory (~/.gopencode/skills), or into this project's .gopencode/skills with \"project\". The id can be any skill /skills lists; a path must point at a skill directory with a SKILL.md.\n\n\"seed\" installs the bundled default skills (the ponytail set plus the gopencode self-knowledge skill) into the global skills directory, including any that are missing from disk, and reports what was installed vs already present. The skills are available immediately — no restart needed."
 	}
 	m.appendToSession(m.cur(), Message{Role: "system", Body: body})
 	m.resize()
@@ -485,10 +481,12 @@ func copyDirSkill(src, dst string) error {
 	})
 }
 
-// claudeToolToGopencode maps Claude Code allowed-tools names to
-// gopencode tool names (case-insensitive). A frontmatter name with
-// no entry here is unknown: ignored with a warning, never fatal.
-var claudeToolToGopencode = map[string]string{
+// frontmatterToolToGopencode maps allowed-tools names as written
+// in a skill frontmatter (the Agent Skills spec's tool vocabulary:
+// Read, Edit, Bash, ...) to gopencode tool names
+// (case-insensitive). A frontmatter name with no entry here is
+// unknown: ignored with a warning, never fatal.
+var frontmatterToolToGopencode = map[string]string{
 	"read":  "read",
 	"edit":  "edit",
 	"write": "write",
@@ -498,7 +496,7 @@ var claudeToolToGopencode = map[string]string{
 }
 
 // skillGatedTools are the gopencode tools an allowed-tools list
-// can restrict: the file and shell tools the Claude Code names
+// can restrict: the file and shell tools the frontmatter names
 // map to. Every other tool (skill, question, todowrite, task, MCP
 // tools) is not in the mapping and is never gated by a skill.
 var skillGatedTools = map[string]bool{
@@ -517,7 +515,7 @@ func mapAllowedTools(names []string) (allowed map[string]bool, display []string,
 		if n == "" {
 			continue
 		}
-		if mapped, ok := claudeToolToGopencode[strings.ToLower(n)]; ok {
+		if mapped, ok := frontmatterToolToGopencode[strings.ToLower(n)]; ok {
 			if !allowed[mapped] {
 				display = append(display, n)
 			}

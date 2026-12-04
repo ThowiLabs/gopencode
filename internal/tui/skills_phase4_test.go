@@ -1,6 +1,6 @@
 package tui
 
-// Tests for Claude Code skills, phase 4: plugin .toml commands and
+// Tests for gopencode skills, phase 4: plugin .toml commands and
 // the persistent skill mode (session.skillMode + footer + stop
 // phrases).
 
@@ -78,10 +78,10 @@ func TestLoadPluginCommands(t *testing.T) {
 }
 
 func TestPonytailModeCommand(t *testing.T) {
-	home, _ := testHome(t)
+	_, _ = testHome(t)
 	m := New(t.TempDir())
 	m.cwd = t.TempDir()
-	writeSkill(t, filepath.Join(home, ".claude", "skills"), "ponytail", testSkillFrontmatter)
+	writeSkill(t, filepath.Join(m.cwd, ".gopencode", "skills"), "ponytail", testSkillFrontmatter)
 	withPluginCommands(t, []pluginCommand{{Name: "ponytail", Description: "Ponytail", Prompt: "Cambia a modo ponytail {{args}}."}})
 
 	ok, _ := m.runSlashCommandArgs("ponytail", []string{"lite"})
@@ -128,8 +128,8 @@ func TestPonytailModeCommand(t *testing.T) {
 	}
 	// Without the skill installed, /ponytail refuses instead of
 	// showing a mode with no instructions behind it (fresh HOME
-	// and config, so neither the Claude Code copy nor any global
-	// copy counts).
+	// and config, so no global copy counts, and a fresh workdir,
+	// so no project copy counts either).
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m2 := New(t.TempDir())

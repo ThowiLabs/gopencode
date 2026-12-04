@@ -1,6 +1,6 @@
 package tui
 
-// Tests for Claude Code skills, phase 5: first-run seed install —
+// Tests for gopencode skills, phase 5: first-run seed install —
 // the 7 ponytail skills plus the gopencode self-knowledge skill
 // land in ~/.gopencode/skills once, a deleted skill is never
 // recreated, a version bump installs only new ids, and existing

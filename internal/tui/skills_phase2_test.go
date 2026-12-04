@@ -1,6 +1,6 @@
 package tui
 
-// Tests for Claude Code skills, phase 2: references/ and scripts/
+// Tests for gopencode skills, phase 2: references/ and scripts/
 // under demand — the model reads one reference with the read tool
 // (the path comes from the skill result) and scripts are listed
 // for the shell tool.

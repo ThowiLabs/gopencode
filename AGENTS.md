@@ -37,6 +37,25 @@ Rules for working in this repo. No exceptions.
   reflect it: updated description, no obsolete text. Concise, no
   marketing, no unverified claims.
 
+## Versioning
+
+- SemVer: `vMAJOR.MINOR.PATCH`. Pre-1.0, a minor release adds
+  features and a patch release fixes bugs. First release: v0.1.0.
+- The git tag is the single source of truth. Never edit
+  `internal/version/version.go` per release.
+- `var Version = "dev"` is the default: a local build without
+  ldflags shows "dev", never a release version.
+- Release builds inject the tag at build time via ldflags:
+  `-X github.com/ThowiLabs/gopencode/internal/version.Version=<tag>`
+  with the version without the leading `v`. The module path in
+  that flag is the package address from `go.mod`, not a URL —
+  nothing is downloaded from GitHub by it.
+- Commit and Date are NOT wired: no such vars exist in
+  `internal/version/`, nothing displays them. Do not "fix" this.
+- No GitHub workflows: the CI and release workflows were removed
+  because the GitHub token lacks the `workflow` scope. They remain
+  recoverable from history (commit `01b170e`).
+
 ## Scope: only what was asked
 
 - Do not widen the scope: no drive-by refactors, no extra files

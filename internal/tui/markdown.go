@@ -374,6 +374,11 @@ func wrapSpans(spans []mdSpan, width int) []string {
 		if strings.ContainsRune(spans[i].text, '\t') {
 			spans[i].text = strings.ReplaceAll(spans[i].text, "\t", "  ")
 		}
+		// A soft hyphen measures zero cells for lipgloss but
+		// renders as one hyphen on a real terminal (see
+		// normalizeSoftHyphen): without this a row the wrap
+		// measured as fitting is one cell too wide on screen.
+		spans[i].text = normalizeSoftHyphen(spans[i].text)
 	}
 	type piece struct {
 		text string

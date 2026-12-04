@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -77,10 +78,132 @@ func TestFrameHeightNeverExceedsTerminal(t *testing.T) {
 	check(t, "running edit scrolled up", m)
 }
 
-// termWidth is the width a line really occupies on a terminal:
-// a tab advances to the next multiple of 8, while lipgloss
-// counts it as one cell (or zero) — so a row the app measured
-// as fitting can still wrap on screen and scroll the frame.
+// TestFrameLinesNeverWrapOnSoftHyphen: a soft hyphen (U+00AD) in
+// transcript content must not make a rendered row wider than the
+// terminal. Lipgloss measures it as zero cells, but real terminals
+// (Windows Terminal, tmux) render it as a hyphen, one cell — the
+// same class as the tab bug (screenshot 374): a row the app
+// measured as fitting is one cell too wide on screen, wraps, and
+// scrolls the frame on every repaint, leaving stale rows behind
+// and the dock missing (screenshot 384).
+//
+// Screenshot 384 had two stacked causes for that one visible
+// symptom. First, the highlighters shredded multi-byte runes:
+// highlightLine's generic fallback (and highlightGoLine's
+// default branch) pushed string(byte) for each byte, so the
+// file's proper "subtitulos" (with an accented i) displayed
+// double-encoded — the accented i shredding into a tilde-A plus
+// a soft hyphen. Second, that shredded soft hyphen measures zero
+// cells for lipgloss while the terminal renders it as one hyphen,
+// so the diff row overflowed and scrolled the frame. The test
+// below covers both: the proper accented diff must render with
+// the accent intact (not mojibake) with every frame row fitting,
+// and a genuinely double-encoded file must still fit (its soft
+// hyphen renders as the hyphen terminals show) in every other
+// width-measured path.
+func TestFrameLinesNeverWrapOnSoftHyphen(t *testing.T) {
+	// The screenshot-384 shape: a split diff whose removed side
+	// has two long lines and whose added side merges them into
+	// one longer line, with the proper accented "subtitulos"
+	// comment as a context line. At 160x43 the diff renders
+	// split (the screenshot-384 layout) and the whole frame
+	// must stay 43 rows of at most 160 terminal cells.
+	patch384 := "@@ -29,7 +29,6 @@\n" +
+		" /* ---------- subt\u00edtulos ---------- */\n" +
+		" const cb = card && vis(card) ? R(card) : null;\n" +
+		"-if (sub && sub.scrollWidth > sub.clientWidth+2) out.over.push({tag:'SUB-OVERFLOW-W', sw:sub.scrollWidth, cw:sub.clientWidth});\n" +
+		"-if (sub && sub.scrollHeight > sub.clientHeight+2) out.over.push({tag:'SUB-OVERFLOW-H', sh:sub.scrollHeight, ch:sub.clientHeight});\n" +
+		"+if (sub && sub.scrollWidth > sub.clientWidth+2) out.over.push({tag:'SUB-OVERFLOW-W', sw:sub.scrollWidth, cw:sub.clientWidth}); if (sub && sub.scrollHeight > sub.clientHeight+2) out.over.push({tag:'SUB-OVERFLOW-H', sh:sub.scrollHeight, ch:sub.clientHeight});\n" +
+		" if (card && card.scrollWidth > card.clientWidth+2) out.over.push({tag:'CARD-OVERFLOW-W'});\n" +
+		" if (card && card.scrollHeight > card.clientHeight+2) out.over.push({tag:'CARD-OVERFLOW-H'});\n" +
+		" if (sb && cb && cb.b > sb.t - 8) out.ovlp.push({card_bottom:cb.b, sub_top:sb.t, gap: sb.t-cb.b});"
+	m := New("/tmp/gopencode-work")
+	m.sessions[0].messages = []Message{
+		{Role: "user", Body: "Arregla los subt\u00edtulos"},
+		{Role: "tool", Title: "edit", Body: "app.js", Patch: patch384},
+	}
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 160, Height: 43})
+	m = updated.(Model)
+	m.viewport.GotoBottom()
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	if len(lines) != 43 {
+		t.Errorf("view has %d lines, want 43 (terminal height)", len(lines))
+	}
+	seen := false
+	for i, line := range lines {
+		if w := termWidth(line); w > 160 {
+			t.Errorf("line %d is %d cells wide on a terminal, want <= 160: %q", i, w, stripANSI(line))
+		}
+		if strings.Contains(stripANSI(line), "subt") {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Error("the accented diff line is not visible in the viewport; the width check above is vacuous")
+	}
+	// The accent must survive the highlighters intact: the
+	// stripped view keeps "subtitulos" with its accented i,
+	// and never the double-encoded tilde-A + soft hyphen.
+	if !strings.Contains(stripANSI(view), "subt\u00edtulos") {
+		t.Errorf("accented i did not survive rendering: %q", stripANSI(view))
+	}
+	if strings.Contains(stripANSI(view), "subt\u00c3\u00adtulos") {
+		t.Errorf("rendered view still shows the double-encoded word: %q", stripANSI(view))
+	}
+	// A genuinely double-encoded file (its bytes already hold
+	// the tilde-A + soft hyphen) still renders in the diff
+	// without overflowing: the soft hyphen becomes the hyphen
+	// terminals show, and every diff row fits its width.
+	doublePatch := strings.Replace(patch384, "subt\u00edtulos", "subt\u00c3\u00adtulos", 1)
+	doubleRows, _ := renderDiffRows(parsePatch(doublePatch), 149, true, 0, wrapWord, "")
+	doubleJoined := strings.Join(doubleRows, "\n")
+	for i, row := range doubleRows {
+		if w := termWidth(row); w > 149 {
+			t.Errorf("double-encoded diff row %d is %d cells wide on a terminal, want <= 149: %q", i, w, stripANSI(row))
+		}
+	}
+	if !strings.Contains(stripANSI(doubleJoined), "subt\u00c3-tulos") {
+		t.Errorf("double-encoded soft hyphen did not render as '-': %q", stripANSI(doubleJoined))
+	}
+	// A soft hyphen in shell output (segsToCells path): 108
+	// chars, a soft hyphen, "TAIL". The app counts 108+0+4 =
+	// 112 (fits in 116 with the block's fill), the terminal
+	// renders 108+1+4 = 113 before padding.
+	shyShell := strings.Repeat("a", 108) + "\u00adTAIL"
+	msg := Message{Role: "tool", Title: "shell", Body: "cat main.go", Detail: shyShell, expanded: true}
+	for _, row := range m.renderBashTool(msg, 116) {
+		if w := termWidth(row); w > 116 {
+			t.Errorf("shell block row is %d cells wide on a terminal, want <= 116: %q", w, stripANSI(row))
+		}
+	}
+	// The same soft hyphen inside assistant markdown (wrapSpans
+	// path): 100 chars + soft hyphen + space + 12 chars packs
+	// into one row at width 113 by lipgloss count (100+0+1+12
+	// = 113) but renders 114 cells on a terminal.
+	for _, line := range renderMarkdown(strings.Repeat("a", 100)+"\u00ad "+strings.Repeat("b", 12), 113) {
+		if w := termWidth(line); w > 113 {
+			t.Errorf("markdown row is %d cells wide on a terminal, want <= 113: %q", w, stripANSI(line))
+		}
+	}
+	// And in a thinking/user row (wrapText path): 100 chars, a
+	// soft hyphen, 10 more. Lipgloss counts 100+0+10 = 110
+	// (fits in 113), the terminal renders 100+1+10 = 111
+	// before the Width() padding.
+	for _, line := range wrapText(strings.Repeat("a", 100)+"\u00ad"+strings.Repeat("b", 10), 113) {
+		if w := termWidth(line); w > 113 {
+			t.Errorf("wrapText row is %d cells wide on a terminal, want <= 113: %q", w, stripANSI(line))
+		}
+	}
+	// And in truncateWidth (titles, busy tails, paths): 112
+	// chars, a soft hyphen, "TAIL" at width 116. Lipgloss
+	// counts 112+0+4 = 116 (fits, returned unchanged), the
+	// terminal renders 112+1+4 = 117.
+	if got := truncateWidth(strings.Repeat("a", 112)+"\u00adTAIL", 116); termWidth(got) > 116 {
+		t.Errorf("truncateWidth row is %d cells wide on a terminal, want <= 116: %q", termWidth(got), stripANSI(got))
+	}
+}
+
 func termWidth(s string) int {
 	w := 0
 	for _, r := range stripANSI(s) {

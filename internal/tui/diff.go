@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 )
@@ -576,6 +577,22 @@ func highlightGoLine(line string) []hlSeg {
 		case strings.ContainsRune("(){}[],;:", rune(c)):
 			push(string(c), hlPunct)
 		default:
+			// A byte >= 0x80 starts a multi-byte rune, not
+			// a one-byte character: decoding one rune at a
+			// time keeps it whole. Pushing string(byte)
+			// would shred it into its UTF-8 bytes as
+			// latin-1 runes — "subtítulos" showing as
+			// "subtÃ­tulos" (screenshot 384) — and the
+			// shredded soft hyphen then measures zero
+			// cells for lipgloss while the terminal renders
+			// it as one, so the row wraps and scrolls the
+			// frame. ASCII falls through to the i++ below.
+			if c >= 0x80 {
+				r, size := utf8.DecodeRuneInString(line[i:])
+				push(string(r), hlDefault)
+				i += size
+				continue
+			}
 			push(string(c), hlDefault)
 		}
 		i++
@@ -635,6 +652,15 @@ func highlightLine(line, filetype string) []hlSeg {
 			}
 			push(line[i:j], hlNumber)
 			i = j
+			continue
+		}
+		// A byte >= 0x80 starts a multi-byte rune: decode it
+		// whole (see highlightGoLine) instead of shredding it
+		// into its UTF-8 bytes as latin-1 runes.
+		if c >= 0x80 {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			push(string(r), hlDefault)
+			i += size
 			continue
 		}
 		push(string(c), hlDefault)
@@ -762,10 +788,36 @@ func wrapCells(cells []wrapCell, width int, mode wrapMode) [][]wrapCell {
 	return out
 }
 
+// normalizeSoftHyphen replaces U+00AD (soft hyphen) with "-".
+// Lipgloss measures a soft hyphen as zero cells, but real
+// terminals (Windows Terminal, tmux) render it as a hyphen, one
+// cell — the same class as the tab bug (screenshot 374): a row
+// the app measured as fitting is one cell too wide on screen,
+// wraps, and scrolls the frame on every repaint, leaving stale
+// rows behind and the dock missing (screenshot 384: the soft
+// hyphen arrived double-encoded inside "subtítulos" in a diff
+// context line). The hyphen is what the terminal already shows
+// for the character, so the text looks the same — only the
+// measurement becomes true. One rune in, one rune out, so rune
+// ranges (word emphasis, truncation) stay aligned.
+func normalizeSoftHyphen(s string) string {
+	return strings.ReplaceAll(s, "\u00ad", "-")
+}
+
+// normalizeSoftHyphenRune is the per-rune form for the cell
+// builders below, which iterate runes instead of strings.
+func normalizeSoftHyphenRune(r rune) rune {
+	if r == '\u00ad' {
+		return '-'
+	}
+	return r
+}
+
 func segsToCells(segs []hlSeg) []wrapCell {
 	var cells []wrapCell
 	for _, s := range segs {
 		for _, r := range s.text {
+			r = normalizeSoftHyphenRune(r)
 			if r == '\r' {
 				// A carriage return is a terminal control
 				// character, not a printable cell: left in,
@@ -986,6 +1038,13 @@ func renderDiffRows(hunks []diffHunk, width int, split bool, gutterPad int, wrap
 		var codeCells []wrapCell
 		for _, s := range code {
 			for _, r := range s.text {
+				// A soft hyphen measures zero cells for
+				// lipgloss but renders as one hyphen on a
+				// real terminal (see normalizeSoftHyphen):
+				// without this the wrapped row is one cell
+				// wider on screen than the padding accounts
+				// for, and the frame scrolls.
+				r = normalizeSoftHyphenRune(r)
 				codeCells = append(codeCells, wrapCell{r: r, fg: s.fg, italic: s.italic, emph: s.emph})
 			}
 		}
@@ -1034,7 +1093,7 @@ func renderDiffRows(hunks []diffHunk, width int, split bool, gutterPad int, wrap
 		starts = append(starts, len(out))
 		if hi > 0 {
 			// Hunk header row: " " + header, hunk colour on bg_context.
-			text := " " + h.header
+			text := " " + normalizeSoftHyphen(h.header)
 			row := make([]cell, 0, width)
 			for _, r := range text {
 				row = append(row, cell{ch: r, fg: colorOf(diffHunkHeader), bg: colorOf(diffBG)})
@@ -1248,6 +1307,11 @@ func patchOrder(files []diffFile) []int {
 // truncateChain collapses a long directory chain to …/c/d (ocd
 // diffview::truncate_chain).
 func truncateChain(name string, max int) string {
+	// A soft hyphen in a directory name measures zero cells
+	// for lipgloss but renders as one hyphen (see
+	// normalizeSoftHyphen): normalise it before the rune
+	// counting below, or the chain overflows its column.
+	name = normalizeSoftHyphen(name)
 	if len([]rune(name)) <= max {
 		return name
 	}
@@ -1274,6 +1338,11 @@ func truncateChain(name string, max int) string {
 // truncateFilePath truncates a path to at most max cells, keeping the
 // end (ocd locale::truncate_file_path).
 func truncateFilePath(value string, max int) string {
+	// A soft hyphen in a path measures zero cells for lipgloss
+	// but renders as one hyphen (see normalizeSoftHyphen):
+	// normalise it before the rune counting below, or the path
+	// overflows the header row it is measured for.
+	value = normalizeSoftHyphen(value)
 	if max == 0 {
 		return ""
 	}

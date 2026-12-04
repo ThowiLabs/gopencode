@@ -2133,6 +2133,11 @@ func wrapText(s string, width int) []string {
 	// ocd does, or a row measured as fitting wraps and scrolls
 	// the frame on every repaint.
 	s = strings.ReplaceAll(s, "\t", "  ")
+	// A soft hyphen measures zero cells for lipgloss but
+	// renders as one hyphen on a real terminal (see
+	// normalizeSoftHyphen): replace it too, or the Width()
+	// padding below leaves the row one cell too wide.
+	s = normalizeSoftHyphen(s)
 	rendered := lipgloss.NewStyle().Width(width).Render(s)
 	return strings.Split(rendered, "\n")
 }
@@ -2580,6 +2585,11 @@ func truncateWidth(s string, width int) string {
 	// title or path measured as fitting overflows its row and
 	// wraps.
 	s = strings.ReplaceAll(s, "\t", "  ")
+	// A soft hyphen measures zero cells for lipgloss but
+	// renders as one hyphen on a real terminal (see
+	// normalizeSoftHyphen): without this the length check
+	// below keeps a string that renders one cell too wide.
+	s = normalizeSoftHyphen(s)
 	if lipgloss.Width(s) <= width {
 		return s
 	}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // isolateConfig points the config dir at a temp dir, so New /
@@ -363,6 +365,57 @@ func TestOpenTabRestoredClosedTabNot(t *testing.T) {
 	}
 	if len(list) != 2 {
 		t.Fatalf("stored sessions after restart = %d, want 2 (close keeps history)", len(list))
+	}
+}
+
+// TestCloseOthersStayClosedAfterRestart: right-clicking a tab
+// and picking Close Others, then quitting and reopening,
+// restores only the tab that was kept.
+func TestCloseOthersStayClosedAfterRestart(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "Alpha"
+	b := samplePersistSession()
+	b.title = "Beta"
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dir, path)
+	if len(m.sessions) != 2 {
+		t.Fatalf("got %d tabs, want 2", len(m.sessions))
+	}
+	m = size120x32(t, m)
+	keep := m.sessions[0].id
+	// Right-click tab 0 (Alpha); Close Others is menu row 4.
+	m = mouse(t, m, tea.MouseMsg{X: 10, Y: 0, Button: tea.MouseButtonRight, Action: tea.MouseActionPress})
+	if m.tabMenu == nil {
+		t.Fatal("right-click on a tab must open the tab menu")
+	}
+	m = click(t, m, 12, 5)
+	if len(m.sessions) != 1 || m.sessions[0].id != keep {
+		t.Fatalf("tabs after Close Others = %+v, want only Alpha", m.sessions)
+	}
+	m.SaveSessions()
+
+	m2 := NewWithPersistence(dir, path)
+	defer m2.SaveSessions()
+	if len(m2.sessions) != 1 {
+		t.Fatalf("reopened tabs = %d, want 1", len(m2.sessions))
+	}
+	if m2.sessions[0].title != "Alpha" {
+		t.Errorf("reopened tab = %q, want Alpha (the kept tab)", m2.sessions[0].title)
 	}
 }
 

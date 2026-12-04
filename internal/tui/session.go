@@ -213,6 +213,21 @@ func (m *Model) closeSession(i int) {
 	m.persistOpenTabs()
 }
 
+// closeOtherSessions closes every tab except the one at index
+// keep, via closeSession — so each closed tab joins the
+// recently-closed list and the open-tab record is updated the
+// same way as a single close.
+func (m *Model) closeOtherSessions(keep int) {
+	if keep < 0 || keep >= len(m.sessions) {
+		return
+	}
+	for i := len(m.sessions) - 1; i >= 0; i-- {
+		if i != keep {
+			m.closeSession(i)
+		}
+	}
+}
+
 // deleteSession removes the session entirely (ocd's session
 // delete: the store drops it and the tab goes away; unlike closing,
 // it is not kept for "Recently closed tabs"). Deleting the only
@@ -451,8 +466,9 @@ func (m Model) tabHit(x int) (string, int) {
 // --- tab context menu ------------------------------------------------------
 
 // tabMenu is ocd's right-click menu on a tab (tabs.rs
-// tab_menu_items): New session / Rename / Copy session ID / Close.
-// Right-clicking the empty strip shows the recently-closed list.
+// tab_menu_items): New session / Rename / Copy session ID / Close /
+// Close Others. Right-clicking the empty strip shows the
+// recently-closed list.
 // The menu opens at (x, y+1) and is at most the width of its
 // longest item + 2. It opens with no selection (ocd highlights a
 // row only on hover or keyboard); sel is -1 until then.
@@ -465,7 +481,7 @@ type tabMenu struct {
 type tabMenuItem struct {
 	label     string
 	enabled   bool
-	action    string // "new", "rename", "copy-id", "close", "reopen:<id>", ""
+	action    string // "new", "rename", "copy-id", "close", "close-others", "reopen:<id>", ""
 	sessionID string
 }
 
@@ -491,6 +507,7 @@ func (m Model) tabMenuItems() []tabMenuItem {
 		{label: "Rename", enabled: true, action: "rename"},
 		{label: "Copy session ID", enabled: true, action: "copy-id"},
 		{label: "Close", enabled: true, action: "close"},
+		{label: "Close Others", enabled: true, action: "close-others"},
 	}
 }
 
@@ -557,6 +574,10 @@ func (m *Model) runTabMenuAction() tea.Cmd {
 	case "close":
 		if sess >= 0 {
 			m.closeSession(sess)
+		}
+	case "close-others":
+		if sess >= 0 {
+			m.closeOtherSessions(sess)
 		}
 	case "reopen":
 		for i := range m.closed {

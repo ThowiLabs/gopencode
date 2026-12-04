@@ -502,6 +502,33 @@ func TestMouseRightClickTabMenu(t *testing.T) {
 	}
 }
 
+func TestMouseRightClickTabMenuCloseOthers(t *testing.T) {
+	m := twoSessions(t)
+	keep := m.sessions[0].id
+	// Right-click tab 0 (x 10); the menu opens at x 10, y 1.
+	m = mouse(t, m, tea.MouseMsg{X: 10, Y: 0, Button: tea.MouseButtonRight, Action: tea.MouseActionPress})
+	if m.tabMenu == nil {
+		t.Fatal("right-click on a tab must open the tab menu")
+	}
+	view := m.View()
+	viewHas(t, view, "Close Others")
+	// Close Others is row 4 (New session, Rename, Copy session
+	// ID, Close, Close Others).
+	m = click(t, m, 12, 5)
+	if m.tabMenu != nil {
+		t.Error("tab menu must close after running an item")
+	}
+	if len(m.sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1 after Close Others", len(m.sessions))
+	}
+	if m.sessions[0].id != keep {
+		t.Error("the remaining tab is not the right-clicked one")
+	}
+	if m.active != 0 {
+		t.Errorf("active = %d, want 0 (the right-clicked tab)", m.active)
+	}
+}
+
 func TestCtrlXNewSession(t *testing.T) {
 	m := New("/tmp/gopencode-work")
 	m.sessions[0].messages = sampleMessages()

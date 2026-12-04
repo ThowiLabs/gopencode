@@ -45,8 +45,8 @@ keymap, verified cell by cell against the real ocd capture.
   `WithMouseAllMotion`, on/off with the Mouse setting) and works
   like ocd — click a tab to switch, ` + ` for a new session,
   middle-click or the tab `×` closes a tab, right-click opens the
-  tab menu (New session / Rename / Copy session ID / Close, or the
-  recently-closed list on the empty strip), click a dialog row or a
+  tab menu (New session / Rename / Copy session ID / Close / Close
+  Others, or the recently-closed list on the empty strip), click a dialog row or a
   `/` popup row to select it, click a tool call to expand/collapse
   it, click the composer to place the cursor, wheel scrolls the
   transcript. Several sessions at once, each with its own

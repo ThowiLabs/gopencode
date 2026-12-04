@@ -41,7 +41,7 @@ func TestHomeScreen(t *testing.T) {
 		"Command Code",
 		"shift+tab",
 		"ctrl+p",
-		"0.1.0-stage1",
+		"dev",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("home view missing %q", want)

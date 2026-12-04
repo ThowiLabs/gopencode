@@ -888,6 +888,19 @@ func (m *Model) runAction(action string) tea.Cmd {
 			// only — it cycled and never changed anything.
 			if s.title == "Permissions" {
 				m.setPermissionsMode(permissionsModeForSettingsValue(s.values[s.idx]))
+			} else if len(s.values) > 0 {
+				// Every other row persists its value in
+				// settings.json (prefs.go): before this the
+				// cycle only changed the in-memory index and
+				// the next restart restored the default.
+				saveBaseSetting(s.section, s.title, s.values[s.idx])
+			}
+			// The Tabs Scope row is the session scope: it
+			// drives the same flag the session list toggles
+			// (state.json), so the two never disagree.
+			if s.section == "Tabs" && s.title == "Scope" {
+				m.sessAll = s.values[s.idx] == "global"
+				saveSessionScope(m.sessAll)
 			}
 			// The Mouse setting takes effect immediately: capture
 			// or release the mouse (ocd re-reads the setting when
@@ -1027,6 +1040,18 @@ func (m *Model) toggleModelFavorite() {
 func (m *Model) toggleSessionScope() {
 	m.sessAll = !m.sessAll
 	saveSessionScope(m.sessAll)
+	// The Tabs Scope row in /settings shows the same flag: keep
+	// it in sync so the dialog never shows the other scope.
+	for i := range m.settings {
+		if m.settings[i].section == "Tabs" && m.settings[i].title == "Scope" {
+			for j, v := range m.settings[i].values {
+				if (m.sessAll && v == "global") || (!m.sessAll && v == "current directory") {
+					m.settings[i].idx = j
+					break
+				}
+			}
+		}
+	}
 }
 
 // providerDeleteKey handles ctrl+d in the /login list (the

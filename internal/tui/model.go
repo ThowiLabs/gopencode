@@ -431,7 +431,7 @@ func New(cwd string) Model {
 		nextID:       1,
 		cwd:          cwd,
 		theme:        "opencode",
-		settings:     defaultSettings(),
+		settings:     defaultSettingsLoaded(),
 		permMode:     loadPermissionsMode(),
 		prefs:        loadModelPrefs(),
 		providers:    loadCustomProviders(),

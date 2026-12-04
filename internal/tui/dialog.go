@@ -778,24 +778,6 @@ func permissionsModeForSettingsValue(value string) string {
 	return permAsk
 }
 
-// defaultSettingsFor is defaultSettings with the Permissions row
-// set to the persisted mode, so /settings shows the saved choice
-// instead of always starting on "prompt".
-func defaultSettingsFor(mode string) []setting {
-	settings := defaultSettings()
-	for i := range settings {
-		if settings[i].section == "Session" && settings[i].title == "Permissions" {
-			for j, v := range settings[i].values {
-				if v == settingsPermissionsValue(mode) {
-					settings[i].idx = j
-					break
-				}
-			}
-		}
-	}
-	return settings
-}
-
 // syncSettingsPermissionsRow sets the base /settings Permissions
 // row to m.permMode (used when the dialog opens and when the mode
 // changes in the Advanced screen, so the two screens never
@@ -811,6 +793,51 @@ func (m *Model) syncSettingsPermissionsRow() {
 			}
 		}
 	}
+}
+
+// defaultSettingsLoaded is defaultSettings with the persisted
+// base rows applied (prefs.go): a saved value wins when it is one
+// of the row's cycle values, anything else keeps the default. The
+// Permissions row comes from permissionsMode, not the generic
+// map, and the Tabs Scope row from the session scope in
+// state.json — those files are each row's source of truth, so a
+// hand-edited generic entry cannot disagree with them.
+func defaultSettingsLoaded() []setting {
+	settings := defaultSettings()
+	saved := loadBaseSettings()
+	for i := range settings {
+		if v, ok := saved[baseSettingKey(settings[i].section, settings[i].title)]; ok {
+			for j, val := range settings[i].values {
+				if val == v {
+					settings[i].idx = j
+					break
+				}
+			}
+		}
+	}
+	for i := range settings {
+		if settings[i].section == "Session" && settings[i].title == "Permissions" {
+			for j, v := range settings[i].values {
+				if v == settingsPermissionsValue(loadPermissionsMode()) {
+					settings[i].idx = j
+					break
+				}
+			}
+		}
+		if settings[i].section == "Tabs" && settings[i].title == "Scope" {
+			want := "current directory"
+			if loadSessionScope() {
+				want = "global"
+			}
+			for j, v := range settings[i].values {
+				if v == want {
+					settings[i].idx = j
+					break
+				}
+			}
+		}
+	}
+	return settings
 }
 
 // settingsDef converts the settings list into dialog sections.

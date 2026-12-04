@@ -690,6 +690,60 @@ func migrateAllowedPermissions(doc map[string]any) bool {
 	return changed
 }
 
+// --- base /settings persistence (settings.json "settings") --------------
+//
+// Every base /settings row with a cycle value persists here, one
+// entry per row: {"Session/Thinking": "show", "Diffs/Layout":
+// "split"}. Before this, cycling a row only changed the in-memory
+// index and New() rebuilt defaultSettings() from scratch, so every
+// option reverted on restart (Thinking "hide" included) — only
+// Permissions survived, through its own "permissionsMode" key.
+// The Permissions row is excluded from this map: permissionsMode
+// stays its single source of truth (dialog.go). Rows with no
+// values (Theme, Scroll speed, Leader timeout, Volume) have
+// nothing to persist. An unknown or invalid saved value is
+// ignored (the row keeps its default); unknown keys in the file
+// survive a save, like the other settings.json sections.
+
+// baseSettingKey is the settings.json key for one base row.
+func baseSettingKey(section, title string) string {
+	return section + "/" + title
+}
+
+// loadBaseSettings reads the persisted base /settings values
+// (empty when the file is missing or damaged, like the other
+// loaders).
+func loadBaseSettings() map[string]string {
+	out := map[string]string{}
+	doc := loadAdvancedSettingsDoc()
+	section, ok := doc["settings"].(map[string]any)
+	if !ok {
+		return out
+	}
+	for k, v := range section {
+		if s, ok := v.(string); ok && s != "" {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+// saveBaseSetting persists one base /settings row's value.
+// Other rows and unknown keys survive the save.
+func saveBaseSetting(section, title, value string) {
+	if value == "" {
+		return
+	}
+	doc := loadAdvancedSettingsDoc()
+	rows, ok := doc["settings"].(map[string]any)
+	if !ok {
+		rows = map[string]any{}
+	}
+	rows[baseSettingKey(section, title)] = value
+	doc["settings"] = rows
+	saveAdvancedSettingsDoc(doc)
+}
+
 func saveSessionScope(all bool) {
 	path := sessionStateFile()
 	if path == "" {

@@ -424,6 +424,11 @@ type Client struct {
 	// RetryMaxDelay caps one backoff gap (opencode: 10 s). Zero
 	// means the default.
 	RetryMaxDelay time.Duration
+	// NoRetryBackoff disables the progressive backoff: a failed
+	// attempt is still retried (up to MaxRetries), but at once,
+	// with no wait between attempts — and a provider Retry-After
+	// is ignored. Default false: the backoff above applies.
+	NoRetryBackoff bool
 	// OnRetry is called before each retry, so the agent loop can
 	// show it (the TUI's "Retrying in Ns (attempt N)…" line).
 	// Nil means retries happen silently.
@@ -622,7 +627,8 @@ type streamChunk struct {
 // retried from scratch, up to MaxRetries times (default 10),
 // with exponential backoff from 2 s capped at 10 s per gap and
 // jitter, honouring a Retry-After the provider sent (capped at
-// 15 minutes). Retried failures are rate limits (429), provider
+// 15 minutes). NoRetryBackoff turns the wait off instead: every
+// retry happens at once, with no wait, Retry-After ignored. Retried failures are rate limits (429), provider
 // failures (5xx), network errors and streams cut without [DONE];
 // auth failures (401/403), quota, content policy, invalid
 // requests and context overflow are not retried. OnRetry is

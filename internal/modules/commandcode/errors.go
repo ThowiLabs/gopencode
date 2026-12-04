@@ -317,9 +317,14 @@ var (
 // internal/openai/retry.go: exponential backoff from 2 s capped
 // at 10 s per gap, up to +20% jitter, never below a
 // provider-requested Retry-After (capped at 15 minutes).
+// With noRetryBackoff the gap is 0: retries happen at once,
+// Retry-After ignored.
 // Zero base/max mean the openai defaults; tests set them small
 // so a retry does not sleep for seconds.
 func (c *AlphaClient) alphaRetryDelay(attempt int, retryAfter time.Duration) time.Duration {
+	if c.noRetryBackoff {
+		return 0
+	}
 	base := c.retryBaseDelay
 	if base <= 0 {
 		base = openai.DefaultRetryBaseDelay

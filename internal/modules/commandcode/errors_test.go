@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -64,5 +65,22 @@ func TestClassifyAlphaEdges(t *testing.T) {
 	// to the cap, with jitter.
 	if d := client.alphaRetryDelay(0, 0); d < time.Millisecond || d > 2*time.Millisecond {
 		t.Fatalf("delay(0) = %v, want ~1ms", d)
+	}
+}
+
+// TestAlphaRetryDelayNoBackoff: with the backoff off (the
+// /settings "Retry backoff" row, via TransportOpts), every gap
+// is 0 — no growth across attempts, and a provider Retry-After
+// is ignored.
+func TestAlphaRetryDelayNoBackoff(t *testing.T) {
+	// The transport option is what sets the flag.
+	client := newAlphaClient("key", module.TransportOpts{NoRetryBackoff: true})
+	for attempt := 0; attempt <= 9; attempt++ {
+		if got := client.alphaRetryDelay(attempt, 0); got != 0 {
+			t.Errorf("alphaRetryDelay(attempt %d) = %s, want 0 (backoff off)", attempt, got)
+		}
+		if got := client.alphaRetryDelay(attempt, 30*time.Second); got != 0 {
+			t.Errorf("alphaRetryDelay(attempt %d, Retry-After 30s) = %s, want 0 (backoff off ignores Retry-After)", attempt, got)
+		}
 	}
 }

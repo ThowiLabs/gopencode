@@ -729,6 +729,7 @@ func defaultSettings() []setting {
 		{"Session", "TPS", []string{"off", "on"}, 1, "Whether tokens per second are shown for responses"},
 		{"Session", "New session location", []string{"launch directory", "active session"}, 0, "Directory new sessions start in"},
 		{"Session", "Permissions", []string{"prompt", "auto accept"}, 0, "Whether permission requests ask you or auto accept"},
+		{"Session", "Retry backoff", []string{"on", "off"}, 0, "Whether failed requests wait with increasing delays before retrying; off retries at once with no wait, ignoring Retry-After"},
 		{"Tabs", "Mode", []string{"off", "on", "auto"}, 2, "Whether sessions open in tabs"},
 		{"Tabs", "Scope", []string{"current directory", "global"}, 0, "Whether tabs are per directory or shared everywhere"},
 		{"Tabs", "Layout", []string{"horizontal", "vertical"}, 0, "Whether tabs run along the top or down the side"},

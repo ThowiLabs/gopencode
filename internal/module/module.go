@@ -65,6 +65,11 @@ type TransportOpts struct {
 	// provider's default. A transport sends it only when the
 	// model declares that tier.
 	ReasoningEffort string
+	// NoRetryBackoff disables the progressive retry backoff
+	// where the transport supports it (CommandCode's
+	// alphaRetryDelay): retries happen at once, with no wait,
+	// Retry-After ignored. False keeps the backoff.
+	NoRetryBackoff bool
 }
 
 // Module is the smallest unit the registry knows: every

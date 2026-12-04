@@ -413,6 +413,70 @@ func TestRetryAfterParsing(t *testing.T) {
 	})
 }
 
+func TestRetryNoBackoffDisablesDelayGrowth(t *testing.T) {
+	// With NoRetryBackoff the gap is 0 for every attempt —
+	// no growth, no jitter — even when the provider asked
+	// for a wait with Retry-After.
+	c := &Client{NoRetryBackoff: true}
+	p := c.resolveRetryPolicy()
+	for attempt := 0; attempt <= 9; attempt++ {
+		if got := p.delay(attempt, 0); got != 0 {
+			t.Errorf("delay(attempt %d) = %s, want 0 (backoff off)", attempt, got)
+		}
+		if got := p.delay(attempt, 30*time.Second); got != 0 {
+			t.Errorf("delay(attempt %d, Retry-After 30s) = %s, want 0 (backoff off ignores Retry-After)", attempt, got)
+		}
+	}
+	// The default (off the flag) still grows: 2 s, 4 s, 8 s,
+	// then capped at 10 s — the behaviour the option turns off.
+	on := (&Client{}).resolveRetryPolicy()
+	if got := on.delay(0, 0); got < 2*time.Second || got > 2400*time.Millisecond {
+		t.Errorf("delay(0) with backoff on = %s, want ~2s", got)
+	}
+	if got := on.delay(1, 0); got < 4*time.Second || got > 4800*time.Millisecond {
+		t.Errorf("delay(1) with backoff on = %s, want ~4s", got)
+	}
+}
+
+func TestRetryNoBackoffRetriesAtOnce(t *testing.T) {
+	// End to end: every attempt fails with a 503 carrying
+	// Retry-After: 5, which would normally wait 5 s per retry.
+	// With NoRetryBackoff the call still retries (3 attempts)
+	// but every gap is 0 and the whole call returns at once.
+	srv, attempts := scriptedServer(t, func(attempt int, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "5")
+		writeErrorStatus(w, http.StatusServiceUnavailable,
+			`{"error":{"message":"Service unavailable","code":"server_error"}}`)
+	})
+	client := NewClient(srv.URL+"/v1", "")
+	client.MaxRetries = 2
+	client.NoRetryBackoff = true
+	client.FirstTokenTimeout = 5 * time.Second
+	client.IdleTimeout = 5 * time.Second
+	var retries []RetryEvent
+	client.OnRetry = func(ev RetryEvent) { retries = append(retries, ev) }
+	start := time.Now()
+	_, err := client.ChatCompletionStream(context.Background(),
+		ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}}, nil)
+	if err == nil {
+		t.Fatal("expected an error after exhausted retries, got nil")
+	}
+	if attempts.Load() != 3 {
+		t.Errorf("attempts = %d, want 3 (1 + 2 retries)", attempts.Load())
+	}
+	if len(retries) != 2 {
+		t.Fatalf("retries = %d, want 2", len(retries))
+	}
+	for i, ev := range retries {
+		if ev.Delay != 0 {
+			t.Errorf("retry %d delay = %s, want 0 (backoff off)", i+1, ev.Delay)
+		}
+	}
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Errorf("call took %s, want it to return at once (no 5 s Retry-After waits)", took)
+	}
+}
+
 func TestRetryDelayBackoff(t *testing.T) {
 	p := retryPolicy{maxRetries: 10, baseDelay: 2 * time.Second, maxDelay: 10 * time.Second}
 	// Exponential from 2 s capped at 10 s, with up to +20% jitter.

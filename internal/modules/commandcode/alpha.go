@@ -88,6 +88,10 @@ type AlphaClient struct {
 	// means the default. Tests set them small.
 	retryBaseDelay time.Duration
 	retryMaxDelay  time.Duration
+	// noRetryBackoff disables the progressive backoff
+	// (TransportOpts.NoRetryBackoff): every retry gap is 0,
+	// Retry-After ignored.
+	noRetryBackoff bool
 	// firstTokenTimeout caps the wait for the first chunk
 	// (opencode: 300 s); idleTimeout caps the silence between
 	// chunks once started (opencode: 120 s). Zero means the
@@ -107,12 +111,13 @@ func newAlphaClient(apiKey string, opts module.TransportOpts) *AlphaClient {
 		baseURL = strings.TrimRight(override, "/")
 	}
 	return &AlphaClient{
-		apiKey:     apiKey,
-		sessionID:  opts.SessionID,
-		workingDir: opts.WorkingDir,
-		zdr:        opts.ZDR,
-		effort:     opts.ReasoningEffort,
-		baseURL:    baseURL,
+		apiKey:         apiKey,
+		sessionID:      opts.SessionID,
+		workingDir:     opts.WorkingDir,
+		zdr:            opts.ZDR,
+		effort:         opts.ReasoningEffort,
+		noRetryBackoff: opts.NoRetryBackoff,
+		baseURL:        baseURL,
 	}
 }
 

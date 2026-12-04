@@ -87,7 +87,9 @@ runs with a live spinner and elapsed time on the running-tool row.
 Permissions: `full access` (auto accept) or prompt per tool call,
 set in `/settings`; the setting persists in `settings.json`.
 Every `/settings` option persists in `settings.json` across
-restarts.
+restarts. Retry backoff in `/settings` (default on): with it off,
+a failed request is retried at once, with no wait between
+attempts, ignoring any Retry-After the provider sent.
 
 ## Providers and models
 

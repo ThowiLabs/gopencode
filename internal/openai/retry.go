@@ -11,6 +11,9 @@
 //     up to 10 retries: 2, 4, 8, then 10 × 7 — about 84 s of
 //     waiting when every attempt fails. Each gap carries jitter
 //     (up to +20%, like opencode's jittered schedule).
+//   - With NoRetryBackoff the gap is 0 instead: retries happen
+//     at once, with no wait, and a provider Retry-After is
+//     ignored — for environments with no time to wait.
 //   - A provider-requested delay (Retry-After) raises the gap,
 //     still capped at 15 minutes, so a hostile or buggy
 //     retry-after cannot stall a call for hours.
@@ -62,6 +65,8 @@ type retryPolicy struct {
 	maxRetries int
 	baseDelay  time.Duration
 	maxDelay   time.Duration
+	// noBackoff is Client.NoRetryBackoff: every gap is 0.
+	noBackoff bool
 }
 
 // resolveRetryPolicy fills in opencode's defaults for the zero
@@ -71,6 +76,7 @@ func (c *Client) resolveRetryPolicy() retryPolicy {
 		maxRetries: DefaultMaxRetries,
 		baseDelay:  DefaultRetryBaseDelay,
 		maxDelay:   DefaultRetryMaxDelay,
+		noBackoff:  c.NoRetryBackoff,
 	}
 	if c.MaxRetries != 0 {
 		p.maxRetries = c.MaxRetries
@@ -89,6 +95,11 @@ func (c *Client) resolveRetryPolicy() retryPolicy {
 // up to the cap, carries up to +20% jitter, and never goes below
 // a provider-requested Retry-After (capped at MaxRetryAfter).
 func (p retryPolicy) delay(attempt int, retryAfter time.Duration) time.Duration {
+	// No backoff: no wait at all, however many attempts have
+	// failed and whatever the provider asked for.
+	if p.noBackoff {
+		return 0
+	}
 	d := p.baseDelay
 	for i := 0; i < attempt; i++ {
 		d *= 2

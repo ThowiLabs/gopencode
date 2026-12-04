@@ -74,23 +74,82 @@ type Message struct {
 	// state, replayed with the concatenated reasoning text
 	// (the latest value wins). Empty when the server sent none.
 	ReasoningOpaque string `json:"reasoning_opaque,omitempty"`
+	// Parts carries a multimodal message (opencode's user
+	// message with text + media parts, to-llm-message.ts):
+	// when non-empty the wire "content" is the parts array
+	// instead of the plain Content string. A message with
+	// parts always has Content "" — TextContent reads the
+	// text back out of the parts. Assistant and tool messages
+	// never carry parts.
+	Parts []ContentPart `json:"-"`
+}
+
+// ContentPart is one entry of a multimodal content array
+// (OpenAI chat completions shape, opencode's lowerMedia in
+// packages/ai/src/protocols/openai-chat.ts): a text part, or
+// an image_url part whose url is a data URL
+// ("data:<mime>;base64,..." — opencode sends no "detail"
+// field, so neither does gopencode).
+type ContentPart struct {
+	Type     string    `json:"type"` // "text" | "image_url"
+	Text     string    `json:"text,omitempty"`
+	ImageURL *ImageURL `json:"image_url,omitempty"`
+}
+
+// ImageURL is the image_url object of an image_url part.
+type ImageURL struct {
+	URL string `json:"url"`
+}
+
+// TextPart builds a text content part.
+func TextPart(text string) ContentPart { return ContentPart{Type: "text", Text: text} }
+
+// ImagePart builds an image_url content part for a data URL.
+func ImagePart(dataURL string) ContentPart {
+	return ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: dataURL}}
+}
+
+// TextContent is the message's text: the plain Content when
+// set, otherwise the text parts joined in order. Image parts
+// contribute nothing.
+func (m Message) TextContent() string {
+	if m.Content != "" {
+		return m.Content
+	}
+	var b strings.Builder
+	for _, p := range m.Parts {
+		if p.Type == "text" {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
 }
 
 // MarshalJSON emits the message, writing the reasoning text under
 // the field the provider used (ReasoningField) instead of
-// reasoning_content when they differ.
+// reasoning_content when they differ, and writing a parts
+// message's content as the parts array instead of a string.
 func (m Message) MarshalJSON() ([]byte, error) {
 	type messageAlias Message // no methods: default encoding
 	raw, err := json.Marshal(messageAlias(m))
 	if err != nil {
 		return nil, err
 	}
-	if m.ReasoningContent == "" || m.ReasoningField == "" || m.ReasoningField == "reasoning_content" {
-		return raw, nil
-	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
+	}
+	// A parts message sends content as the parts array, not
+	// the (empty) string.
+	if len(m.Parts) > 0 {
+		parts, err := json.Marshal(m.Parts)
+		if err != nil {
+			return nil, err
+		}
+		obj["content"] = parts
+	}
+	if m.ReasoningContent == "" || m.ReasoningField == "" || m.ReasoningField == "reasoning_content" {
+		return json.Marshal(obj)
 	}
 	obj[m.ReasoningField] = obj["reasoning_content"]
 	delete(obj, "reasoning_content")
@@ -99,21 +158,43 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes a message, accepting the reasoning text
 // under any of the fields providers use (reasoning_content,
-// reasoning, reasoning_text) and remembering which one it was.
+// reasoning, reasoning_text) and remembering which one it was,
+// and accepting content as either a plain string or a parts
+// array.
 func (m *Message) UnmarshalJSON(data []byte) error {
-	type messageAlias Message // no methods: default decoding
-	var alias messageAlias
-	if err := json.Unmarshal(data, &alias); err != nil {
-		return err
-	}
-	*m = Message(alias)
-	if m.ReasoningContent != "" {
-		m.ReasoningField = "reasoning_content"
-		return nil
-	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return err
+	}
+	var parts []ContentPart
+	var content string
+	if raw, ok := obj["content"]; ok {
+		if err := json.Unmarshal(raw, &content); err != nil {
+			// Not a string: try the parts array.
+			if err := json.Unmarshal(raw, &parts); err != nil {
+				return err
+			}
+			content = ""
+		}
+	}
+	// Decode the rest through the alias (content removed, so
+	// the string field never sees an array).
+	delete(obj, "content")
+	rest, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	type messageAlias Message // no methods: default decoding
+	var alias messageAlias
+	if err := json.Unmarshal(rest, &alias); err != nil {
+		return err
+	}
+	*m = Message(alias)
+	m.Content = content
+	m.Parts = parts
+	if m.ReasoningContent != "" {
+		m.ReasoningField = "reasoning_content"
+		return nil
 	}
 	for _, field := range []string{"reasoning", "reasoning_text"} {
 		if raw, ok := obj[field]; ok {

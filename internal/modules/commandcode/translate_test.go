@@ -68,6 +68,38 @@ func TestConvertMessagesGolden(t *testing.T) {
 	}
 }
 
+func TestConvertMessagesImageParts(t *testing.T) {
+	// A multimodal user message lowers its text parts and its
+	// image parts (AI SDK v5 image parts, data URL intact);
+	// an image-only message still sends, and a parts message
+	// with nothing in it is skipped like an empty string one.
+	const dataURL = "data:image/png;base64,AAAA"
+	_, msgs := convertMessages([]openai.Message{{
+		Role: "user",
+		Parts: []openai.ContentPart{
+			openai.TextPart("look at this [Image 1]"),
+			openai.ImagePart(dataURL),
+		},
+	}})
+	if len(msgs) != 1 || msgs[0].Role != "user" || len(msgs[0].Content) != 2 {
+		t.Fatalf("messages = %+v, want one user message with 2 parts", msgs)
+	}
+	if msgs[0].Content[0].Type != "text" || msgs[0].Content[0].Text != "look at this [Image 1]" {
+		t.Errorf("text part = %+v", msgs[0].Content[0])
+	}
+	if msgs[0].Content[1].Type != "image" || msgs[0].Content[1].Image != dataURL {
+		t.Errorf("image part = %+v, want {type:image image:%s}", msgs[0].Content[1], dataURL)
+	}
+	raw, _ := json.Marshal(msgs)
+	if !strings.Contains(string(raw), `"type":"image"`) {
+		t.Errorf("wire JSON must carry the image part: %s", raw)
+	}
+	_, msgs = convertMessages([]openai.Message{{Role: "user", Parts: []openai.ContentPart{}}})
+	if len(msgs) != 0 {
+		t.Errorf("empty parts message must be skipped, got %+v", msgs)
+	}
+}
+
 func TestConvertMessagesSkipsEmpty(t *testing.T) {
 	// An empty user message and an assistant message with
 	// neither text nor calls convert to nothing: the gateway

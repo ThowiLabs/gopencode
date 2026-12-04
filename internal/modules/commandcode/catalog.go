@@ -134,8 +134,10 @@ func catalogModels() []catalogModel {
 // the catalog's context/output feed ContextWindowFor/OutputLimit,
 // so the scaled compaction works without touching it. Every
 // catalog model supports tool calls (the CLI sends tools for all
-// of them); image input is recorded in the catalog but gopencode
-// sends text only.
+// of them). Image input is sent to the model when the turn
+// carries attached images; a model without vision fails the turn
+// with the provider's error (opencode behaves the same way — it
+// sends the image parts and lets the provider reject them).
 func toModelInfo(m catalogModel) module.ModelInfo {
 	info := module.ModelInfo{
 		ID:            m.ID,

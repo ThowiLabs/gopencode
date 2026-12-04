@@ -15,7 +15,10 @@ import (
 //
 //   - system messages do not exist in ModelMessage: they are
 //     collected into params.system (joined with a blank line).
-//   - user: { role: "user", content: [{ type: "text", text }] }.
+//   - user: { role: "user", content: [{ type: "text", text }] },
+//     or, for a multimodal turn, text parts plus one
+//     { type: "image", image: <data URL> } part per image
+//     (the AI SDK v5 image part shape).
 //   - assistant: text parts plus one tool-call part per call
 //     (input is the parsed arguments object, not the JSON
 //     string). Reasoning is dropped on send — pi skips
@@ -36,6 +39,7 @@ type cmdMessage struct {
 type cmdContent struct {
 	Type       string      `json:"type"`
 	Text       string      `json:"text,omitempty"`
+	Image      string      `json:"image,omitempty"`
 	ToolCallID string      `json:"toolCallId,omitempty"`
 	ToolName   string      `json:"toolName,omitempty"`
 	Input      any         `json:"input,omitempty"`
@@ -74,6 +78,36 @@ func convertMessages(msgs []openai.Message) (string, []cmdMessage) {
 				system = append(system, msg.Content)
 			}
 		case "user":
+			// A multimodal user message (text + image parts)
+			// lowers to the AI SDK ModelMessage parts pi
+			// forwards: text parts as {type:"text"} and image
+			// parts as {type:"image", image: <data URL>} — the
+			// AI SDK v5 image part shape. Whether the
+			// gateway actually accepts image parts and forwards
+			// them to the model is server-side and cannot be
+			// verified from here (no live call is made in this
+			// repo): a model without vision fails the turn
+			// with the gateway's error, exactly like opencode
+			// lets a vision-less provider reject the request.
+			if len(msg.Parts) > 0 {
+				var content []cmdContent
+				for _, p := range msg.Parts {
+					switch p.Type {
+					case "text":
+						if p.Text != "" {
+							content = append(content, cmdContent{Type: "text", Text: p.Text})
+						}
+					case "image_url":
+						if p.ImageURL != nil && p.ImageURL.URL != "" {
+							content = append(content, cmdContent{Type: "image", Image: p.ImageURL.URL})
+						}
+					}
+				}
+				if len(content) > 0 {
+					out = append(out, cmdMessage{Role: "user", Content: content})
+				}
+				continue
+			}
 			if msg.Content == "" {
 				continue
 			}

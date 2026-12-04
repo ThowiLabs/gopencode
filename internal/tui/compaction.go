@@ -127,6 +127,10 @@ func SetCompactionKeepTokens(tokens int) {
 // the error.
 const charsPerToken = 4
 
+// imageTokensEstimate is the token budget allowed per attached
+// image in estimateTokensForMessages (see there for why).
+const imageTokensEstimate = 3000
+
 // estimateTokens sizes s at roughly one token per 4 characters.
 func estimateTokens(s string) int {
 	return len(s)/charsPerToken + 1
@@ -139,6 +143,24 @@ func estimateTokensForMessages(msgs []openai.Message) int {
 	total := 0
 	for _, m := range msgs {
 		total += estimateTokens(m.Content) + 4
+		for _, p := range m.Parts {
+			if p.Type == "text" {
+				total += estimateTokens(p.Text)
+			}
+			if p.Type == "image_url" {
+				// Opencode does no local image-token estimate
+				// (usage comes from the provider); the loop
+				// still needs a number for its compaction and
+				// overflow budgets, so an attached image counts
+				// a conservative 3000 tokens — roughly OpenAI's
+				// detail:high cost (85 + 170 per 512px tile)
+				// for an image up to 2000px on a side. Other
+				// providers count differently; the provider's
+				// own usage, when reported, is what the strip
+				// shows.
+				total += imageTokensEstimate
+			}
+		}
 		for _, tc := range m.ToolCalls {
 			total += estimateTokens(tc.Function.Name + tc.Function.Arguments)
 		}

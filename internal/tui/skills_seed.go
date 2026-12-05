@@ -93,6 +93,21 @@ func saveSkillsSeedMark(mark skillsSeedMark) {
 	saveAdvancedSettingsDoc(doc)
 }
 
+// seedSkillEmbedDir returns the embed-FS path of a seed skill
+// directory. embed.FS paths always use forward slashes, so this
+// builds the path with string concatenation — filepath.Join
+// yields backslashes on Windows and WalkDir then fails with
+// "file does not exist" (the /skill seed bug on Windows).
+func seedSkillEmbedDir(id string) string {
+	return "skills_seed/skills/" + id
+}
+
+// seedCommandEmbedPath returns the embed-FS path of a seed
+// command file. Same forward-slash rule as seedSkillEmbedDir.
+func seedCommandEmbedPath(name string) string {
+	return "skills_seed/commands/" + name + ".toml"
+}
+
 // seedSkillIDs lists the seed skill ids (the directories under
 // skills_seed/skills), sorted.
 func seedSkillIDs() []string {
@@ -135,6 +150,10 @@ func copySeedDir(srcDir, dstDir string) error {
 		if err != nil {
 			return err
 		}
+		// WalkDir yields forward-slash paths and so does srcDir, so
+		// filepath.Rel is safe here on every OS: on Windows Clean
+		// converts "/" to the OS separator before comparing (see
+		// filepath.Clean), and rel feeds only disk paths below.
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil {
 			return err
@@ -238,14 +257,14 @@ func installSeedSkills(recoverMissing bool) (seedInstallReport, error) {
 		if recoverMissing && onDisk {
 			// Already there: fill in any missing files (never
 			// overwriting), report as present.
-			if err := copySeedDir(filepath.Join("skills_seed", "skills", id), dst); err != nil && firstErr == nil {
+			if err := copySeedDir(seedSkillEmbedDir(id), dst); err != nil && firstErr == nil {
 				firstErr = fmt.Errorf("skills seed: could not install %q: %w", id, err)
 			}
 			installed[id] = true
 			rep.SkillsPresent = append(rep.SkillsPresent, id)
 			continue
 		}
-		if err := copySeedDir(filepath.Join("skills_seed", "skills", id), dst); err != nil {
+		if err := copySeedDir(seedSkillEmbedDir(id), dst); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("skills seed: could not install %q: %w", id, err)
 			}
@@ -263,7 +282,7 @@ func installSeedSkills(recoverMissing bool) (seedInstallReport, error) {
 			rep.CommandsPresent = append(rep.CommandsPresent, name)
 			continue
 		}
-		data, err := fs.ReadFile(skillsSeedFS, filepath.Join("skills_seed", "commands", name+".toml"))
+		data, err := fs.ReadFile(skillsSeedFS, seedCommandEmbedPath(name))
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("skills seed: could not read command %q: %w", name, err)

@@ -93,6 +93,11 @@ runs with a live spinner and elapsed time on the running-tool row.
 
 Permissions: `full access` (auto accept) or prompt per tool call,
 set in `/settings`; the setting persists in `settings.json`.
+A permission that arrives while a dialog is open waits behind it:
+the dialog keeps its keys (the status strip shows
+"Waiting for permission…"), closing the dialog brings the
+permission panel back, and the turn stays paused until it is
+answered.
 Every `/settings` option persists in `settings.json` across
 restarts. Retry backoff in `/settings` (default on): with it off,
 a failed request is retried at once, with no wait between

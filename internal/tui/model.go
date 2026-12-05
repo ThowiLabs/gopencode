@@ -864,7 +864,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// leader, the palette and the composer keys are all gated
 		// on prompt_active). ctrl+c rejects a permission and
 		// dismisses a question, as in ocd — it does not quit.
-		if m.permission != nil {
+		// A dialog open when the permission arrives keeps its
+		// keys: the ask stays pending (the turn stays paused
+		// until it is answered) but the dialog stays usable,
+		// and closing it hands the keys back to the panel.
+		// Without a dialog the panel still captures every key.
+		if m.permission != nil && m.dialog.kind == dialogNone {
 			m.handlePermissionKey(msg)
 			return m, nil
 		}
@@ -910,6 +915,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.String() {
 		case "ctrl+c":
+			// With a permission pending behind an open dialog
+			// ctrl+c still rejects it (ocd permission_key),
+			// it does not quit: the gate above only diverts
+			// keys to the panel when no dialog is open.
+			if m.permission != nil {
+				m.handlePermissionKey(msg)
+				return m, nil
+			}
 			return m, tea.Quit
 		case "ctrl+p":
 			// Command palette (ocd): toggle.

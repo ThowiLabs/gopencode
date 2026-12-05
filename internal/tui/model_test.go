@@ -1184,6 +1184,84 @@ func TestPermissionPanel(t *testing.T) {
 	}
 }
 
+// TestPermissionPendingDialogStaysUsable: a dialog open when a
+// permission arrives stays usable — its keys win over the panel,
+// the ask stays pending (the turn stays paused), and closing the
+// dialog hands the keys back to the panel.
+func TestPermissionPendingDialogStaysUsable(t *testing.T) {
+	m := sessionModel(t)
+	m = typeText(t, m, "/settings")
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogSettings {
+		t.Fatalf("dialog = %v, want the settings dialog", m.dialog.kind)
+	}
+	bashIdx := -1
+	for i, msg := range m.sessions[0].messages {
+		if msg.Role == "tool" && msg.Title == "bash" {
+			bashIdx = i
+			break
+		}
+	}
+	if bashIdx < 0 {
+		t.Fatal("sample messages have no bash tool call")
+	}
+	// The permission arrives while the dialog is open (the
+	// loop-driven ask, not a mouse click: a click outside the
+	// dialog would close it first).
+	m.requestPermissionForTool(bashIdx)
+	if m.permission == nil {
+		t.Fatal("permission panel must open while the dialog is open")
+	}
+	// Dialog keys still work: Down moves the settings selection
+	// and the permission stays pending.
+	sel := m.dialog.sel
+	m = press(t, m, tea.KeyDown)
+	if len(m.dialogRows()) > 1 && m.dialog.sel == sel {
+		t.Error("Down must move the settings selection while a permission is pending")
+	}
+	if m.permission == nil {
+		t.Error("permission must stay pending while the dialog is open")
+	}
+	if m.permOutcome != "" {
+		t.Errorf("permOutcome = %q, want it unset while pending", m.permOutcome)
+	}
+	// The pending permission stays visible: the status strip
+	// says so and the panel renders under the dialog.
+	view := render120x32(t, m)
+	viewHas(t, view, "Waiting for permission…", "Permission required")
+	// Esc closes the dialog; the permission is still pending.
+	m = press(t, m, tea.KeyEsc)
+	if m.dialog.kind != dialogNone {
+		t.Error("Esc must close the settings dialog while a permission is pending")
+	}
+	if m.permission == nil {
+		t.Fatal("permission must still be pending after the dialog closes")
+	}
+	// Keys go to the panel again: Enter allows once.
+	m = press(t, m, tea.KeyEnter)
+	if m.permission != nil {
+		t.Error("permission panel must close after Enter")
+	}
+	if m.permOutcome != "once" {
+		t.Errorf("permOutcome = %q, want \"once\"", m.permOutcome)
+	}
+	// ctrl+c with a dialog open and a permission pending rejects
+	// the permission (ocd permission_key) instead of quitting.
+	m = typeText(t, m, "/settings")
+	m = press(t, m, tea.KeyEnter)
+	m.requestPermissionForTool(bashIdx)
+	m = press(t, m, tea.KeyCtrlC)
+	if m.permOutcome != "reject" {
+		t.Errorf("permOutcome = %q after ctrl+c, want \"reject\"", m.permOutcome)
+	}
+	if m.permission != nil {
+		t.Error("permission panel must close after ctrl+c rejects it")
+	}
+	if m.dialog.kind != dialogSettings {
+		t.Error("ctrl+c must not close the dialog, only reject the permission")
+	}
+}
+
 func TestPermissionMouse(t *testing.T) {
 	m := sessionModel(t)
 	m = rightClickTool(t, m, "bash", "$ go version")

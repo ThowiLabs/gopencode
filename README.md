@@ -160,7 +160,9 @@ on startup the app reopens the tabs of the current directory
 that were open when it quit — launching from another directory
 reopens that project's own tabs, or a fresh chat when it has
 none (Tabs Scope "global" in `/settings` restores every open
-tab instead). A tab closed before quitting stays closed, while
+tab instead). Sessions stored before directories were recorded
+have no directory and are never reopened on startup (only
+"global" restores them). A tab closed before quitting stays closed, while
 its session is still listed in the session list. `/export` saves a conversation
 to markdown or JSON (no `/import`).
 `/rewind` undoes a turn's file changes: every turn that changes

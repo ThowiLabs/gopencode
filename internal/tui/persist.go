@@ -36,7 +36,9 @@ import (
 //     "current directory", the default): each stored session
 //     records the directory it was saved from, and startup
 //     reopens only that directory's tabs, or a fresh tab when
-//     the directory has none.
+//     the directory has none. A session with no recorded
+//     directory (stored before directories were recorded) is
+//     never auto-restored.
 //   - Recently closed tabs (m.closed): they are NOT persisted;
 //     reopening one re-saves it under its durable id, which is
 //     still in the database (close only drops the tab, delete
@@ -199,7 +201,10 @@ func (m *Model) openSessionStore(path string) {
 // project's own tabs, or a fresh tab when the project has none.
 // With Tabs Scope "global" the restore is unscoped, as before.
 // A session with no recorded directory (stored before directories
-// were recorded) matches any directory until re-saved.
+// were recorded) is never auto-restored: it belongs to no
+// directory, so a directory with no tagged session starts a
+// clean chat even when legacy rows exist. The row stays in the
+// store and comes back with Tabs Scope "global".
 func (m *Model) loadPersistedSessions() {
 	list, err := ListPersistedSessions(m.sessionStore)
 	if err != nil || len(list) == 0 {
@@ -278,12 +283,16 @@ func (m *Model) loadPersistedSessions() {
 }
 
 // sessionDirMatches reports whether a stored session belongs to
-// the launch directory: an exact match after cleaning, or any
-// directory when none was recorded (sessions stored before
-// directories were recorded keep restoring until re-saved).
+// the launch directory: an exact match after cleaning. A session
+// with no recorded directory (stored before directories were
+// recorded) belongs to no directory, so it is never auto-restored
+// on startup — otherwise one legacy chat would reopen in every
+// directory. The row stays in the store: Tabs Scope "global"
+// restores it, and the first save after that records the
+// directory.
 func sessionDirMatches(dir, cwd string) bool {
 	if dir == "" {
-		return true
+		return false
 	}
 	return filepath.Clean(dir) == filepath.Clean(cwd)
 }

@@ -51,6 +51,10 @@ func TestNewWithPersistenceLoadsSessions(t *testing.T) {
 	empty := samplePersistSession()
 	empty.title = "Empty"
 	empty.messages = nil
+	launch := t.TempDir()
+	a.dir = launch
+	b.dir = launch
+	empty.dir = launch
 	if err := PersistSession(st2, a); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +70,7 @@ func TestNewWithPersistenceLoadsSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewWithPersistence(t.TempDir(), path)
+	m := NewWithPersistence(launch, path)
 	if m.sessionStore == nil {
 		t.Fatal("NewWithPersistence did not open the store")
 	}
@@ -237,8 +241,10 @@ func TestDeleteSessionRemovesStoredRow(t *testing.T) {
 	}
 	a := samplePersistSession()
 	a.title = "Keep me"
+	a.dir = dir
 	b := samplePersistSession()
 	b.title = "Delete me"
+	b.dir = dir
 	if err := PersistSession(st, a); err != nil {
 		t.Fatal(err)
 	}
@@ -279,8 +285,10 @@ func TestClosedTabsStayClosedAfterRestart(t *testing.T) {
 	}
 	a := samplePersistSession()
 	a.title = "Alpha"
+	a.dir = dir
 	b := samplePersistSession()
 	b.title = "Beta"
+	b.dir = dir
 	if err := PersistSession(st, a); err != nil {
 		t.Fatal(err)
 	}
@@ -330,8 +338,10 @@ func TestOpenTabRestoredClosedTabNot(t *testing.T) {
 	}
 	a := samplePersistSession()
 	a.title = "Alpha"
+	a.dir = dir
 	b := samplePersistSession()
 	b.title = "Beta"
+	b.dir = dir
 	if err := PersistSession(st, a); err != nil {
 		t.Fatal(err)
 	}
@@ -504,6 +514,110 @@ func TestStartupLegacyRestoreScopedToDirectory(t *testing.T) {
 	}
 }
 
+// TestStartupLegacyUntaggedSessionsNotRestored: the user's case
+// (build dev-bee1b29): a session stored before directories were
+// recorded has no directory, and the old flat open-tab record
+// lists it — launching from two directories must NOT show the
+// same legacy chat in both, but a clean chat in each. The legacy
+// row stays in the store, and Tabs Scope "global" still restores
+// it.
+func TestStartupLegacyUntaggedSessionsNotRestored(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := samplePersistSession()
+	legacy.title = "Legacy chat"
+	// dir left "" on purpose: stored before directories were recorded.
+	if err := PersistSession(st, legacy); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	// The old flat open-tab record, as written before bee1b29.
+	saveOpenTabs([]string{legacy.id}, legacy.id)
+
+	for _, dir := range []string{dirA, dirB} {
+		m := NewWithPersistence(dir, path)
+		if len(m.sessions) != 1 || m.sessions[0].title != "New session" {
+			t.Fatalf("tabs from %s = %+v, want the single fresh tab", dir, m.sessions)
+		}
+		if len(m.sessions[0].messages) != 0 {
+			t.Fatalf("fresh tab from %s has %d messages, want 0", dir, len(m.sessions[0].messages))
+		}
+		m.SaveSessions()
+	}
+
+	// Tabs Scope "global" still restores the legacy session.
+	saveSessionScope(true)
+	m := NewWithPersistence(dirA, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 1 || m.sessions[0].title != "Legacy chat" {
+		t.Fatalf("tabs with global scope = %+v, want only the legacy chat", m.sessions)
+	}
+
+	// The legacy row is still in the store, not deleted.
+	st2, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	list, err := ListPersistedSessions(st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != legacy.id {
+		t.Fatalf("stored sessions = %+v, want the legacy row still there", list)
+	}
+}
+
+// TestStartupLegacyUntaggedIgnoredBesideTagged: a tagged session
+// in A plus an untagged legacy session, both in the old flat
+// open-tab record — launching from A restores only A's tagged
+// tab, launching from B starts a clean chat.
+func TestStartupLegacyUntaggedIgnoredBesideTagged(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged := samplePersistSession()
+	tagged.title = "In A"
+	tagged.dir = dirA
+	legacy := samplePersistSession()
+	legacy.title = "Legacy chat"
+	if err := PersistSession(st, tagged); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, legacy); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{tagged.id, legacy.id}, legacy.id)
+
+	mA := NewWithPersistence(dirA, path)
+	defer mA.SaveSessions()
+	if len(mA.sessions) != 1 || mA.sessions[0].title != "In A" {
+		t.Fatalf("tabs from A = %+v, want only In A", mA.sessions)
+	}
+
+	mB := NewWithPersistence(dirB, path)
+	defer mB.SaveSessions()
+	if len(mB.sessions) != 1 || mB.sessions[0].title != "New session" {
+		t.Fatalf("tabs from B = %+v, want the single fresh tab", mB.sessions)
+	}
+	if len(mB.sessions[0].messages) != 0 {
+		t.Fatalf("fresh tab from B has %d messages, want 0", len(mB.sessions[0].messages))
+	}
+}
+
 // TestStartupFreshTabWhenDirectoryHasNoSession: launching from
 // a directory with no session starts a clean chat — no
 // messages, no resumed session — even though another
@@ -636,8 +750,10 @@ func TestCloseOthersStayClosedAfterRestart(t *testing.T) {
 	}
 	a := samplePersistSession()
 	a.title = "Alpha"
+	a.dir = dir
 	b := samplePersistSession()
 	b.title = "Beta"
+	b.dir = dir
 	if err := PersistSession(st, a); err != nil {
 		t.Fatal(err)
 	}
@@ -685,6 +801,7 @@ func TestRenameSubmitPersistsTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := samplePersistSession()
+	a.dir = dir
 	if err := PersistSession(st, a); err != nil {
 		t.Fatal(err)
 	}

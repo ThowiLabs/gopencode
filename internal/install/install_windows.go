@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -15,6 +16,57 @@ import (
 // userPathKey is HKCU\Environment, where the USER Path lives
 // (no admin needed, unlike the system Path).
 const userPathKey = `Environment`
+
+// WM_SETTINGCHANGE broadcast: writing HKCU\Environment alone
+// does not reach Explorer, which keeps the environment from
+// logon — every process it launches (new terminals, Win+R,
+// Start) inherits the stale Path until logoff or an Explorer
+// restart. Broadcasting WM_SETTINGCHANGE with lParam
+// "Environment" makes Explorer refresh it, so the new Path
+// takes effect right away.
+const (
+	hwndBroadcast      = 0xFFFF // HWND_BROADCAST
+	wmSettingChange    = 0x001A // WM_SETTINGCHANGE
+	smtoAbortIfHung    = 0x0002 // SMTO_ABORTIFHUNG
+	broadcastTimeoutMs = 5000
+)
+
+var procSendMessageTimeoutW = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW")
+
+// environmentLParam builds the lParam for WM_SETTINGCHANGE:
+// the UTF-16 string "Environment".
+func environmentLParam() (*uint16, error) {
+	return windows.UTF16PtrFromString("Environment")
+}
+
+// broadcastEnvironmentChange notifies Explorer and other
+// top-level windows that the environment changed, so new
+// terminals pick up the updated Path without a logoff.
+// Best-effort: a failed broadcast only warns, it never fails
+// the install/remove — the registry write already succeeded.
+func broadcastEnvironmentChange(out io.Writer) {
+	lparam, err := environmentLParam()
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not notify running programs of the Path change (log off and back on for new terminals to find gopencode): %v\n", err)
+		return
+	}
+	var result uintptr
+	// SendMessageTimeoutW returns nonzero on success; zero on
+	// failure or timeout (a hung window does not block us past
+	// broadcastTimeoutMs thanks to SMTO_ABORTIFHUNG).
+	r1, _, _ := procSendMessageTimeoutW.Call(
+		uintptr(hwndBroadcast),
+		uintptr(wmSettingChange),
+		0,
+		uintptr(unsafe.Pointer(lparam)),
+		uintptr(smtoAbortIfHung),
+		uintptr(broadcastTimeoutMs),
+		uintptr(unsafe.Pointer(&result)),
+	)
+	if r1 == 0 {
+		fmt.Fprint(out, "Warning: could not notify running programs of the Path change (log off and back on for new terminals to find gopencode).\n")
+	}
+}
 
 // readUserPath reads the USER Path value, preserving whether
 // it is REG_EXPAND_SZ (the usual case, it holds %...% refs) or
@@ -63,8 +115,8 @@ func pathHasDir(path, dir string) bool {
 }
 
 // ensureOnPath adds the install dir to the USER Path
-// (HKCU\Environment, no admin). New terminals pick it up;
-// already-open ones do not.
+// (HKCU\Environment, no admin) and broadcasts the change so
+// new terminals pick it up right away.
 func ensureOnPath(out io.Writer) error {
 	dir := InstallDir()
 	path, expand, err := readUserPath()
@@ -73,6 +125,7 @@ func ensureOnPath(out io.Writer) error {
 	}
 	if pathHasDir(path, dir) {
 		fmt.Fprintf(out, "%s is already on the user Path.\n", dir)
+		broadcastEnvironmentChange(out)
 		return nil
 	}
 	if path != "" && !strings.HasSuffix(path, ";") {
@@ -81,6 +134,7 @@ func ensureOnPath(out io.Writer) error {
 	if err := writeUserPath(path+dir, expand); err != nil {
 		return fmt.Errorf("cannot add %s to the user Path: %w", dir, err)
 	}
+	broadcastEnvironmentChange(out)
 	fmt.Fprintf(out, "Added %s to the user Path (new terminals will find gopencode).\n", dir)
 	return nil
 }
@@ -107,6 +161,7 @@ func removeFromPath(out io.Writer) error {
 	if err := writeUserPath(strings.Join(kept, ";"), expand); err != nil {
 		return fmt.Errorf("cannot remove %s from the user Path: %w", dir, err)
 	}
+	broadcastEnvironmentChange(out)
 	fmt.Fprintf(out, "Removed %s from the user Path.\n", dir)
 	return nil
 }

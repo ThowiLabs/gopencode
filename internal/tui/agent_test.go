@@ -123,7 +123,7 @@ func (s *stubExecutor) recorded() []openai.ToolCall {
 // (system + history) stay deterministic on any machine, instead
 // of depending on whether the real ~/AGENTS.md exists. The
 // two-part split itself is covered by
-// TestLoopSystemPromptTwoParts /
+// TestLoopSystemPromptPartsMerged /
 // TestLoopSystemPromptOnePartWithoutInstructions.
 func collectLoop(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor) []agentEvent {
 	return collectLoopWindow(t, client, model, mode, history, exec, 0)
@@ -1454,14 +1454,27 @@ func TestLoopMaxStepsConfigurable(t *testing.T) {
 	}
 }
 
-// TestLoopSystemPromptTwoParts: opencode's system is two parts
-// (model-request.ts baseTranscript: [agent prompt, instructions]).
-// With an instruction file in the workdir the loop sends two
-// system messages — the agent prompt first, the instructions
-// second — and joining them with "\n\n" gives exactly the old
-// single-string prompt, so the text the model sees is unchanged.
-func TestLoopSystemPromptTwoParts(t *testing.T) {
-	workdir := t.TempDir()
+// TestLoopSystemPromptPartsMerged: opencode's system is two
+// parts (model-request.ts baseTranscript: [agent prompt,
+// instructions]), but gopencode sends them as ONE system
+// message: strict chat templates (llama.cpp) reject a system
+// message after the first. With an instruction file in the
+// workdir the loop's single system message is the parts joined
+// with "\n\n" — exactly the old single-string prompt, so the
+// text the model sees is unchanged.
+func TestLoopSystemPromptPartsMerged(t *testing.T) {
+	// Temp HOME keeps the skill catalog out: the real
+	// ~/.gopencode/skills holds seeded skills, and with them
+	// the prompt would have a third part. The workdir lives
+	// inside the temp HOME, so the instruction walk-up stops
+	// there and finds only the AGENTS.md written below.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	workdir := filepath.Join(home, "work")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workdir, "AGENTS.md"), []byte("# Project rules\n\nBe brief.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1487,14 +1500,17 @@ func TestLoopSystemPromptTwoParts(t *testing.T) {
 		t.Fatalf("server saw %d requests, want 1", len(reqs))
 	}
 	msgs := reqs[0].Messages
-	if len(msgs) < 3 || msgs[0].Role != "system" || msgs[1].Role != "system" {
-		t.Fatalf("request messages = %+v, want two leading system messages", msgs)
+	if len(msgs) != 2 || msgs[0].Role != "system" || msgs[1].Role != "user" {
+		t.Fatalf("request messages = %+v, want one system message + the user message", msgs)
 	}
-	if msgs[0].Content != parts[0] || msgs[1].Content != parts[1] {
-		t.Errorf("system messages do not match the prompt parts")
+	if msgs[0].Content != agentSystemPrompt("build", info) {
+		t.Errorf("system message is not the parts joined with blank lines")
 	}
-	if !strings.Contains(msgs[1].Content, "Be brief.") {
-		t.Errorf("second system message has no instructions:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[0].Content, "Be brief.") {
+		t.Errorf("system message has no instructions:\n%s", msgs[0].Content)
+	}
+	if n := countSystemMessages(msgs); n != 1 {
+		t.Errorf("request has %d system messages, want 1", n)
 	}
 }
 

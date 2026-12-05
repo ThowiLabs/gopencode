@@ -105,9 +105,9 @@ type agentPromptInfo struct {
 // function, so a variant's limits bind the subagents too — and so
 // do the instruction files, since they ride on this function.
 //
-// This joined string is kept for callers that need one prompt
-// (tests, the subagent preamble); the loop sends the parts
-// separately (agentSystemPromptParts).
+// This joined string is what the loop sends: runAgentLoop
+// joins the parts into one leading system message (tests, the
+// subagent preamble, and the loop itself all use this form).
 func agentSystemPrompt(mode string, info agentPromptInfo) string {
 	return strings.Join(agentSystemPromptParts(mode, info), "\n\n")
 }
@@ -121,11 +121,13 @@ func agentSystemPrompt(mode string, info agentPromptInfo) string {
 // only when skills are installed — is the skills catalog
 // (skills.go, layer 1 of progressive disclosure), and the fourth
 // — only when a persistent skill mode is active — is the mode's
-// SKILL.md (skill_commands.go). Joined with
-// "\n\n" (systemPromptWithInstructions) the parts give exactly
-// agentSystemPrompt, so the text the model sees is unchanged;
-// only the wire shape matches opencode now: two system messages
-// instead of one.
+// SKILL.md (skill_commands.go). Joined with "\n\n" the parts
+// give exactly agentSystemPrompt, so the text the model sees is
+// unchanged. Opencode sends the parts as separate system
+// messages, but gopencode joins them into one: strict chat
+// templates (llama.cpp) reject a system message after the first
+// ("System message must be at the beginning"), so the parts
+// never go out as separate messages — runAgentLoop joins them.
 func agentSystemPromptParts(mode string, info agentPromptInfo) []string {
 	parts := []string{agentSystemPromptWithCustom(mode, info, customPromptText())}
 	if block := instructionsBlock(info.Workdir); block != "" {
@@ -410,11 +412,12 @@ func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) erro
 // emit and returns when the turn ends (done, error or cancelled);
 // it never touches the Bubble Tea model itself — the TUI applies
 // the events in Update. sysPrompts are the turn's system parts,
-// sent as one system message each, in order — opencode's system:
-// [agent prompt, instructions] (model-request.ts baseTranscript),
-// built by the caller from agentSystemPromptParts; a single part
-// (a subagent) is one message. maxSteps caps the tool-call rounds
-// (0 = the default, maxAgentIterations).
+// joined with "\n\n" into a single leading system message —
+// one system message, never one per part: strict chat templates
+// (llama.cpp) reject a system message after the first, so the
+// parts go out merged (the joined text is agentSystemPrompt).
+// A single part (a subagent) is that one message. maxSteps caps
+// the tool-call rounds (0 = the default, maxAgentIterations).
 func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
 	if maxSteps <= 0 {
 		maxSteps = maxAgentIterations
@@ -424,12 +427,23 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// with a small keep, instead of waiting for the 170k
 	// threshold a 200k window uses.
 	threshold, keep := compactionBudget(window)
-	messages := make([]openai.Message, 0, len(history)+len(sysPrompts)+1)
+	// One system message: the parts joined with blank lines
+	// (agentSystemPrompt). Strict chat templates (llama.cpp)
+	// reject a system message after the first, so the parts
+	// never go out as separate messages.
+	messages := make([]openai.Message, 0, len(history)+2)
+	var sys strings.Builder
 	for _, sp := range sysPrompts {
 		if sp == "" {
 			continue
 		}
-		messages = append(messages, openai.Message{Role: "system", Content: sp})
+		if sys.Len() > 0 {
+			sys.WriteString("\n\n")
+		}
+		sys.WriteString(sp)
+	}
+	if sys.Len() > 0 {
+		messages = append(messages, openai.Message{Role: "system", Content: sys.String()})
 	}
 	// sysLen is how many leading messages are system parts: the
 	// compaction paths below swap only the history after them.
@@ -1152,8 +1166,10 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	// environment (opencode's "# Your Model" and env blocks), so
 	// the model knows its own id, the provider, the OS and the
 	// working directory instead of guessing them. It goes out as
-	// opencode's two system parts ([agent prompt, instructions],
-	// agentSystemPromptParts).
+	// one system message: runAgentLoop joins the parts
+	// ([agent prompt, instructions, ...],
+	// agentSystemPromptParts) with blank lines, because strict
+	// chat templates reject a system message after the first.
 	sysPrompts := agentSystemPromptParts(mode, agentPromptInfo{
 		ModelName:  reqModel,
 		ProviderID: p.ID,

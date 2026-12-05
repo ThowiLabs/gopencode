@@ -77,8 +77,11 @@ OpenAI-compatible streaming client (`internal/openai`, SSE with
 (`internal/tui/agent.go`): system prompt (build/plan), the session's
 history, streamed text into the transcript with markdown render and
 busy spinner, tool calls executed through `ToolExecutor` and fed
-back as tool messages until the model answers with plain text. It
-runs against the session model's saved custom provider (`/models` →
+back as tool messages until the model answers with plain text. The
+system prompt goes out as a single system message — agent prompt,
+instruction files, skill catalog and skill mode joined with blank
+lines — because strict chat templates (llama.cpp) reject a system
+message after the first. It runs against the session model's saved custom provider (`/models` →
 connect a provider); models with no provider keep the stage-1 echo.
 
 Tools (all native Go, matching opencode behaviour): read, write,

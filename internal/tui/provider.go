@@ -38,10 +38,16 @@ import (
 
 // customProvider is one saved OpenAI-compatible provider.
 type customProvider struct {
-	ID      string   // slug of the name ("acme")
-	Name    string   // display name ("Acme")
-	BaseURL string   // e.g. https://api.example.com/v1
-	APIKey  string   // bearer key, may be empty
+	ID     string // slug of the name ("acme")
+	Name   string // display name ("Acme")
+	BaseURL string // e.g. https://api.example.com/v1
+	APIKey string // bearer key, may be empty
+	// APIKeys is the named-key list (routing mode, keys.go):
+	// priority order, first = default. Empty means the provider
+	// predates routing: Keys() reads APIKey as one "default"
+	// entry. Saved in providers.json as "apiKeys"; APIKey is
+	// rewritten with the first key on save, for old builds.
+	APIKeys []NamedKey
 	Models  []string // model ids from GET {baseURL}/v1/models
 	// ModuleID is the id of the provider module that owns this
 	// entry ("commandcode"), "" for a saved custom provider. A
@@ -137,6 +143,7 @@ func loadCustomProviders() []customProvider {
 				BaseURL string `json:"baseURL"`
 			} `json:"options"`
 			APIKey        string         `json:"apiKey"`
+			APIKeys       []NamedKey     `json:"apiKeys"`
 			Models        []string       `json:"models"`
 			LastRefresh   string         `json:"lastRefresh"`
 			ContextWindow int            `json:"contextWindow"`
@@ -151,7 +158,7 @@ func loadCustomProviders() []customProvider {
 		lr, _ := time.Parse(time.RFC3339, p.LastRefresh)
 		out = append(out, customProvider{
 			ID: id, Name: p.Name, BaseURL: p.Options.BaseURL,
-			APIKey: p.APIKey, Models: p.Models, LastRefresh: lr,
+			APIKey: p.APIKey, APIKeys: p.APIKeys, Models: p.Models, LastRefresh: lr,
 			ContextWindow: p.ContextWindow, ModelCtx: p.ModelCtx,
 		})
 	}
@@ -195,6 +202,12 @@ func saveCustomProviders(providers []customProvider) {
 			},
 			"apiKey": p.APIKey,
 			"models": p.Models,
+		}
+		if len(p.APIKeys) > 0 {
+			// The named-key list (routing mode): apiKey
+			// stays the first key, for old builds.
+			entry["apiKeys"] = p.APIKeys
+			entry["apiKey"] = p.APIKeys[0].Key
 		}
 		if !p.LastRefresh.IsZero() {
 			entry["lastRefresh"] = p.LastRefresh.Format(time.RFC3339)
@@ -744,6 +757,12 @@ func (m *Model) customFormSubmit() tea.Cmd {
 		p.ID = f.editID
 		if old := m.findCustomProvider(f.editID); old != nil {
 			p.ModelCtx = old.ModelCtx
+			// Keep the named-key list: the form's API key
+			// field is key #1, the rest survive the edit.
+			if keys := old.Keys(); len(keys) > 0 {
+				keys[0].Key = f.values[2]
+				p.APIKeys = keys
+			}
 		}
 	}
 	f.err = ""

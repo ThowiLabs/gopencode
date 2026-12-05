@@ -20,8 +20,8 @@ func TestCreditsInSlashCommands(t *testing.T) {
 	if !found {
 		t.Fatal("slashCommands has no /credits entry")
 	}
-	if got := len(slashCommands); got != 50 {
-		t.Errorf("slashCommands has %d entries, want 50", got)
+	if got := len(slashCommands); got != 51 {
+		t.Errorf("slashCommands has %d entries, want 51", got)
 	}
 }
 

@@ -96,14 +96,26 @@ func (m *Model) ensureModuleProviders() {
 			}
 		}
 		// A key pasted in /auth (modulekeys.json) wins over the
-		// env var.
-		if k := loadModuleKey(p.ID()); k != "" {
-			apiKey = k
+		// env var. Saved keys are a named list (routing mode,
+		// keys.go); with none saved, the env key is the single
+		// in-memory "env" entry — never persisted.
+		var keys []NamedKey
+		if saved := loadModuleKeysList()[p.ID()]; len(saved) > 0 {
+			keys = saved
+		} else if apiKey != "" {
+			keys = []NamedKey{{Name: "env", Key: apiKey}}
+		}
+		// The active key (persisted name, else first healthy)
+		// is what the entry's APIKey carries, for the
+		// single-key paths (usage fetch, /auth detail).
+		if len(keys) > 0 {
+			tmp := customProvider{ID: p.ID(), APIKey: apiKey, APIKeys: keys}
+			apiKey = tmp.ActiveKey().Key
 		}
 		if prov == nil {
 			m.providers = append(m.providers, customProvider{
 				ID: p.ID(), Name: p.Name(), ModuleID: p.ID(),
-				Transport: p.Transport(), APIKey: apiKey,
+				Transport: p.Transport(), APIKey: apiKey, APIKeys: keys,
 				Models: ids, ModelCtx: ctx,
 			})
 			continue
@@ -114,8 +126,14 @@ func (m *Model) ensureModuleProviders() {
 		prov.Transport = p.Transport()
 		prov.Models = ids
 		prov.ModelCtx = ctx
+		prov.APIKeys = keys
 		if prov.APIKey == "" {
 			prov.APIKey = apiKey
+		} else if len(keys) > 0 {
+			// Recompute from the list: the active key may
+			// have changed in /keys since the last refresh.
+			tmp := customProvider{ID: p.ID(), APIKey: prov.APIKey, APIKeys: keys}
+			prov.APIKey = tmp.ActiveKey().Key
 		}
 	}
 	// Prune module providers whose module is gone or disabled

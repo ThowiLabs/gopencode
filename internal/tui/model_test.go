@@ -203,8 +203,8 @@ func TestSlashPopup(t *testing.T) {
 	// The full list is ocd's commands plus the gopencode-only
 	// additions ("/compact", "/background", "/modules",
 	// "/rewind", "/skill", ...): 50 entries.
-	if got := len(slashCommands); got != 50 {
-		t.Errorf("slashCommands has %d entries, want 50", got)
+	if got := len(slashCommands); got != 51 {
+		t.Errorf("slashCommands has %d entries, want 51", got)
 	}
 	// Enter accepts the highlighted command: the models dialog opens.
 	// With no custom provider configured it lists the compiled-in

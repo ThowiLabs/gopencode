@@ -117,6 +117,35 @@ at runtime in `/modules` or `settings.json`, or removed from
 source by deleting `internal/modules/commandcode/` and its import
 in `internal/modules/all.go`.
 
+### Routing mode (several keys per provider)
+
+A provider can hold several named API keys (`/keys`, or
+`/keys add Ana:key` / `/keys del Luis`): one key is active
+(sticky) and serves every request until it fails. On a quota
+failure (402 / insufficient_quota) or a rate limit exhausted on
+that key, the same request retries with the next healthy key and
+the chat shows `Key Ana out of credits — switched to Luis`; the
+failed key is parked for its `Retry-After` (max 15 min) or
+30 min, then returns on its own. A 401/403 does not rotate,
+except for a key that already worked in this run (assumed
+paused: it is disabled and the next key takes over). Plan errors
+(`model_not_in_plan`, `upgrade_required`) never trigger failover.
+When all keys fail the turn ends with `All N keys failed:
+Ana (out of credits), …`. `/settings` → Session → "Routing mode"
+(off/on, default off; turning on the second key enables it).
+`/keys` also tests a key (`t`, Whoami / `GET /v1/models`),
+enables/disables (`e`), deletes (`d`, twice), reorders priority
+(`ctrl+up`/`ctrl+down`), switches provider (`p`), and imports /
+exports keys as JSON (`i` / `x`): `{"version":1,"exportedAt":
+"…","source":"…","keys":[{"platform","key","label"}]}` — paste
+the JSON or a `.json` file path (a terminal file drop pastes its
+path); unknown platforms are skipped and listed; identity is
+(platform, label), so the same value under different labels
+stays separate. Export writes a 0600 file in the config dir and
+warns that it contains secrets. Keys live in `providers.json`
+(`apiKeys`, `apiKey` kept for compat) and `modulekeys.json`
+(0600); a single old key migrates to an entry named "default".
+
 ## Skills
 
 Claude Code-style skills, gopencode's own only (project

@@ -111,6 +111,7 @@ var slashCommands = []slashCommand{
 	{"goal", "keep working until an objective is met [pause|resume|clear|show]"},
 	{"help", "Help"},
 	{"init", "guided AGENTS.md setup"},
+	{"keys", "Manage API keys (routing mode)"},
 	{"login", "Connect an integration"},
 	{"mcps", "MCP servers"},
 	{"models", "Switch model"},
@@ -246,7 +247,7 @@ func slashFiltered(query string) []slashCommand {
 // {{args}} in their prompt template.
 func slashTakesArgs(name string) bool {
 	switch name {
-	case "cd", "btw", "skill", "model", "goal", "review":
+	case "cd", "btw", "skill", "model", "goal", "review", "keys":
 		return true
 	}
 	_, ok := findPluginCommand(name)
@@ -688,6 +689,10 @@ func (m *Model) authDef() []dialogSection {
 			row.danger = true
 		}
 		custom = append(custom, row)
+		// "Manage keys" opens /keys for this provider: the
+		// named-key list (routing mode) lives there, not in
+		// the 4-field form.
+		custom = append(custom, dialogRow{label: "Manage keys", detail: p.Name, action: "manage-keys:" + p.ID})
 	}
 	custom = append(custom, dialogRow{label: "Add custom provider", action: "custom-provider"})
 	def = append(def, dialogSection{header: "Custom", rows: custom})
@@ -706,6 +711,7 @@ func (m *Model) authDef() []dialogSection {
 				detail = "key set"
 			}
 			mods = append(mods, dialogRow{label: mod.Name(), detail: detail, action: "module-auth:" + mod.ID()})
+			mods = append(mods, dialogRow{label: "Manage keys", detail: mod.Name(), action: "manage-keys:" + mod.ID()})
 			if _, ok := mod.(module.BrowserLoginStarter); ok {
 				mods = append(mods, dialogRow{label: mod.Name(), detail: "login with browser", action: "module-browser-login:" + mod.ID()})
 			}
@@ -745,6 +751,7 @@ func defaultSettings() []setting {
 		{"Session", "New session location", []string{"launch directory", "active session"}, 0, "Directory new sessions start in"},
 		{"Session", "Permissions", []string{"prompt", "auto accept"}, 0, "Whether permission requests ask you or auto accept"},
 		{"Session", "Retry backoff", []string{"on", "off"}, 0, "Whether failed requests wait with increasing delays before retrying; off retries at once with no wait, ignoring Retry-After"},
+		{"Session", "Routing mode", []string{"off", "on"}, 0, "Whether requests fail over to another key of the same provider when one runs out of credits; off always uses the active key"},
 		{"Tabs", "Mode", []string{"off", "on", "auto"}, 2, "Whether sessions open in tabs"},
 		{"Tabs", "Scope", []string{"current directory", "global"}, 0, "Whether tabs are per directory or shared everywhere"},
 		{"Tabs", "Layout", []string{"horizontal", "vertical"}, 0, "Whether tabs run along the top or down the side"},

@@ -188,6 +188,9 @@ func (m *Model) currentDialog() *listDialog {
 		}
 		d.empty = "No modules installed"
 		return d
+	case dialogKeys:
+		// /keys (keys_ui.go): the named keys of one provider.
+		return m.keysDialog()
 	case dialogModuleUsage:
 		return m.moduleUsageDialog()
 	case dialogTheme:
@@ -555,6 +558,16 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
+	if m.dialog.kind == dialogKeys && m.keysView != nil && m.keysView.mode != "list" {
+		// The /keys add/import/result modes render prompt
+		// rows, not the key list.
+		rows := m.keysRenderRows()
+		sel := make([]int, len(rows))
+		for i := range sel {
+			sel[i] = -1
+		}
+		return rows, sel
+	}
 	if m.dialog.kind == dialogExport {
 		return m.exportRenderRowsWithMap()
 	}
@@ -714,6 +727,10 @@ func (m *Model) runAction(action string) tea.Cmd {
 		if p := m.findCustomProvider(strings.TrimPrefix(action, "edit-provider:")); p != nil {
 			m.openCustomProviderEditForm(*p)
 		}
+	case strings.HasPrefix(action, "manage-keys:"):
+		// The /login "Manage keys" row opens /keys for that
+		// provider (keys_ui.go).
+		m.openKeys(strings.TrimPrefix(action, "manage-keys:"))
 	case strings.HasPrefix(action, "module-auth:"):
 		// The auth dialog's row for a provider module opens
 		// the paste-key prompt (modules.go): the key is saved
@@ -950,6 +967,10 @@ func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) 
 		return true, m.openModelsDialog()
 	case "modules":
 		m.openDialog(dialogModules)
+	case "keys":
+		// /keys opens the key manager; "/keys add Ana:key"
+		// and "/keys del Luis" act directly (keys_ui.go).
+		return m.keysDirectArgs(args)
 	case "themes", "theme":
 		m.openDialog(dialogTheme)
 	case "settings":
@@ -1257,12 +1278,19 @@ func (m *Model) openModuleAuthDialog(id string) {
 	m.moduleAuthID = id
 	m.moduleAuthValue = ""
 	m.moduleAuthCursor = 0
+	m.moduleAuthName = ""
+	m.moduleAuthNameCursor = 0
+	m.moduleAuthAskingName = false
 	m.dialog = Dialog{kind: dialogModuleAuth}
 }
 
 // moduleAuthEdit applies one prompt key to the pasted key (same
 // keys as rename).
 func (m *Model) moduleAuthEdit(msg tea.KeyMsg) {
+	if m.moduleAuthAskingName {
+		m.moduleAuthName, m.moduleAuthNameCursor = promptEdit(m.moduleAuthName, m.moduleAuthNameCursor, msg)
+		return
+	}
 	m.moduleAuthValue, m.moduleAuthCursor = promptEdit(m.moduleAuthValue, m.moduleAuthCursor, msg)
 }
 
@@ -1271,33 +1299,97 @@ func (m *Model) moduleAuthEdit(msg tea.KeyMsg) {
 // provider entry from env/paste, and closes the dialog. The key
 // itself never appears in the transcript: only that it was saved
 // or cleared.
+//
+// A pasted key is added as a NAMED entry (routing mode), never
+// overwriting the only key: the first key is "default"; when the
+// provider already has keys, the submit moves to the name step
+// (moduleAuthAskingName) and the name submit saves it. A browser
+// login (moduleLogin set) saves as "browser" without asking.
 func (m *Model) moduleAuthSubmit() {
 	id := m.moduleAuthID
 	key := strings.TrimSpace(m.moduleAuthValue)
-	saveModuleKey(id, key)
-	name := id
-	if p := m.findCustomProvider(id); p != nil {
-		name = p.Name
-		// Recompute the entry's key from env/paste (a cleared
-		// key falls back to the env var, a pasted one wins).
-		p.APIKey = ""
+	if key == "" {
+		saveModuleKey(id, key)
+		name := id
+		if p := m.findCustomProvider(id); p != nil {
+			name = p.Name
+			p.APIKey = ""
+		}
+		m.ensureModuleProviders()
+		m.moduleAuthValue = ""
+		m.moduleAuthCursor = 0
+		m.moduleAuthAskingName = false
+		m.closeDialog()
+		m.append(Message{Role: "system", Body: name + " API key cleared — using the environment key when set."})
+		m.resize()
+		return
 	}
-	m.ensureModuleProviders()
+	if m.moduleLogin != nil {
+		m.addModuleKeyEntry(id, key, "browser")
+		m.moduleLogin = nil
+		m.moduleAuthValue = ""
+		m.moduleAuthCursor = 0
+		m.closeDialog()
+		m.append(Message{Role: "system", Body: "API key saved (browser login)."})
+		m.resize()
+		return
+	}
+	if existing := loadModuleKeysList()[id]; len(existing) == 0 {
+		m.addModuleKeyEntry(id, key, "default")
+		m.moduleAuthValue = ""
+		m.moduleAuthCursor = 0
+		m.closeDialog()
+		m.append(Message{Role: "system", Body: m.moduleAuthSavedName(id) + " API key saved."})
+		m.resize()
+		return
+	}
+	// More keys already exist: ask the name for this one.
+	m.moduleAuthAskingName = true
+	m.moduleAuthName = ""
+	m.moduleAuthNameCursor = 0
+}
+
+// moduleAuthNameSubmit saves the pasted key under the asked name
+// (empty name autonames "key-N") and closes the dialog.
+func (m *Model) moduleAuthNameSubmit() {
+	id := m.moduleAuthID
+	key := strings.TrimSpace(m.moduleAuthValue)
+	name := strings.TrimSpace(m.moduleAuthName)
+	if name == "" {
+		name = fmt.Sprintf("key-%d", len(loadModuleKeysList()[id])+1)
+	}
+	m.addModuleKeyEntry(id, key, name)
 	m.moduleAuthValue = ""
 	m.moduleAuthCursor = 0
+	m.moduleAuthName = ""
+	m.moduleAuthNameCursor = 0
+	m.moduleAuthAskingName = false
 	m.closeDialog()
-	if key == "" {
-		m.append(Message{Role: "system", Body: name + " API key cleared — using the environment key when set."})
-	} else {
-		m.append(Message{Role: "system", Body: name + " API key saved."})
-	}
+	m.append(Message{Role: "system", Body: m.moduleAuthSavedName(id) + " API key saved as " + name + "."})
 	m.resize()
+}
+
+// moduleAuthSavedName is the provider display name for a saved-key
+// notice (the module id when there is no provider entry).
+func (m *Model) moduleAuthSavedName(id string) string {
+	if p := m.findCustomProvider(id); p != nil {
+		return p.Name
+	}
+	return id
 }
 
 // moduleAuthRenderRows builds the paste-key prompt rows: the
 // PromptDialog with the key masked (• per rune, same length so
-// the cursor math holds).
+// the cursor math holds). In the name step it asks for the key's
+// name instead.
 func (m *Model) moduleAuthRenderRows() []string {
+	if m.moduleAuthAskingName {
+		name := m.moduleAuthID
+		if p := m.findCustomProvider(m.moduleAuthID); p != nil {
+			name = p.Name
+		}
+		return m.promptDialogRows(name+" key name", "Name for this key (e.g. Ana)", m.moduleAuthName, m.moduleAuthNameCursor)
+	}
 	masked := strings.Repeat("•", len([]rune(m.moduleAuthValue)))
 	name := m.moduleAuthID
 	if p := m.findCustomProvider(m.moduleAuthID); p != nil {

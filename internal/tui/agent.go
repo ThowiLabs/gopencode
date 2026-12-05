@@ -1229,6 +1229,15 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	client.SetOnRetry(func(re openai.RetryEvent) {
 		emit(agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli()})
 	})
+	// Routing mode: a key failover mid-turn shows one transient
+	// line in the chat naming the abandoned key and the next
+	// one (routing.go). The switch itself already happened
+	// inside the transport; this only reports it.
+	if rt, ok := client.(*routingTransport); ok {
+		rt.onSwitch = func(from, to, reason string) {
+			emit(agentEvent{kind: "keyswitch", text: "Key " + from + " " + reason + " — switched to " + to})
+		}
+	}
 
 	s.running = true
 	s.busySecs = 0
@@ -1826,6 +1835,18 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.busyPhase = "retrying"
 		s.busyRetryAt = ev.retryAt
 		s.busyRetryAttempt = int64(ev.retryAttempt)
+		refresh()
+		return next()
+	case "keyswitch":
+		// Routing mode: the transport switched keys mid-turn
+		// (the switch already happened; this is the transient
+		// notice line, §4.5). A failed attempt's partial text
+		// is stale — the retry with the new key restarts the
+		// reply from scratch — so it is dropped like a retry's.
+		if asst := streamingAssistant(s); asst != nil && len(asst.toolCalls) == 0 {
+			asst.Body = ""
+		}
+		m.appendToSession(s, Message{Role: "system", Body: ev.text})
 		refresh()
 		return next()
 	case "compacted":

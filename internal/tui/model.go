@@ -226,6 +226,19 @@ type Model struct {
 	moduleAuthID     string
 	moduleAuthValue  string
 	moduleAuthCursor int
+	// moduleAuthAskingName is the second step of the /auth
+	// paste-key flow: when the provider already has keys, the
+	// pasted key is added as a named entry, and the name is
+	// asked here (moduleAuthName) instead of overwriting the
+	// only key. Browser login skips it (name "browser").
+	moduleAuthName       string
+	moduleAuthNameCursor int
+	moduleAuthAskingName bool
+	// routing is the per-provider routing state (routing.go):
+	// the sticky active key, worked keys and cooldowns.
+	routing map[string]*keyRouter
+	// keysView is the /keys screen's state (keys_ui.go).
+	keysView *keysState
 	// Custom-provider form state (dialogCustomProvider): the
 	// form's field values/cursors/focus/error, and the fetch
 	// generation (stale fetch results are dropped).
@@ -636,6 +649,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+	case keysTestMsg:
+		// A /keys key test finished: report it in the
+		// transcript (the dialog stays open).
+		if msg.err != nil {
+			m.append(Message{Role: "system", Body: "Key " + msg.name + " failed: " + msg.err.Error()})
+		} else {
+			m.append(Message{Role: "system", Body: "Key " + msg.name + " works."})
+		}
+		m.resize()
+		return m, nil
 	case moduleUsageMsg:
 		// A background usage fetch finished. A result for a
 		// dialog that is gone (or for another module) is
@@ -677,11 +700,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if attempt != nil {
 			_ = attempt.Close()
 		}
-		saveModuleKey(msg.moduleID, msg.key)
-		if p := m.findCustomProvider(msg.moduleID); p != nil {
-			p.APIKey = ""
-		}
-		m.ensureModuleProviders()
+		// The browser login's key is saved as the "browser"
+		// entry (routing mode), not as the single key.
+		m.addModuleKeyEntry(msg.moduleID, msg.key, "browser")
 		m.moduleAuthValue = ""
 		m.moduleAuthCursor = 0
 		m.closeDialog()
@@ -979,16 +1000,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.btwEdit(msg)
 				return m, nil
 			}
-			// The module-auth prompt is a text input like rename:
+			// The /keys screen consumes its own keys (list navigation,
+	// add/import forms): the generic list-dialog handling below
+	// must not see them.
+	if m.dialog.kind == dialogKeys {
+		if cmd := m.keysHandleKey(msg); cmd != nil {
+			return m, cmd
+		}
+		return m, nil
+	}
+	// The module-auth prompt is a text input like rename:
 			// typing edits the pasted key, Enter saves it, Esc
 			// cancels. The key is masked on screen.
 			if m.dialog.kind == dialogModuleAuth {
 				switch msg.String() {
 				case "esc":
+					m.moduleAuthAskingName = false
 					m.closeDialog()
 					return m, nil
 				case "enter":
-					m.moduleAuthSubmit()
+					if m.moduleAuthAskingName {
+						m.moduleAuthNameSubmit()
+					} else {
+						m.moduleAuthSubmit()
+					}
 					return m, nil
 				}
 				m.moduleAuthEdit(msg)

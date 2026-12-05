@@ -319,9 +319,27 @@ func moduleKeysFile() string {
 }
 
 // loadModuleKeys reads the pasted module keys (empty when the
-// file is missing or damaged, like the other loaders).
+// file is missing or damaged, like the other loaders). The file
+// holds a list per module id (routing mode, keys.go); an old
+// single-string value reads as one "default" entry.
 func loadModuleKeys() map[string]string {
 	keys := map[string]string{}
+	for id, list := range loadModuleKeysList() {
+		for _, k := range list {
+			if !k.Disabled {
+				keys[id] = k.Key
+				break
+			}
+		}
+	}
+	return keys
+}
+
+// loadModuleKeysList reads the named-key lists per module id.
+// A value may be a list (current) or a single string (old:
+// one "default" entry). Empty entries are dropped.
+func loadModuleKeysList() map[string][]NamedKey {
+	keys := map[string][]NamedKey{}
 	path := moduleKeysFile()
 	if path == "" {
 		return keys
@@ -330,34 +348,50 @@ func loadModuleKeys() map[string]string {
 	if err != nil || len(data) == 0 {
 		return keys
 	}
-	var raw map[string]string
+	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return keys
 	}
-	for id, key := range raw {
-		if id != "" && key != "" {
-			keys[id] = key
+	for id, v := range raw {
+		if id == "" {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err == nil {
+			if s != "" {
+				keys[id] = []NamedKey{{Name: "default", Key: s}}
+			}
+			continue
+		}
+		var list []NamedKey
+		if err := json.Unmarshal(v, &list); err != nil {
+			continue
+		}
+		var kept []NamedKey
+		for _, k := range list {
+			if k.Name != "" && k.Key != "" {
+				kept = append(kept, k)
+			}
+		}
+		if len(kept) > 0 {
+			keys[id] = kept
 		}
 	}
 	return keys
 }
 
-// loadModuleKey returns the pasted key for a module, or "".
-func loadModuleKey(id string) string {
-	return loadModuleKeys()[id]
-}
-
-// saveModuleKey stores (or, when key is "", clears) the pasted
-// key for a module. Other modules' keys survive the save.
-func saveModuleKey(id, key string) {
+// saveModuleKeysList stores the named-key list for a module
+// (0600, atomic). Other modules' keys survive the save. An
+// empty list deletes the entry.
+func saveModuleKeysList(id string, list []NamedKey) {
 	if id == "" {
 		return
 	}
-	keys := loadModuleKeys()
-	if key == "" {
+	keys := loadModuleKeysList()
+	if len(list) == 0 {
 		delete(keys, id)
 	} else {
-		keys[id] = key
+		keys[id] = list
 	}
 	path := moduleKeysFile()
 	if path == "" {
@@ -375,6 +409,25 @@ func saveModuleKey(id, key string) {
 		return
 	}
 	_ = os.Rename(tmp, path)
+}
+
+// loadModuleKey returns the pasted key for a module, or "".
+func loadModuleKey(id string) string {
+	return loadModuleKeys()[id]
+}
+
+// saveModuleKey stores (or, when key is "", clears) the pasted
+// key for a module as the single "default" entry. Other modules'
+// keys survive the save.
+func saveModuleKey(id, key string) {
+	if id == "" {
+		return
+	}
+	if key == "" {
+		saveModuleKeysList(id, nil)
+		return
+	}
+	saveModuleKeysList(id, []NamedKey{{Name: "default", Key: key}})
 }
 
 // loadPermissionsMode reads the agent permissions mode ("ask" when

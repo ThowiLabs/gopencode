@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (X.Y.Z, no leading v, e.g. 0.2.0)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Invalid version '$VERSION': expected X.Y.Z without leading v (e.g. 0.2.0)"
+              exit 1
+            fi
+            TAG="v$VERSION"
+          else
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#v}"
+            if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Invalid tag '$TAG': expected vX.Y.Z"
+              exit 1
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag (dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            echo "::error::Tag $TAG already exists — refusing to overwrite it"
+            exit 1
+          fi
+          git tag "$TAG"
+          git push origin "$TAG"
+
+      - name: Build (linux/amd64)
+        env:
+          CGO_ENABLED: "0"
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: go build -trimpath -ldflags "-s -w -X github.com/ThowiLabs/gopencode/internal/version.Version=$VERSION" -o "$RUNNER_TEMP/gopencode-linux-amd64" ./cmd/gopencode
+
+      - name: Build (windows/amd64)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: go build -trimpath -ldflags "-s -w -X github.com/ThowiLabs/gopencode/internal/version.Version=$VERSION" -o "$RUNNER_TEMP/gopencode-windows-amd64.exe" ./cmd/gopencode
+
+      - name: Generate SHA256SUMS
+        working-directory: ${{ runner.temp }}
+        run: sha256sum gopencode-linux-amd64 gopencode-windows-amd64.exe > SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/gopencode-linux-amd64
+            ${{ runner.temp }}/gopencode-windows-amd64.exe
+            ${{ runner.temp }}/SHA256SUMS

@@ -73,6 +73,13 @@ func configDir() string {
 	return newConfigDir()
 }
 
+// ConfigDir is the exported form of configDir, for the CLI
+// install/remove flags in main, which need the app data dir
+// without starting the TUI.
+func ConfigDir() string {
+	return configDir()
+}
+
 // dirHasContent reports whether dir exists and holds at least
 // one entry (a missing or unreadable dir has no content).
 func dirHasContent(dir string) bool {

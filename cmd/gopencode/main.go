@@ -9,6 +9,7 @@ import (
 	lipgloss1 "github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
+	"github.com/ThowiLabs/gopencode/internal/install"
 	"github.com/ThowiLabs/gopencode/internal/tui"
 	"github.com/ThowiLabs/gopencode/internal/version"
 )
@@ -19,12 +20,50 @@ Usage:
   gopencode            open the TUI in the current directory
   gopencode --help     show this help
   gopencode --version  show the version
+  gopencode --install  install gopencode so it runs from anywhere, then exit
+  gopencode --remove   uninstall gopencode, then exit (asks about app data)
+  gopencode --remove --purge
+                       uninstall and delete the app data dir, without asking
+  gopencode --purge-data
+                       delete only the app data dir (~/.gopencode), then exit
+
+Install locations (no admin): Windows
+%LOCALAPPDATA%\Programs\gopencode\gopencode.exe (added to the
+user Path); Linux/macOS ~/.local/bin/gopencode (the installer
+prints the PATH line to add when that dir is not on PATH).
+
+The app data dir holds settings, sessions, skills and keys:
+deleting it loses the keys. --remove asks first (default no);
+--purge and --purge-data delete it as ordered.
 
 In the TUI:
   Type a message and press Enter. /help lists commands,
   /quit or Ctrl+C exits. Stage 1 is visual only: no model
   is called, no tools run, no background server starts.
 `
+
+// runInstallFlags dispatches the --install / --remove /
+// --purge-data flags. --purge only makes sense with --remove
+// (use --purge-data to delete app data on its own), and
+// --install cannot be combined with --remove.
+func runInstallFlags(doInstall, doRemove, doPurge, doPurgeData bool) error {
+	switch {
+	case doInstall && (doRemove || doPurgeData):
+		return fmt.Errorf("--install cannot be combined with --remove or --purge-data")
+	case doRemove && doPurgeData:
+		return fmt.Errorf("--remove cannot be combined with --purge-data")
+	case doPurge && !doRemove:
+		return fmt.Errorf("--purge only works with --remove (use --purge-data to delete app data on its own)")
+	case doInstall:
+		return install.Install(os.Stdin, os.Stdout)
+	case doRemove:
+		return install.Remove(os.Stdin, os.Stdout, doPurge)
+	case doPurgeData:
+		return install.PurgeData(os.Stdin, os.Stdout)
+	default:
+		return nil
+	}
+}
 
 func main() {
 	// ocd emits truecolor (38;2) escapes; force the same profile on
@@ -34,6 +73,10 @@ func main() {
 
 	help := flag.Bool("help", false, "show help")
 	ver := flag.Bool("version", false, "show version")
+	doInstall := flag.Bool("install", false, "install gopencode so it runs from anywhere, then exit")
+	doRemove := flag.Bool("remove", false, "uninstall gopencode, then exit")
+	doPurge := flag.Bool("purge", false, "with --remove: delete the app data dir too, without asking")
+	doPurgeData := flag.Bool("purge-data", false, "delete only the app data dir, then exit")
 	flag.Parse()
 
 	if *help {
@@ -47,6 +90,15 @@ func main() {
 	if flag.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "gopencode: unexpected argument %q\n\n%s", flag.Arg(0), usage)
 		os.Exit(2)
+	}
+	// Install/remove flags print their result and exit before
+	// the TUI starts; they need no model, key or network.
+	if *doInstall || *doRemove || *doPurge || *doPurgeData {
+		if err := runInstallFlags(*doInstall, *doRemove, *doPurge, *doPurgeData); err != nil {
+			fmt.Fprintf(os.Stderr, "gopencode: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	cwd, err := os.Getwd()

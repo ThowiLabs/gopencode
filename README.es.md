@@ -59,6 +59,38 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
+## Instalación y desinstalación
+
+Estos flags imprimen su resultado y salen antes de que arranque la TUI;
+no necesitan modelo, clave ni red.
+
+```sh
+gopencode --install        # install so it runs from anywhere, then exit
+gopencode --remove         # uninstall, then ask about the app data dir
+gopencode --remove --purge # uninstall and delete the app data dir, no asking
+gopencode --purge-data     # delete only the app data dir, then exit
+```
+
+Ubicaciones de instalación (sin admin): Windows
+`%LOCALAPPDATA%\Programs\gopencode\gopencode.exe`, añadido al
+Path del usuario (registro `HKCU\Environment`); Linux/macOS
+`~/.local/bin/gopencode`. En Unix el instalador nunca edita un
+perfil de shell: cuando `~/.local/bin` no está en PATH imprime la
+línea exacta que hay que añadir.
+
+El directorio de datos de la app es `~/.gopencode` (ajustes, sesiones, skills,
+claves). `--remove` pregunta si se borra (por defecto no);
+`--purge` y `--purge-data` lo borran como se ordenó — borrarlo
+pierde las claves. Instalar sobre una instalación existente reemplaza
+el binario.
+
+Nota para Windows: un `.exe` en ejecución no puede sobrescribirse ni borrarse
+a sí mismo. `--install` ejecutado desde el binario instalado informa de que
+ya está instalado en lugar de copiarse sobre sí mismo;
+`--remove` ejecutado desde el binario instalado lanza un
+`cmd.exe` separado que borra el binario un segundo después de que el proceso
+salga, y lo dice.
+
 ## Compilación (100 % estática, Go puro, sin CGO)
 
 ```sh

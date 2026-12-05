@@ -32,6 +32,11 @@ import (
 //     only the tabs that were still open — a tab closed before
 //     quitting stays closed. closeSession records the list too,
 //     so a crash after closing does not resurrect the tab either.
+//     The restore is scoped to the launch directory (Tabs Scope
+//     "current directory", the default): each stored session
+//     records the directory it was saved from, and startup
+//     reopens only that directory's tabs, or a fresh tab when
+//     the directory has none.
 //   - Recently closed tabs (m.closed): they are NOT persisted;
 //     reopening one re-saves it under its durable id, which is
 //     still in the database (close only drops the tab, delete
@@ -186,12 +191,21 @@ func (m *Model) openSessionStore(path string) {
 // once it has a message; an empty row is a fresh home tab). A
 // session that fails to load is skipped, never fatal. With
 // nothing stored, the fresh "New session" tab from New stays.
+//
+// Tabs are per directory (the Tabs Scope "current directory",
+// the default): only sessions that belong to the launch
+// directory come back, so launching from another project does
+// not reopen the last conversation globally — it reopens that
+// project's own tabs, or a fresh tab when the project has none.
+// With Tabs Scope "global" the restore is unscoped, as before.
+// A session with no recorded directory (stored before directories
+// were recorded) matches any directory until re-saved.
 func (m *Model) loadPersistedSessions() {
 	list, err := ListPersistedSessions(m.sessionStore)
 	if err != nil || len(list) == 0 {
 		return
 	}
-	if openIDs, activeID, ok := loadOpenTabs(); ok {
+	if openIDs, activeID, ok := loadOpenTabsFor(m.cwd, m.sessAll); ok {
 		byID := map[string]store.SessionSummary{}
 		for _, s := range list {
 			byID[s.ID] = s
@@ -202,22 +216,35 @@ func (m *Model) loadPersistedSessions() {
 			if !exists || sum.MessageCount == 0 {
 				continue
 			}
-			s, err := LoadPersistedSession(m.sessionStore, id)
-			if err != nil {
-				continue
+			if m.sessAll || sessionDirMatches(sum.Directory, m.cwd) {
+				s, err := LoadPersistedSession(m.sessionStore, id)
+				if err != nil {
+					continue
+				}
+				loaded = append(loaded, s)
 			}
-			loaded = append(loaded, s)
 		}
 		if len(loaded) == 0 {
 			return
 		}
 		m.sessions = loaded
+		// The recorded active tab stays active when it belongs
+		// to this directory; otherwise the most recently
+		// updated restored tab is active.
 		m.active = len(loaded) - 1
+		newest := -1
 		for i := range loaded {
 			if loaded[i].id == activeID {
 				m.active = i
+				newest = -2
 				break
 			}
+			if newest < 0 || byID[loaded[i].id].Updated.After(byID[loaded[newest].id].Updated) {
+				newest = i
+			}
+		}
+		if newest >= 0 {
+			m.active = newest
 		}
 		m.textarea.Reset()
 		if m.ready {
@@ -228,6 +255,9 @@ func (m *Model) loadPersistedSessions() {
 	var loaded []Session
 	for i := len(list) - 1; i >= 0; i-- { // oldest first
 		if list[i].MessageCount == 0 {
+			continue
+		}
+		if !m.sessAll && !sessionDirMatches(list[i].Directory, m.cwd) {
 			continue
 		}
 		s, err := LoadPersistedSession(m.sessionStore, list[i].ID)
@@ -247,6 +277,17 @@ func (m *Model) loadPersistedSessions() {
 	}
 }
 
+// sessionDirMatches reports whether a stored session belongs to
+// the launch directory: an exact match after cleaning, or any
+// directory when none was recorded (sessions stored before
+// directories were recorded keep restoring until re-saved).
+func sessionDirMatches(dir, cwd string) bool {
+	if dir == "" {
+		return true
+	}
+	return filepath.Clean(dir) == filepath.Clean(cwd)
+}
+
 // persistSession saves one session to the store, giving a legacy
 // in-memory id ("s1", "s2", …) a durable one first, so the first
 // save is also the migration. It never fails the TUI: a store
@@ -255,6 +296,12 @@ func (m *Model) loadPersistedSessions() {
 func (m *Model) persistSession(s *Session) {
 	if m.sessionStore == nil {
 		return
+	}
+	// The session belongs to the directory it is saved from
+	// (usually the launch directory): the first save records
+	// it, so startup can restore only this directory's tabs.
+	if s.dir == "" {
+		s.dir = m.cwd
 	}
 	if !isDurableSessionID(s.id) {
 		oldID := s.id
@@ -299,7 +346,8 @@ func (m *Model) persistAllSessions() {
 // and nothing to restore. No-op without a session store (the
 // in-memory model in tests, or a store that failed to open —
 // then no tab was restored either, so there is nothing to
-// record).
+// record). The entry is per launch directory (saveOpenTabsForDir):
+// quitting from one directory must not wipe another's tabs.
 func (m *Model) persistOpenTabs() {
 	if m.sessionStore == nil {
 		return
@@ -314,7 +362,7 @@ func (m *Model) persistOpenTabs() {
 	if isDurableSessionID(m.cur().id) {
 		active = m.cur().id
 	}
-	saveOpenTabs(ids, active)
+	saveOpenTabsForDir(m.cwd, ids, active)
 }
 
 // SaveSessions persists every open tab and closes the session
@@ -340,6 +388,7 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 		CustomTitle: s.customTitle,
 		Model:       s.model,
 		Mode:        s.mode,
+		Directory:   s.dir,
 		Created:     s.created,
 		Updated:     time.Now(),
 	}
@@ -405,6 +454,7 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 		customTitle: row.CustomTitle,
 		model:       row.Model,
 		mode:        row.Mode,
+		dir:         row.Directory,
 		created:     row.Created,
 	}
 	for _, mr := range msgs {

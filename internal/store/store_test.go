@@ -302,6 +302,65 @@ func TestImagesRoundTripAndOldSchemaMigration(t *testing.T) {
 	}
 }
 
+func TestDirectoryRoundTripAndOldSchemaMigration(t *testing.T) {
+	st := openTestStore(t)
+	row, err := st.CreateSession(SessionRow{
+		Title: "in dir A", Model: "fake/auto", Mode: "build", Directory: "/work/projA",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msgs := []MessageRow{{Role: "user", Body: "hi from A"}}
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	got, _, err := st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if got.Directory != "/work/projA" {
+		t.Fatalf("loaded directory = %q, want /work/projA", got.Directory)
+	}
+	list, err := st.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 1 || list[0].Directory != "/work/projA" {
+		t.Fatalf("listed = %+v, want one session in /work/projA", list)
+	}
+	// A re-save from another directory re-tags the session.
+	row.Directory = "/work/projB"
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	got, _, err = st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if got.Directory != "/work/projB" {
+		t.Fatalf("loaded directory after re-save = %q, want /work/projB", got.Directory)
+	}
+	// A database from before the directory column existed
+	// (drop it, reopen): Open must add the column back and
+	// old sessions must keep loading with no directory.
+	if _, err := st.db.Exec(`ALTER TABLE sessions DROP COLUMN directory`); err != nil {
+		t.Fatalf("drop directory column: %v", err)
+	}
+	st.Close()
+	st2, err := Open(st.path)
+	if err != nil {
+		t.Fatalf("Open migrated database: %v", err)
+	}
+	defer st2.Close()
+	got, _, err = st2.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after migration: %v", err)
+	}
+	if got.Directory != "" {
+		t.Fatalf("loaded directory after migration = %q, want empty", got.Directory)
+	}
+}
+
 func TestOpenEmptyPath(t *testing.T) {
 	if _, err := Open(""); err == nil {
 		t.Fatal("Open(\"\") should fail")

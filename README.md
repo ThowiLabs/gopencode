@@ -156,9 +156,12 @@ parts is unverified server-side.
 ## Sessions, export, rewind
 
 Sessions persist in SQLite under the config dir (`sessions.db`);
-on startup the app reopens the tabs that were open when it quit —
-a tab closed before quitting stays closed, while its session is
-still listed in the session list. `/export` saves a conversation
+on startup the app reopens the tabs of the current directory
+that were open when it quit — launching from another directory
+reopens that project's own tabs, or a fresh chat when it has
+none (Tabs Scope "global" in `/settings` restores every open
+tab instead). A tab closed before quitting stays closed, while
+its session is still listed in the session list. `/export` saves a conversation
 to markdown or JSON (no `/import`).
 `/rewind` undoes a turn's file changes: every turn that changes
 files leaves a copy-on-write checkpoint (pre-turn content under

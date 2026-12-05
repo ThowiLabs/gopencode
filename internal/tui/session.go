@@ -28,6 +28,13 @@ type Session struct {
 	// messages sent while a turn runs in this session, delivered
 	// as a new turn when it ends. In memory only, never persisted.
 	inbox []inboxItem
+	// dir is the working directory the session belongs to: the
+	// model's cwd when the session was first saved (persist.go).
+	// Startup restores only the tabs of the current directory
+	// (Tabs Scope "current directory", the default); "" means
+	// recorded before directories were stored, and matches any
+	// directory until the session is re-saved.
+	dir string
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting
 	// phase ("Waiting for <model>…"). Permission/Question are

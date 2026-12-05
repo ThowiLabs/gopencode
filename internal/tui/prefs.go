@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -747,23 +748,27 @@ func saveBaseSetting(section, title, value string) {
 // --- open tabs (settings.json "openTabs") -------------------------------
 //
 // The tabs that were open when the app last quit (or last closed a
-// tab): {"tabs": ["ses_...", ...], "active": "ses_..."} in tab-strip
+// tab), per launch directory: {"dirs": {"<dir>": {"tabs":
+// ["ses_...", ...], "active": "ses_..."}}, ...} in tab-strip
 // order, written by persistOpenTabs (persist.go). Startup restores
-// only these: a tab closed before quitting stays closed — closing
-// only drops the tab, the session row stays in sessions.db, so the
-// session is still listed in /sessions; it just does not reopen as
-// a tab. No record (a pre-fix install, or a damaged file) means the
-// old behaviour: restore every stored session with messages.
+// only the launch directory's entry: a tab closed before quitting
+// stays closed — closing only drops the tab, the session row
+// stays in sessions.db, so the session is still listed in
+// /sessions; it just does not reopen as a tab. No entry for the
+// directory (and no flat record, below) means the old behaviour:
+// restore every stored session with messages. The record is per
+// directory because one flat list cannot hold every project's
+// strip: quitting from one directory would wipe another's.
+//
+// The flat shape {"tabs": [...], "active": "..."} is the record
+// written before directories were recorded: it is still read
+// (its tabs match any directory until re-saved) and left in
+// place when a per-directory entry is written.
 
-// loadOpenTabs reads the open-tab record (tabs, active, present).
-// present is false when the record is missing or damaged.
-func loadOpenTabs() (tabs []string, active string, present bool) {
-	doc := loadAdvancedSettingsDoc()
-	section, ok := doc["openTabs"].(map[string]any)
-	if !ok {
-		return nil, "", false
-	}
-	raw, ok := section["tabs"].([]any)
+// parseOpenTabsEntry reads one {"tabs": [...], "active": "..."}
+// entry; ok is false when the entry is missing or damaged.
+func parseOpenTabsEntry(entry map[string]any) (tabs []string, active string, ok bool) {
+	raw, ok := entry["tabs"].([]any)
 	if !ok {
 		return nil, "", false
 	}
@@ -773,15 +778,68 @@ func loadOpenTabs() (tabs []string, active string, present bool) {
 			tabs = append(tabs, s)
 		}
 	}
-	if s, ok := section["active"].(string); ok {
+	if s, ok := entry["active"].(string); ok {
 		active = s
 	}
 	return tabs, active, true
 }
 
-// saveOpenTabs writes the open-tab record. An empty list is a real
-// record (every tab closed), not an absent one, so it is written
-// as {"tabs": [], "active": ""}.
+// loadOpenTabsFor reads the open-tab record for a launch
+// directory (tabs, active, present). With all=true (Tabs Scope
+// "global") every directory's tabs come back merged, in
+// directory-key order, with no active tab (the caller then
+// activates the most recently updated one). present is false
+// when no record exists for the directory.
+func loadOpenTabsFor(cwd string, all bool) (tabs []string, active string, present bool) {
+	doc := loadAdvancedSettingsDoc()
+	section, ok := doc["openTabs"].(map[string]any)
+	if !ok {
+		return nil, "", false
+	}
+	if all {
+		seen := map[string]bool{}
+		add := func(entry map[string]any) {
+			ts, _, ok := parseOpenTabsEntry(entry)
+			if !ok {
+				return
+			}
+			for _, id := range ts {
+				if !seen[id] {
+					seen[id] = true
+					tabs = append(tabs, id)
+				}
+			}
+		}
+		add(section) // the flat record, when present
+		if dirs, ok := section["dirs"].(map[string]any); ok {
+			keys := make([]string, 0, len(dirs))
+			for k := range dirs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if entry, ok := dirs[k].(map[string]any); ok {
+					add(entry)
+				}
+			}
+		}
+		if tabs == nil {
+			return nil, "", false
+		}
+		return tabs, "", true
+	}
+	if dirs, ok := section["dirs"].(map[string]any); ok {
+		if entry, ok := dirs[filepath.Clean(cwd)].(map[string]any); ok {
+			return parseOpenTabsEntry(entry)
+		}
+	}
+	return parseOpenTabsEntry(section) // the flat record, when present
+}
+
+// saveOpenTabs writes the flat open-tab record. An empty list is
+// a real record (every tab closed), not an absent one, so it is
+// written as {"tabs": [], "active": ""}. Only the legacy shape:
+// persistOpenTabs writes the per-directory entry instead.
 func saveOpenTabs(tabs []string, active string) {
 	if tabs == nil {
 		tabs = []string{}
@@ -792,6 +850,33 @@ func saveOpenTabs(tabs []string, active string) {
 	}
 	doc := loadAdvancedSettingsDoc()
 	doc["openTabs"] = map[string]any{"tabs": raw, "active": active}
+	saveAdvancedSettingsDoc(doc)
+}
+
+// saveOpenTabsForDir writes the open-tab entry for one launch
+// directory, leaving the other directories' entries (and the
+// flat record) untouched. An empty list is a real record (every
+// tab of that directory closed).
+func saveOpenTabsForDir(dir string, tabs []string, active string) {
+	if tabs == nil {
+		tabs = []string{}
+	}
+	raw := make([]any, 0, len(tabs))
+	for _, id := range tabs {
+		raw = append(raw, id)
+	}
+	doc := loadAdvancedSettingsDoc()
+	section, ok := doc["openTabs"].(map[string]any)
+	if !ok {
+		section = map[string]any{}
+	}
+	dirs, ok := section["dirs"].(map[string]any)
+	if !ok {
+		dirs = map[string]any{}
+	}
+	dirs[filepath.Clean(dir)] = map[string]any{"tabs": raw, "active": active}
+	section["dirs"] = dirs
+	doc["openTabs"] = section
 	saveAdvancedSettingsDoc(doc)
 }
 

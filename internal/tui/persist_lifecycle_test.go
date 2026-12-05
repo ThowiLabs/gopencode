@@ -368,6 +368,261 @@ func TestOpenTabRestoredClosedTabNot(t *testing.T) {
 	}
 }
 
+// TestStartupRestoresOnlyCurrentDirectoryTabs: with sessions
+// in two directories and both tabs open at quit, launching
+// from A restores only A's tab, and launching from B only B's
+// — the last conversation is no longer reopened globally.
+func TestStartupRestoresOnlyCurrentDirectoryTabs(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "In A"
+	a.dir = dirA
+	b := samplePersistSession()
+	b.title = "In B"
+	b.dir = dirB
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{a.id, b.id}, b.id)
+
+	mA := NewWithPersistence(dirA, path)
+	defer mA.SaveSessions()
+	if len(mA.sessions) != 1 || mA.sessions[0].title != "In A" {
+		t.Fatalf("tabs from A = %+v, want only In A", mA.sessions)
+	}
+	if len(mA.cur().messages) == 0 {
+		t.Error("A's tab has no transcript, want the persisted messages")
+	}
+
+	mB := NewWithPersistence(dirB, path)
+	defer mB.SaveSessions()
+	if len(mB.sessions) != 1 || mB.sessions[0].title != "In B" {
+		t.Fatalf("tabs from B = %+v, want only In B", mB.sessions)
+	}
+	if len(mB.cur().messages) == 0 {
+		t.Error("B's tab has no transcript, want the persisted messages")
+	}
+}
+
+// TestStartupOpenTabsArePerDirectory: quitting from B must
+// not wipe A's open-tab record — the record is per directory,
+// so relaunching from A after a quit from B still restores
+// A's tab (a flat record would lose it).
+func TestStartupOpenTabsArePerDirectory(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "In A"
+	a.dir = dirA
+	b := samplePersistSession()
+	b.title = "In B"
+	b.dir = dirB
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{a.id, b.id}, b.id)
+
+	mA := NewWithPersistence(dirA, path)
+	if len(mA.sessions) != 1 || mA.sessions[0].title != "In A" {
+		t.Fatalf("tabs from A = %+v, want only In A", mA.sessions)
+	}
+	mA.SaveSessions()
+
+	mB := NewWithPersistence(dirB, path)
+	if len(mB.sessions) != 1 || mB.sessions[0].title != "In B" {
+		t.Fatalf("tabs from B = %+v, want only In B", mB.sessions)
+	}
+	mB.SaveSessions()
+
+	mA2 := NewWithPersistence(dirA, path)
+	defer mA2.SaveSessions()
+	if len(mA2.sessions) != 1 || mA2.sessions[0].title != "In A" {
+		t.Fatalf("tabs from A after B quit = %+v, want only In A", mA2.sessions)
+	}
+	mB2 := NewWithPersistence(dirB, path)
+	defer mB2.SaveSessions()
+	if len(mB2.sessions) != 1 || mB2.sessions[0].title != "In B" {
+		t.Fatalf("tabs from B after A relaunch = %+v, want only In B", mB2.sessions)
+	}
+}
+
+// TestStartupLegacyRestoreScopedToDirectory: without an
+// open-tab record (a pre-fix install), startup still restores
+// only the launch directory's sessions, oldest first with the
+// most recently updated active.
+func TestStartupLegacyRestoreScopedToDirectory(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "In A"
+	a.dir = dirA
+	b := samplePersistSession()
+	b.title = "In B"
+	b.dir = dirB
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	m := NewWithPersistence(dirA, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 1 || m.sessions[0].title != "In A" {
+		t.Fatalf("tabs from A = %+v, want only In A", m.sessions)
+	}
+}
+
+// TestStartupFreshTabWhenDirectoryHasNoSession: launching from
+// a directory with no session starts a clean chat — no
+// messages, no resumed session — even though another
+// directory's session is stored.
+func TestStartupFreshTabWhenDirectoryHasNoSession(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirC := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "In A"
+	a.dir = dirA
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{a.id}, a.id)
+
+	m := NewWithPersistence(dirC, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 1 || m.sessions[0].title != "New session" {
+		t.Fatalf("tabs from C = %+v, want the single fresh tab", m.sessions)
+	}
+	if len(m.sessions[0].messages) != 0 {
+		t.Fatalf("fresh tab has %d messages, want 0", len(m.sessions[0].messages))
+	}
+}
+
+// TestStartupGlobalScopeRestoresAllDirectories: with Tabs
+// Scope "global", startup restores every open tab as before,
+// regardless of directory.
+func TestStartupGlobalScopeRestoresAllDirectories(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := samplePersistSession()
+	a.title = "In A"
+	a.dir = dirA
+	b := samplePersistSession()
+	b.title = "In B"
+	b.dir = dirB
+	if err := PersistSession(st, a); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, b); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{a.id, b.id}, b.id)
+	saveSessionScope(true)
+
+	m := NewWithPersistence(dirA, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 2 {
+		t.Fatalf("tabs with global scope = %d, want 2", len(m.sessions))
+	}
+	if m.sessions[0].title != "In A" || m.sessions[1].title != "In B" {
+		t.Fatalf("tabs = %q, %q, want In A then In B", m.sessions[0].title, m.sessions[1].title)
+	}
+	if m.active != 1 {
+		t.Errorf("active = %d, want 1 (the recorded active tab)", m.active)
+	}
+}
+
+// TestStartupActiveFallsBackToNewestInDirectory: when the
+// recorded active tab belongs to another directory, the
+// restored directory's most recently updated tab is active.
+func TestStartupActiveFallsBackToNewestInDirectory(t *testing.T) {
+	isolateConfig(t)
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := OpenSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := samplePersistSession()
+	old.title = "Old in A"
+	old.dir = dirA
+	recent := samplePersistSession()
+	recent.title = "Recent in A"
+	recent.dir = dirA
+	other := samplePersistSession()
+	other.title = "In B"
+	other.dir = dirB
+	if err := PersistSession(st, old); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, recent); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := PersistSession(st, other); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	saveOpenTabs([]string{old.id, recent.id, other.id}, other.id)
+
+	m := NewWithPersistence(dirA, path)
+	defer m.SaveSessions()
+	if len(m.sessions) != 2 {
+		t.Fatalf("tabs from A = %d, want 2", len(m.sessions))
+	}
+	if m.cur().title != "Recent in A" {
+		t.Errorf("active tab = %q, want Recent in A (most recently updated in A)", m.cur().title)
+	}
+}
+
 // TestCloseOthersStayClosedAfterRestart: right-clicking a tab
 // and picking Close Others, then quitting and reopening,
 // restores only the tab that was kept.

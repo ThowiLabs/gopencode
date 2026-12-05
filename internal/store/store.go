@@ -12,9 +12,10 @@
 //     plus 14 random base62 chars.
 //
 // gopencode keeps the same shape, trimmed to what the TUI stores
-// today: sessions (id, title, custom title, model, mode, created,
-// updated) and messages (session_id, seq order, role, title, body,
-// detail, tool_call_id, tool_calls JSON, patch, files JSON).
+// today: sessions (id, title, custom title, model, mode,
+// directory, created, updated) and messages (session_id, seq
+// order, role, title, body, detail, tool_call_id, tool_calls
+// JSON, patch, files JSON).
 // Tables the original has for other subsystems (inbox, compaction,
 // blobs, instructions) are out of scope here; they get their own
 // tables when those pieces land.
@@ -41,6 +42,7 @@ type SessionRow struct {
 	CustomTitle bool
 	Model       string
 	Mode        string // "build" or "plan"
+	Directory   string // working directory the session belongs to ("" = recorded before directories were stored)
 	Created     time.Time
 	Updated     time.Time
 }
@@ -125,6 +127,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   custom_title INTEGER NOT NULL DEFAULT 0,
   model        TEXT NOT NULL DEFAULT '',
   mode         TEXT NOT NULL DEFAULT 'build',
+  directory    TEXT NOT NULL DEFAULT '',
   created      INTEGER NOT NULL,
   updated      INTEGER NOT NULL
 );
@@ -182,6 +185,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateAddDirectoryColumn(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, path: path}, nil
 }
 
@@ -212,6 +219,39 @@ func migrateAddImagesColumn(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`ALTER TABLE session_messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`); err != nil {
 		return fmt.Errorf("store: migrate images column: %w", err)
+	}
+	return nil
+}
+
+// migrateAddDirectoryColumn adds the directory column to
+// databases created before it existed (CREATE TABLE IF NOT
+// EXISTS never touches an existing table). Old rows keep
+// directory "" (unknown: they restore under any directory
+// until re-saved).
+func migrateAddDirectoryColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return fmt.Errorf("store: migrate directory column: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return fmt.Errorf("store: migrate directory column: %w", err)
+		}
+		if name == "directory" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: migrate directory column: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN directory TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("store: migrate directory column: %w", err)
 	}
 	return nil
 }
@@ -292,10 +332,10 @@ func (s *Store) CreateSession(row SessionRow) (SessionRow, error) {
 		row.Mode = "build"
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
@@ -329,14 +369,15 @@ func (s *Store) SaveSession(row SessionRow, msgs []MessageRow) error {
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   title=excluded.title, custom_title=excluded.custom_title,
 		   model=excluded.model, mode=excluded.mode,
+		   directory=excluded.directory,
 		   created=excluded.created, updated=excluded.updated`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
@@ -429,9 +470,9 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 	var custom int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, title, custom_title, model, mode, created, updated
+		`SELECT id, title, custom_title, model, mode, directory, created, updated
 		   FROM sessions WHERE id = ?`, id,
-	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &created, &updated)
+	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &row.Directory, &created, &updated)
 	if err == sql.ErrNoRows {
 		return SessionRow{}, ErrNotFound
 	}
@@ -450,7 +491,7 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 // session has no user message yet.
 func (s *Store) ListSessions() ([]SessionSummary, error) {
 	rows, err := s.db.Query(
-		`SELECT id, title, custom_title, model, mode, created, updated,
+		`SELECT id, title, custom_title, model, mode, directory, created, updated,
 		        (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = sessions.id),
 		        (SELECT body FROM session_messages m
 		          WHERE m.session_id = sessions.id AND m.role = 'user'
@@ -467,7 +508,7 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 		var created, updated int64
 		var preview sql.NullString
 		if err := rows.Scan(&sum.ID, &sum.Title, &custom, &sum.Model, &sum.Mode,
-			&created, &updated, &sum.MessageCount, &preview); err != nil {
+			&sum.Directory, &created, &updated, &sum.MessageCount, &preview); err != nil {
 			return nil, fmt.Errorf("store: list sessions: %w", err)
 		}
 		sum.CustomTitle = custom != 0

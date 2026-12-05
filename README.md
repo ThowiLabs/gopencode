@@ -1,3 +1,5 @@
+[Leer en español](README.es.md)
+
 # gopencode
 
 A pure-Go terminal coding agent, a 1:1 clone of the ocd/opencode TUI.

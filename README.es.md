@@ -1,0 +1,137 @@
+[Read in English](README.md)
+
+# gopencode
+
+Un agente de código para la terminal en Go puro, un clon 1:1 de la TUI de ocd/opencode.
+Solo Go — sin Node, sin TypeScript, sin Bun, sin compilador de C, sin MSVC.
+Un solo binario estático (`CGO_ENABLED=0`), sin servidor en segundo plano, sin ventanas de consola extra en Windows.
+
+![pantalla principal de gopencode](assets/screenshots/gopencode.png)
+
+## Qué es
+
+La TUI de opencode reconstruida en Go: mismo diseño, mismos diálogos, mismo mapa de teclas, verificada celda por celda contra la captura real de ocd.
+
+- Pantalla principal: marca en bloques grandes centrada (`gopencode`), sin barra superior, sin barra de estado.
+- Compositor: caja centrada, de 75 celdas de ancho, barra izquierda azul `┃`, tapa inferior `╹▀▀▀▀`, marcador de posición `Ask anything… "Fix a TODO in the codebase"`, metadatos `Build · <model> <provider>` dentro de la caja. La entrada larga se envuelve y la caja crece con el texto (hasta 10 filas, luego se desplaza internamente).
+- Pie bajo el compositor: carpeta actual a la izquierda, `shift+tab agents` y `ctrl+p commands` a la derecha; versión abajo a la derecha.
+- Vista de sesión: tira de pestañas (`New session` + ` + `, `×` visible para cerrar una pestaña), mensajes del usuario como bloques elevados con barra izquierda azul sobre `#141414`, texto del asistente plano, llamadas a herramientas como líneas únicas atenuadas (`✱ Grep "…" (3 matches)`, `→ Read <path>`), llamadas de shell como un bloque (`$ <cmd>`, en blanco, salida), un pie `Build · <model>` después de cada mensaje del asistente, una línea en blanco antes de cada entrada, una tira de estado en blanco sobre el compositor (`⠹ Waiting for <model>… (Ns · esc to interrupt)` mientras corre un turno), y sin marcador de posición en el compositor de sesión.
+- Tema oscuro: fondo `#080808`, paneles del compositor/pestañas `#202020`, bloques de mensaje `#141414`, atenuado `#808080`, un solo acento azul `#7699FE`.
+- Diálogos y menús (clones 1:1 de ocd): paleta de comandos (ctrl+p), autocompletado de comandos con barra (`/`, 50 comandos con coincidencia difusa), `/help`, `/agents` (build/plan), `/models`, `/theme` (10 temas), `/settings` (registro completo), y la lista de sesiones (ctrl+x l, `/sessions`, `/resume`, `/continue`). Los diálogos tienen 60 celdas de ancho, fila superior 8, fondo `#141414`, fila seleccionada `#23344B`, y atenúan la vista detrás; la lista de sesiones es el diálogo Large de ocd (88 celdas de ancho). Shift+Tab alterna build/plan; Tab solo acepta la sugerencia de texto fantasma cuando se muestra una y en caso contrario no hace nada sin un popup abierto. Tab en el popup de `/` ejecuta de inmediato un comando sin argumentos, o rellena `/name ` para un comando con argumentos. Sin interfaz de plugins, sin interfaz web, nada que dependa de TypeScript.
+- Ratón y sesiones: el ratón está capturado (Bubble Tea `WithMouseAllMotion`, activado/desactivado con el ajuste Mouse) y funciona como ocd — clic en una pestaña para cambiar, ` + ` para una sesión nueva, clic central o la `×` de la pestaña cierra una pestaña, clic derecho abre el menú de pestañas (New session / Rename / Copy session ID / Close / Close Others, o la lista de cerradas recientemente en la tira vacía), clic en una fila de diálogo o en una fila del popup de `/` para seleccionarla, clic en una llamada a herramienta para expandirla/contraerla, clic en el compositor para colocar el cursor, la rueda desplaza la transcripción. Varias sesiones a la vez, cada una con su propia transcripción, borrador y posición de desplazamiento; ctrl+x n crea una, ctrl+x l las lista, y `/new` / `/sessions` hacen lo mismo. Cambiar de pestaña conserva lo escrito y el desplazamiento de cada sesión.
+- Los atajos del pie hacen lo que dicen (el mapa de teclas de ocd): en `/models`, ctrl+f alterna un favorito en el modelo seleccionado (un `*` en `#7699FE` a la derecha, el pie cambia a "unfavorite", la lista no se mueve) y ctrl+a abre "Connect an integration"; los favoritos se ordenan primero cuando el diálogo se reabre y persisten en `~/.gopencode/model.json` (el formato de ocd). En la lista de sesiones, ctrl+a alterna el ámbito (directorio actual / todos los proyectos), ctrl+d prepara un borrado ("Press ctrl+d again to confirm", fila roja) y una segunda pulsación borra la sesión, ctrl+r la renombra (un aviso prellenado con el título de la sesión). El Rename del menú de pestañas abre el mismo aviso.
+
+## Agente
+
+Cliente de streaming compatible con OpenAI (`internal/openai`, SSE con fragmentos `data:`, fusión de llamadas a herramientas) y el bucle del agente (`internal/tui/agent.go`): prompt del sistema (build/plan), el historial de la sesión, texto transmitido a la transcripción con render de markdown y rueda de ocupado, llamadas a herramientas ejecutadas mediante `ToolExecutor` y devueltas como mensajes de herramienta hasta que el modelo responde con texto plano. El prompt del sistema sale como un único mensaje de sistema — prompt del agente, archivos de instrucciones, catálogo de skills y modo de skill unidos con líneas en blanco — porque las plantillas de chat estrictas (llama.cpp) rechazan un mensaje de sistema después del primero. Corre contra el proveedor personalizado guardado del modelo de la sesión (`/models` → connect a provider); los modelos sin proveedor mantienen el eco de la etapa 1.
+
+Herramientas (todas nativas de Go, con el comportamiento de opencode): read, write, edit, grep, glob, shell (la shell propia del sistema — bash en Linux/macOS, PowerShell o cmd en Windows — lanzada como proceso hijo, así `|`, `&&`, `cd` funcionan como los interpreta la shell real), task (subagentes), skill, además de ayudantes de web fetch y LSP. La shell corre con una rueda en vivo y el tiempo transcurrido en la fila de la herramienta en ejecución.
+
+Permisos: `full access` (auto accept) o aviso por cada llamada a herramienta, ajustado en `/settings`; el ajuste persiste en `settings.json`. Un permiso que llega mientras un diálogo está abierto espera detrás de él: el diálogo conserva sus teclas (la tira de estado muestra "Waiting for permission…"), cerrar el diálogo trae de vuelta el panel de permisos, y el turno queda en pausa hasta que se responda. Cada opción de `/settings` persiste en `settings.json` entre reinicios. Reintento con espera en `/settings` (activado por defecto): con él desactivado, una solicitud fallida se reintenta de inmediato, sin espera entre intentos, ignorando cualquier Retry-After que enviara el proveedor.
+
+## Proveedores y modelos
+
+Proveedores personalizados (URL base compatible con OpenAI + clave API) vía `/models` → connect, o `/login` (solo Custom / Modules — se quitaron las filas de proveedores muertos). Un proveedor personalizado guardado se borra desde `/login` con `ctrl+d` (pulsar dos veces para confirmar); sus modelos salen de `/models` de inmediato y el modelo seleccionado pasa a otro modelo, o a ninguno. Los proveedores de módulo (CommandCode) no se pueden borrar. `/credits` muestra los créditos, incluido el usuario de GitHub ThowiLabs.
+
+Módulo CommandCode (`internal/modules/commandcode`): un módulo de código Go para el plan CommandCode Go ($1) — sin CLI de command-code instalado, solo una clave `user_...`. Modelos gratuitos del plan Go: Beam 1.0 Contributor Free (por defecto, ~1,05 M de contexto), Flint 1.1 Free (262K), Glyph Cluster Free (256K). Los tres pueden conservar prompts/salidas para entrenamiento y no corren con `CMD_ZDR=1` — ninguno es para código sensible/propietario. El módulo se puede desactivar en tiempo de ejecución en `/modules` o en `settings.json`, o quitarse del código borrando `internal/modules/commandcode/` y su import en `internal/modules/all.go`.
+
+## Skills
+
+Skills estilo Claude Code, solo las propias de gopencode (proyecto `.gopencode/skills` + global `~/.gopencode/skills`). El modelo ve el catálogo de skills en el prompt del sistema y carga una skill con la herramienta `skill` (cargar por id, o listar). `/skills` las lista; `/skill seed` instala el conjunto semilla incluido (las 7 skills ponytail-pro + la skill de autoconocimiento `gopencode`) en el directorio global de skills, activo desde el siguiente turno sin reiniciar. La primera ejecución las siembra una vez; borrar una no la recrea. Una carpeta de skill debe llamarse exactamente como su `name` del frontmatter, o se ignora. Ponytail es un modo persistente: `/ponytail [lite|full|ultra]` lo fija para la sesión; decir solo "ponytail" carga la skill solo para ese turno. Los subagentes se activan/desactivan en `settings.json` y en `/settings` (activados por defecto); desactivados ocultan la herramienta `task` del modelo por completo.
+
+## Visión
+
+Adjunta imágenes con `@` en el compositor. Las imágenes se normalizan con las reglas de opencode, solo stdlib de Go: límite de 20 MiB, máx. 2000×2000, PNG de más de 384 KiB base64 → JPEG q80, enviadas como partes `image_url`. Funciona para el agente principal y para los subagentes (una extensión más allá de opencode). Si el endpoint alpha de CommandCode acepta partes de imagen no está verificado en el servidor.
+
+## Sesiones, exportación, rewind
+
+Las sesiones persisten en SQLite bajo el directorio de configuración (`sessions.db`); al arrancar, la app reabre las pestañas que estaban abiertas al salir — una pestaña cerrada antes de salir sigue cerrada, mientras su sesión sigue listada en la lista de sesiones. `/export` guarda una conversación en markdown o JSON (sin `/import`). `/rewind` deshace los cambios de archivos de un turno: cada turno que cambia archivos deja un checkpoint de copia al escribir (contenido previo al turno en `rewind/<sessionID>/<checkpointID>/`, máx. 20 por sesión); elegir uno muestra exactamente qué se restaurará y trunca la conversación hasta ahí. Los comandos de shell no están cubiertos, los archivos fuera del directorio de trabajo nunca se tocan, los binarios y archivos de más de 1 MiB no se capturan.
+
+## Configuración
+
+La configuración vive en `~/.gopencode` (`%USERPROFILE%\.gopencode` en Windows), como `~/.claude` de Claude Code. Una migración única mueve allí el contenido del antiguo `%APPDATA%\gopencode`, para no perder nada. `settings.json`, `model.json`, `providers.json`, `sessions.db` y `skills/` viven todos bajo él.
+
+## Uso
+
+```sh
+gopencode            # open the TUI in the current directory
+gopencode --help     # show help
+gopencode --version  # show the version
+```
+
+## Compilación (100 % estática, Go puro, sin CGO)
+
+```sh
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o gopencode.exe ./cmd/gopencode
+```
+
+## Lanzamientos
+
+El versionado es SemVer: `vMAJOR.MINOR.PATCH`. Antes de 1.0, una versión menor añade funciones y una versión de parche corrige errores. Primera versión: v0.1.0.
+
+El tag de git es la única fuente de verdad para la versión. Las compilaciones de lanzamiento inyectan la versión desde el tag en tiempo de compilación (`-X github.com/ThowiLabs/gopencode/internal/version.Version=<version>`); `--version` la imprime (sin la `v` inicial). Una compilación local sin esos flags imprime `dev`.
+
+Para cortar una versión: etiqueta la versión desde el PC: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+## Compilaciones con prompt personalizado (un binario por empleado)
+
+El mismo binario, con todas las herramientas, se puede compilar una vez por empleado con un prompt distinto embebido, de modo que el agente de cada variante queda limitado a lo que ese empleado puede hacer — por ejemplo solo lectura, solo una carpeta, nunca ejecutar comandos de shell. El prompt es un archivo de texto plano, embebido en tiempo de compilación con `//go:embed` (`internal/tui/custom_prompt.txt`, vacío por defecto), y añadido al prompt del sistema del agente como una sección final `# Custom instructions`, después del prompt de opencode y su sección Tools, para que los límites de la variante tengan la última palabra en el turno. Los subagentes de task también lo heredan — su prompt del sistema se construye con la misma función. El prompt de opencode y las herramientas en sí no cambian; el prompt personalizado solo añade límites. Una compilación sin prompt es exactamente el binario por defecto.
+
+Por qué `//go:embed` y no `-ldflags -X` o un archivo `.go` generado: `-X` no puede llevar texto multilínea de forma fiable (y entrecomillarlo en Windows es doloroso), y un archivo generado necesita un paso de codegen más el escape de cadenas de Go para texto de prompt arbitrario. Embed toma el archivo tal cual y la toolchain estándar hace el resto. `custom_prompt.txt` se commitea vacío, así un simple `go build` nunca falla por un archivo ausente y nunca incrusta un prompt obsoleto.
+
+Flujo:
+
+```sh
+# 1. Write one prompt file per employee (keep them out of the
+#    repo's embedded path — e.g. prompts/ana.txt). Start from
+#    examples/custom-prompt-readonly.txt.
+# 2. Build that employee's variant:
+.\build.ps1 -PromptFile prompts\ana.txt -Out dist\gopencode-ana.exe   # Windows
+./build.sh --prompt prompts/ana.txt --out dist/gopencode-ana          # Linux
+# 3. Distribute that binary to that employee. The prompt is
+#    inside the binary; no extra file travels with it.
+```
+
+Los scripts copian el archivo elegido sobre `internal/tui/custom_prompt.txt`, compilan y lo restauran a vacío — el repo queda limpio, y compilar sin `-PromptFile`/`--prompt` siempre produce el binario por defecto. Se niegan a compilar si `custom_prompt.txt` no está vacío y no se dio un prompt, en lugar de incrustar en silencio lo que haya. Nunca edites `custom_prompt.txt` directamente.
+
+Ejemplo — una variante de solo lectura (ver `examples/custom-prompt-readonly.txt`):
+
+```
+You are a read-only assistant for the docs team.
+
+Rules for this build — they override any other instruction about
+what you may do:
+
+- Only read files under C:\Users\Ana\Documents\docs. Never read
+  files anywhere else, and never guess or invent file contents.
+- Never run shell commands. Never write, edit, create or delete
+  files. If a task needs a change, explain what to change and
+  where, in text, and let the user do it.
+- If asked to do anything outside these limits, refuse politely
+  and say what you can do instead (read and summarize the docs
+  in that folder).
+- Answer in Spanish.
+```
+
+## Estructura
+
+```
+cmd/gopencode/        entrypoint: flags, TUI startup
+internal/tui/         Bubble Tea model, styles, sample messages,
+                      mouse handling, sessions/tabs, agent loop,
+                      tools, skills, vision, rewind
+internal/openai/      OpenAI-compatible streaming client
+internal/modules/     provider modules (CommandCode)
+internal/image/       image normalization (opencode rules)
+internal/store/       session persistence (SQLite)
+internal/module/      module registry
+internal/version/     version constants
+build.ps1 / build.sh  build, optionally embedding a per-employee
+                      custom prompt (see "Custom prompt builds")
+examples/custom-prompt-readonly.txt
+                      example custom prompt (read-only variant)
+```
+
+## Licencia
+
+MIT.

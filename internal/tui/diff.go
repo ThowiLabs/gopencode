@@ -437,6 +437,21 @@ var goKeywords = map[string]bool{
 	"nil": false, "iota": false,
 }
 
+// clampSpan returns line[i:j] with the bounds clamped into
+// [0, len(line)], so a bad span can never panic the highlighter.
+func clampSpan(line string, i, j int) string {
+	if i < 0 {
+		i = 0
+	}
+	if j > len(line) {
+		j = len(line)
+	}
+	if i > j {
+		i = j
+	}
+	return line[i:j]
+}
+
 func isGoIdentStart(r byte) bool {
 	return r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
 }
@@ -476,6 +491,9 @@ func highlightGoLine(line string) []hlSeg {
 			for j < len(line) {
 				if c != '`' && line[j] == '\\' {
 					j += 2
+					if j > len(line) {
+						j = len(line)
+					}
 					continue
 				}
 				if line[j] == c {
@@ -484,7 +502,7 @@ func highlightGoLine(line string) []hlSeg {
 				}
 				j++
 			}
-			push(line[i:j], hlString)
+			push(clampSpan(line, i, j), hlString)
 			i = j
 			continue
 		}
@@ -494,7 +512,7 @@ func highlightGoLine(line string) []hlSeg {
 			for j < len(line) && (isGoIdent(line[j]) || line[j] == '.') {
 				j++
 			}
-			push(line[i:j], hlNumber)
+			push(clampSpan(line, i, j), hlNumber)
 			i = j
 			continue
 		}
@@ -504,7 +522,7 @@ func highlightGoLine(line string) []hlSeg {
 			for j < len(line) && isGoIdent(line[j]) {
 				j++
 			}
-			word := line[i:j]
+			word := clampSpan(line, i, j)
 			if word == "true" || word == "false" || word == "nil" || word == "iota" {
 				push(word, hlNumber)
 			} else if goKeywords[word] {
@@ -547,7 +565,7 @@ func highlightGoLine(line string) []hlSeg {
 				}
 				j++
 			}
-			push(line[i:j], hlPunct)
+			push(clampSpan(line, i, j), hlPunct)
 			i = j
 			// After a receiver, an identifier is the name; a '('
 			// means an anonymous func.
@@ -633,6 +651,9 @@ func highlightLine(line, filetype string) []hlSeg {
 			for j < len(line) {
 				if line[j] == '\\' {
 					j += 2
+					if j > len(line) {
+						j = len(line)
+					}
 					continue
 				}
 				if line[j] == c {
@@ -641,7 +662,7 @@ func highlightLine(line, filetype string) []hlSeg {
 				}
 				j++
 			}
-			push(line[i:j], hlString)
+			push(clampSpan(line, i, j), hlString)
 			i = j
 			continue
 		}
@@ -650,7 +671,7 @@ func highlightLine(line, filetype string) []hlSeg {
 			for j < len(line) && (isGoIdent(line[j]) || line[j] == '.') {
 				j++
 			}
-			push(line[i:j], hlNumber)
+			push(clampSpan(line, i, j), hlNumber)
 			i = j
 			continue
 		}

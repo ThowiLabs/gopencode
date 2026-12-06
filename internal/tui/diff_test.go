@@ -1422,3 +1422,93 @@ func TestDiffWordEmphasisUnicode(t *testing.T) {
 		t.Errorf("unicode emphasized runes = %q, want %q", got, "floatydrift")
 	}
 }
+
+// --- highlightLine: trailing backslash in string ---------------------------
+
+// highlightSegsText joins the segment texts back into the line.
+func highlightSegsText(segs []hlSeg) string {
+	var b strings.Builder
+	for _, s := range segs {
+		b.WriteString(s.text)
+	}
+	return b.String()
+}
+
+// TestHighlightLineTrailingBackslashGeneric is the user's crash:
+// a 28-byte line starting with '"' and ending with '\' panicked
+// with "slice bounds out of range [:29] with length 28" because
+// the string scanner skipped the escape with j += 2 past len(line).
+func TestHighlightLineTrailingBackslashGeneric(t *testing.T) {
+	line := "\"" + strings.Repeat("a", 26) + "\\"
+	if len(line) != 28 {
+		t.Fatalf("fixture line is %d bytes, want 28", len(line))
+	}
+	segs := highlightLine(line, "")
+	if got := highlightSegsText(segs); got != line {
+		t.Errorf("segments join to %q, want %q", got, line)
+	}
+	if len(segs) != 1 || segs[0].fg != hlString {
+		t.Errorf("got %d segments, want one hlString segment covering the whole line", len(segs))
+	}
+}
+
+// TestHighlightGoLineTrailingBackslash is the same panic shape
+// through the Go tokenizer (highlightGoLine).
+func TestHighlightGoLineTrailingBackslash(t *testing.T) {
+	line := "\"" + strings.Repeat("a", 26) + "\\"
+	segs := highlightLine(line, "go")
+	if got := highlightSegsText(segs); got != line {
+		t.Errorf("segments join to %q, want %q", got, line)
+	}
+	if len(segs) != 1 || segs[0].fg != hlString {
+		t.Errorf("got %d segments, want one hlString segment covering the whole line", len(segs))
+	}
+}
+
+// TestHighlightLineTrailingBackslashMidLine: the string starts
+// mid-line and the backslash is still the last byte.
+func TestHighlightLineTrailingBackslashMidLine(t *testing.T) {
+	for _, ft := range []string{"", "go"} {
+		line := "x := \"abc\\"
+		segs := highlightLine(line, ft)
+		if got := highlightSegsText(segs); got != line {
+			t.Errorf("filetype %q: segments join to %q, want %q", ft, got, line)
+		}
+		last := segs[len(segs)-1]
+		if last.fg != hlString || last.text != "\"abc\\" {
+			t.Errorf("filetype %q: last segment = %q (fg %v), want %q as hlString", ft, last.text, last.fg, "\"abc\\")
+		}
+	}
+}
+
+// TestHighlightLineTrailingBackslashMultibyte: multibyte runes
+// inside the string must not shift the byte indices.
+func TestHighlightLineTrailingBackslashMultibyte(t *testing.T) {
+	for _, ft := range []string{"", "go"} {
+		line := "\"subtítulos\\"
+		segs := highlightLine(line, ft)
+		if got := highlightSegsText(segs); got != line {
+			t.Errorf("filetype %q: segments join to %q, want %q", ft, got, line)
+		}
+		if len(segs) != 1 || segs[0].fg != hlString {
+			t.Errorf("filetype %q: got %d segments, want one hlString segment covering the whole line", ft, len(segs))
+		}
+	}
+}
+
+// TestHighlightLineClosedString: normally closed strings, and a
+// string ending in an escaped backslash, still tokenise as one
+// string segment (no behaviour change from the fix).
+func TestHighlightLineClosedString(t *testing.T) {
+	for _, ft := range []string{"", "go"} {
+		for _, line := range []string{"\"abc\"", "\"abc\\\\\""} {
+			segs := highlightLine(line, ft)
+			if got := highlightSegsText(segs); got != line {
+				t.Errorf("filetype %q line %q: segments join to %q", ft, line, got)
+			}
+			if len(segs) != 1 || segs[0].fg != hlString {
+				t.Errorf("filetype %q line %q: got %d segments, want one hlString segment", ft, line, len(segs))
+			}
+		}
+	}
+}

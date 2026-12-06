@@ -418,6 +418,16 @@ func TestAutoCompactionInLoop(t *testing.T) {
 	}
 }
 
+// sseLengthReasoningOnly is an SSE script for a reasoning-only reply cut
+// by the output token limit: reasoning deltas only, no content, then
+// finish_reason "length".
+func sseLengthReasoningOnly(reasoning string) []string {
+	return []string{
+		fmt.Sprintf(`data: {"choices":[{"delta":{"reasoning_content":%q}}]}`, reasoning),
+		`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
+	}
+}
+
 // --- finish_reason "length" --------------------------------------------------
 
 func TestLengthContinuesWithContinuePrompt(t *testing.T) {
@@ -451,6 +461,45 @@ func TestLengthContinuesWithContinuePrompt(t *testing.T) {
 	}
 	if msgs[3].Role != "user" || msgs[3].Content != continueAfterOutputLimit {
 		t.Errorf("continued request message[3] = %+v, want CONTINUE_AFTER_OUTPUT_LIMIT", msgs[3])
+	}
+}
+
+func TestLengthReasoningOnlyDoesNotSendEmptyAssistant(t *testing.T) {
+	// A reasoning-only reply cut by the output token limit must
+	// not send an assistant message without content or
+	// tool_calls on the continuation request: llama.cpp rejects
+	// {"role":"assistant","reasoning_content":"..."} with 400
+	// "Assistant message must contain either 'content' or
+	// 'tool_calls'!". Only the continuation prompt goes out.
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseLengthReasoningOnly("thinking hard...")},
+		scriptedTurn{lines: sseText("Final answer.")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoop(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "ask something"}}, exec)
+	done := findCompactionEvent(events, "done")
+	if done == nil {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	if done.text != "Final answer." {
+		t.Errorf("done text = %q, want the continued reply", done.text)
+	}
+	turns := srv.turnRequests()
+	if len(turns) != 2 {
+		t.Fatalf("server saw %d turn requests, want 2 (truncated + continued)", len(turns))
+	}
+	msgs := turns[1].Messages
+	if len(msgs) != 3 {
+		t.Fatalf("continued request has %d messages, want 3 (system + user + continue prompt)", len(msgs))
+	}
+	for _, m := range msgs {
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+			t.Errorf("continued request sends assistant message without content or tool_calls: %+v", m)
+		}
+	}
+	if msgs[2].Role != "user" || msgs[2].Content != continueAfterOutputLimit {
+		t.Errorf("continued request message[2] = %+v, want CONTINUE_AFTER_OUTPUT_LIMIT", msgs[2])
 	}
 }
 

@@ -878,7 +878,18 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				emit(agentEvent{kind: "error", err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
 				return
 			}
-			messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ReasoningContent: resp.ReasoningContent, ReasoningField: resp.ReasoningField, ReasoningDetails: resp.ReasoningDetails, ReasoningOpaque: resp.ReasoningOpaque})
+			// A reasoning-only reply (no text, no tool calls)
+			// has nothing to continue from: its assistant
+			// message must NOT go back into the history — an
+			// assistant message without content or tool_calls
+			// (only reasoning) is rejected by llama.cpp with
+			// 400 "Assistant message must contain either
+			// 'content' or 'tool_calls'!". Only the
+			// continuation prompt goes out; the model
+			// re-reasons from scratch on the next round.
+			if strings.TrimSpace(resp.Text) != "" {
+				messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ReasoningContent: resp.ReasoningContent, ReasoningField: resp.ReasoningField, ReasoningDetails: resp.ReasoningDetails, ReasoningOpaque: resp.ReasoningOpaque})
+			}
 			messages = append(messages, openai.Message{Role: "user", Content: continueAfterOutputLimit})
 			roundCancel()
 			emit(agentEvent{kind: "continued"})

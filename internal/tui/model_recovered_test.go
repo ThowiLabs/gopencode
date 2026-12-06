@@ -106,21 +106,6 @@ func backupModelPrefsFile(t *testing.T) func() {
 	}
 }
 
-// backupSessionStateFile does the same for state.json (session scope).
-func backupSessionStateFile(t *testing.T) func() {
-	t.Helper()
-	path := sessionStateFile()
-	orig, err := os.ReadFile(path)
-	existed := err == nil
-	return func() {
-		if existed {
-			_ = os.WriteFile(path, orig, 0o644)
-		} else {
-			_ = os.Remove(path)
-		}
-	}
-}
-
 // resetPrefs isolates the model from the ambient model.json: the
 // favorite tests start from zero favorites.
 func resetPrefs(m Model) Model {
@@ -1006,46 +991,22 @@ func TestModelsCtrlAOpensAuth(t *testing.T) {
 	viewHas(t, view, "Connect an integration", "Custom", "Modules", "Command Code")
 }
 
-func TestSessionScopeToggle(t *testing.T) {
-	restore := backupSessionStateFile(t)
-	defer restore()
+func TestSessionDialogAlwaysPerDirectory(t *testing.T) {
 	m := openSessionsDialog(t, twoSessions(t))
-	initial := m.sessAll
-	// The footer names the other scope ("all projects" while
-	// showing this directory's sessions).
 	d := m.currentDialog()
-	if d == nil || len(d.footer.left) == 0 {
-		t.Fatal("session dialog has no footer")
+	if d == nil {
+		t.Fatal("no session dialog")
 	}
-	wantHint := "all projects"
-	if initial {
-		wantHint = "current directory"
+	if !strings.HasPrefix(d.title, "Search sessions in ") {
+		t.Errorf("title = %q, want \"Search sessions in <project>\"", d.title)
 	}
-	if d.footer.left[0].text != wantHint {
-		t.Errorf("scope hint = %q, want %q", d.footer.left[0].text, wantHint)
+	if len(d.footer.left) != 0 {
+		t.Errorf("footer left = %+v, want none (no scope toggle)", d.footer.left)
 	}
+	// ctrl+a no longer toggles anything in the session list.
 	m = press(t, m, tea.KeyCtrlA)
-	if m.sessAll == initial {
-		t.Error("ctrl+a must toggle the session scope")
-	}
-	d = m.currentDialog()
-	if d.title != "Search sessions" {
-		t.Errorf("title = %q after toggling to all projects, want %q", d.title, "Search sessions")
-	}
-	if d.footer.left[0].text != "current directory" {
-		t.Errorf("scope hint = %q, want %q", d.footer.left[0].text, "current directory")
-	}
-	// The choice persists in state.json.
-	if got := loadSessionScope(); got != m.sessAll {
-		t.Errorf("saved scope = %v, want %v", got, m.sessAll)
-	}
-	// Toggling back restores the first scope and title.
-	m = press(t, m, tea.KeyCtrlA)
-	if m.sessAll != initial {
-		t.Error("second ctrl+a must restore the initial scope")
-	}
-	if !strings.HasPrefix(m.currentDialog().title, "Search sessions in ") {
-		t.Errorf("title = %q after toggling back, want \"Search sessions in <project>\"", m.currentDialog().title)
+	if m.currentDialog() == nil || !strings.HasPrefix(m.currentDialog().title, "Search sessions in ") {
+		t.Errorf("title after ctrl+a = %q, want the per-directory title", m.currentDialog().title)
 	}
 }
 

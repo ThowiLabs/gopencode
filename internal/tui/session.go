@@ -30,10 +30,9 @@ type Session struct {
 	inbox []inboxItem
 	// dir is the working directory the session belongs to: the
 	// model's cwd when the session was first saved (persist.go).
-	// Startup restores only the tabs of the current directory
-	// (Tabs Scope "current directory", the default); "" means
-	// recorded before directories were stored, and matches any
-	// directory until the session is re-saved.
+	// Startup restores only the tabs of the current directory;
+	// "" means recorded before directories were stored, and
+	// never matches on startup.
 	dir string
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting

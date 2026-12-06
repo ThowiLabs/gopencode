@@ -37,7 +37,6 @@ plataformas. En Windows es `%USERPROFILE%\.gopencode`
 | ---- | ------ |
 | `~/.gopencode/settings.json` | Ajustes avanzados (ver abajo) |
 | `~/.gopencode/model.json` | Modelos favoritos, recientes y el modelo seleccionado |
-| `~/.gopencode/state.json` | Estado de la UI (`allProjects`: el ámbito de la lista de sesiones) |
 | `~/.gopencode/providers.json` | Proveedores personalizados guardados |
 | `~/.gopencode/modulekeys.json` | Claves pegadas de módulos (p. ej. CommandCode), archivo 0600 |
 | `~/.gopencode/sessions.db` | Sesiones persistidas (SQLite) |

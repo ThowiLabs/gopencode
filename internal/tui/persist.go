@@ -32,13 +32,12 @@ import (
 //     only the tabs that were still open — a tab closed before
 //     quitting stays closed. closeSession records the list too,
 //     so a crash after closing does not resurrect the tab either.
-//     The restore is scoped to the launch directory (Tabs Scope
-//     "current directory", the default): each stored session
-//     records the directory it was saved from, and startup
-//     reopens only that directory's tabs, or a fresh tab when
-//     the directory has none. A session with no recorded
-//     directory (stored before directories were recorded) is
-//     never auto-restored.
+//     The restore is always scoped to the launch directory:
+//     each stored session records the directory it was saved
+//     from, and startup reopens only that directory's tabs, or
+//     a fresh tab when the directory has none. A session with no
+//     recorded directory (stored before directories were
+//     recorded) is never auto-restored.
 //   - Recently closed tabs (m.closed): they are NOT persisted;
 //     reopening one re-saves it under its durable id, which is
 //     still in the database (close only drops the tab, delete
@@ -51,8 +50,8 @@ import (
 
 // DefaultSessionsDBPath is the sessions database path:
 // ~/.gopencode/sessions.db (%USERPROFILE%\.gopencode\
-// sessions.db on Windows), next to model.json / providers.json /
-// state.json (configDir in configdir.go). "" when no config dir exists.
+// sessions.db on Windows), next to model.json / providers.json
+// (configDir in configdir.go). "" when no config dir exists.
 func DefaultSessionsDBPath() string {
 	if d := configDir(); d != "" {
 		return filepath.Join(d, "sessions.db")
@@ -194,23 +193,22 @@ func (m *Model) openSessionStore(path string) {
 // session that fails to load is skipped, never fatal. With
 // nothing stored, the fresh "New session" tab from New stays.
 //
-// Tabs are per directory (the Tabs Scope "current directory",
-// the default): only sessions that belong to the launch
-// directory come back, so launching from another project does
-// not reopen the last conversation globally — it reopens that
-// project's own tabs, or a fresh tab when the project has none.
-// With Tabs Scope "global" the restore is unscoped, as before.
+// Tabs are always per directory: only sessions that belong to
+// the launch directory come back, so launching from another
+// project does not reopen the last conversation globally — it
+// reopens that project's own tabs, or a fresh tab when the
+// project has none. There is no setting that changes this.
 // A session with no recorded directory (stored before directories
 // were recorded) is never auto-restored: it belongs to no
 // directory, so a directory with no tagged session starts a
 // clean chat even when legacy rows exist. The row stays in the
-// store and comes back with Tabs Scope "global".
+// store, untouched.
 func (m *Model) loadPersistedSessions() {
 	list, err := ListPersistedSessions(m.sessionStore)
 	if err != nil || len(list) == 0 {
 		return
 	}
-	if openIDs, activeID, ok := loadOpenTabsFor(m.cwd, m.sessAll); ok {
+	if openIDs, activeID, ok := loadOpenTabsFor(m.cwd); ok {
 		byID := map[string]store.SessionSummary{}
 		for _, s := range list {
 			byID[s.ID] = s
@@ -221,7 +219,7 @@ func (m *Model) loadPersistedSessions() {
 			if !exists || sum.MessageCount == 0 {
 				continue
 			}
-			if m.sessAll || sessionDirMatches(sum.Directory, m.cwd) {
+			if sessionDirMatches(sum.Directory, m.cwd) {
 				s, err := LoadPersistedSession(m.sessionStore, id)
 				if err != nil {
 					continue
@@ -262,7 +260,7 @@ func (m *Model) loadPersistedSessions() {
 		if list[i].MessageCount == 0 {
 			continue
 		}
-		if !m.sessAll && !sessionDirMatches(list[i].Directory, m.cwd) {
+		if !sessionDirMatches(list[i].Directory, m.cwd) {
 			continue
 		}
 		s, err := LoadPersistedSession(m.sessionStore, list[i].ID)
@@ -287,9 +285,7 @@ func (m *Model) loadPersistedSessions() {
 // with no recorded directory (stored before directories were
 // recorded) belongs to no directory, so it is never auto-restored
 // on startup — otherwise one legacy chat would reopen in every
-// directory. The row stays in the store: Tabs Scope "global"
-// restores it, and the first save after that records the
-// directory.
+// directory. The row stays in the store, untouched.
 func sessionDirMatches(dir, cwd string) bool {
 	if dir == "" {
 		return false

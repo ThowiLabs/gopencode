@@ -259,8 +259,8 @@ func (m *Model) currentDialog() *listDialog {
 		// row, section "Today", one row per session (ocd's
 		// display_title: the custom title when renamed, else
 		// "New session - <ISO created>") with ▪ on the active
-		// one, footer "all projects ctrl+a" / "delete ctrl+d
-		// rename ctrl+r". Sessions are listed most recent first.
+		// one, footer "delete ctrl+d rename ctrl+r". Sessions
+		// are listed most recent first.
 		// Only sessions with content are listed (ocd only
 		// persists a session once it has a message); with none,
 		// the dialog says "No sessions available".
@@ -293,21 +293,14 @@ func (m *Model) currentDialog() *listDialog {
 			}
 			rows = append(rows, row)
 		}
-		// The scope hint names the other scope (ocd's
-		// refresh_session_list: "current directory" while
-		// showing all projects, "all projects" otherwise); the
-		// title drops "in <project>" when showing all projects.
-		scopeHint := "all projects"
+		// The list is always this directory's sessions: the
+		// title names the project, and there is no scope to
+		// toggle (startup restores only this directory).
 		title := "Search sessions in " + filepath.Base(m.cwd)
-		if m.sessAll {
-			scopeHint = "current directory"
-			title = "Search sessions"
-		}
 		d := &listDialog{
 			title: title, headerRight: "esc", indent: 4,
 			width: 88, preFiltered: q != "",
 			footer: &dialogFooter{
-				left: []footerPart{{text: scopeHint}, {text: " ctrl+a", muted: true}},
 				// ocd joins footer hint groups with pad(2): the
 				// gap between "ctrl+d" and "rename" is 3 spaces
 				// (2 pad + the group's leading space). With no
@@ -895,13 +888,6 @@ func (m *Model) runAction(action string) tea.Cmd {
 				// the next restart restored the default.
 				saveBaseSetting(s.section, s.title, s.values[s.idx])
 			}
-			// The Tabs Scope row is the session scope: it
-			// drives the same flag the session list toggles
-			// (state.json), so the two never disagree.
-			if s.section == "Tabs" && s.title == "Scope" {
-				m.sessAll = s.values[s.idx] == "global"
-				saveSessionScope(m.sessAll)
-			}
 			// The Mouse setting takes effect immediately: capture
 			// or release the mouse (ocd re-reads the setting when
 			// it changes). EnableMouseAllMotion/DisableMouse are
@@ -1031,27 +1017,6 @@ func (m *Model) toggleModelFavorite() {
 	}
 	m.prefs.setFavorite(k, !m.prefs.isFavorite(k))
 	m.prefs.save()
-}
-
-// toggleSessionScope switches the session list between the current
-// directory's sessions and all projects (ocd's key:ctrl+a,
-// toggle_session_scope); the footer hint flips to name the other
-// scope and the choice persists in state.json.
-func (m *Model) toggleSessionScope() {
-	m.sessAll = !m.sessAll
-	saveSessionScope(m.sessAll)
-	// The Tabs Scope row in /settings shows the same flag: keep
-	// it in sync so the dialog never shows the other scope.
-	for i := range m.settings {
-		if m.settings[i].section == "Tabs" && m.settings[i].title == "Scope" {
-			for j, v := range m.settings[i].values {
-				if (m.sessAll && v == "global") || (!m.sessAll && v == "current directory") {
-					m.settings[i].idx = j
-					break
-				}
-			}
-		}
-	}
 }
 
 // providerDeleteKey handles ctrl+d in the /login list (the

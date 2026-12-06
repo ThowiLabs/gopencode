@@ -746,7 +746,6 @@ func defaultSettings() []setting {
 		{"Session", "Permissions", []string{"prompt", "auto accept"}, 0, "Whether permission requests ask you or auto accept"},
 		{"Session", "Retry backoff", []string{"on", "off"}, 0, "Whether failed requests wait with increasing delays before retrying; off retries at once with no wait, ignoring Retry-After"},
 		{"Tabs", "Mode", []string{"off", "on", "auto"}, 2, "Whether sessions open in tabs"},
-		{"Tabs", "Scope", []string{"current directory", "global"}, 0, "Whether tabs are per directory or shared everywhere"},
 		{"Tabs", "Layout", []string{"horizontal", "vertical"}, 0, "Whether tabs run along the top or down the side"},
 		{"Tabs", "Indicators", []string{"status icons", "always show numbers"}, 0, "Whether tabs show status icons or always numbers"},
 		{"Diffs", "Layout", []string{"auto", "split", "unified"}, 0, "Whether diffs are side by side or in one column"},
@@ -815,9 +814,8 @@ func (m *Model) syncSettingsPermissionsRow() {
 // base rows applied (prefs.go): a saved value wins when it is one
 // of the row's cycle values, anything else keeps the default. The
 // Permissions row comes from permissionsMode, not the generic
-// map, and the Tabs Scope row from the session scope in
-// state.json — those files are each row's source of truth, so a
-// hand-edited generic entry cannot disagree with them.
+// map — that file is the row's source of truth, so a hand-edited
+// generic entry cannot disagree with it.
 func defaultSettingsLoaded() []setting {
 	settings := defaultSettings()
 	saved := loadBaseSettings()
@@ -835,18 +833,6 @@ func defaultSettingsLoaded() []setting {
 		if settings[i].section == "Session" && settings[i].title == "Permissions" {
 			for j, v := range settings[i].values {
 				if v == settingsPermissionsValue(loadPermissionsMode()) {
-					settings[i].idx = j
-					break
-				}
-			}
-		}
-		if settings[i].section == "Tabs" && settings[i].title == "Scope" {
-			want := "current directory"
-			if loadSessionScope() {
-				want = "global"
-			}
-			for j, v := range settings[i].values {
-				if v == want {
 					settings[i].idx = j
 					break
 				}

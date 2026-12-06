@@ -32,9 +32,8 @@ func baseSettingValue(m Model, section, title string) string {
 }
 
 // valueRows are the base /settings rows with a cycle value,
-// except Permissions (its own "permissionsMode" key) and Tabs
-// Scope (state.json is its source of truth) — those two are
-// covered by their own tests below.
+// except Permissions (its own "permissionsMode" key) — that one
+// is covered by its own test below.
 func valueRows() []setting {
 	var out []setting
 	for _, s := range defaultSettings() {
@@ -42,9 +41,6 @@ func valueRows() []setting {
 			continue
 		}
 		if s.section == "Session" && s.title == "Permissions" {
-			continue
-		}
-		if s.section == "Tabs" && s.title == "Scope" {
 			continue
 		}
 		out = append(out, s)
@@ -155,18 +151,12 @@ func TestBaseSettingsCyclePersistsAcrossRestart(t *testing.T) {
 		if key == "Session/Permissions" {
 			continue // own key, checked below
 		}
-		if key == "Tabs/Scope" {
-			continue // state.json, checked below
-		}
 		if loaded[key] != v {
 			t.Errorf("settings.json %s = %q, want %q", key, loaded[key], v)
 		}
 	}
 	if got := loadPermissionsMode(); got != permFull {
 		t.Errorf("permissionsMode on disk = %q, want %q", got, permFull)
-	}
-	if got := loadSessionScope(); !got {
-		t.Error("session scope on disk = current directory, want global after cycling Scope")
 	}
 	// A fresh model (restart) shows every cycled value.
 	m2 := New("/tmp/gopencode-work")
@@ -187,9 +177,6 @@ func TestBaseSettingsCyclePersistsAcrossRestart(t *testing.T) {
 	// Thinking "show" survived: the renderer sees it.
 	if !m2.thinkingShown() {
 		t.Error("thinkingShown() = false after restart, want true (Thinking cycled to show)")
-	}
-	if !m2.sessAll {
-		t.Error("sessAll = false after restart, want true (Scope cycled to global)")
 	}
 	if m2.permMode != permFull {
 		t.Errorf("permMode = %q after restart, want %q", m2.permMode, permFull)

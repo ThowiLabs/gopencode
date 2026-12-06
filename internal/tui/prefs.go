@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -18,9 +17,6 @@ import (
 //   - gopencode adds "selected" (the last model the user picked
 //     in /models), restored on startup so the active model
 //     survives closing and reopening.
-//   - the session-list scope ("all projects") lives in ocd's keyed
-//     store "session-list" ({"allProjects": bool}); gopencode keeps
-//     it in state.json next to model.json.
 //
 // A damaged or missing file behaves like an empty one (ocd's
 // ModelPrefs::load falls back to json!({})); the UI never breaks.
@@ -39,13 +35,6 @@ func (k modelKey) String() string { return k.Provider + "/" + k.Model }
 func modelPrefsFile() string {
 	if d := configDir(); d != "" {
 		return filepath.Join(d, "model.json")
-	}
-	return ""
-}
-
-func sessionStateFile() string {
-	if d := configDir(); d != "" {
-		return filepath.Join(d, "state.json")
 	}
 	return ""
 }
@@ -185,22 +174,6 @@ func (p *modelPrefs) pruneUnknownProviders(providers []customProvider) bool {
 		changed = true
 	}
 	return changed
-}
-
-// loadSessionScope reads the "all projects" scope flag (default:
-// current directory, matching gopencode's Tabs Scope setting).
-func loadSessionScope() bool {
-	data, err := os.ReadFile(sessionStateFile())
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		AllProjects bool `json:"allProjects"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return false
-	}
-	return doc.AllProjects
 }
 
 // --- advanced settings (gopencode-only) ------------------------------------
@@ -785,48 +758,14 @@ func parseOpenTabsEntry(entry map[string]any) (tabs []string, active string, ok 
 }
 
 // loadOpenTabsFor reads the open-tab record for a launch
-// directory (tabs, active, present). With all=true (Tabs Scope
-// "global") every directory's tabs come back merged, in
-// directory-key order, with no active tab (the caller then
-// activates the most recently updated one). present is false
-// when no record exists for the directory.
-func loadOpenTabsFor(cwd string, all bool) (tabs []string, active string, present bool) {
+// directory (tabs, active, present). Only that directory's
+// entry comes back; present is false when no record exists
+// for the directory.
+func loadOpenTabsFor(cwd string) (tabs []string, active string, present bool) {
 	doc := loadAdvancedSettingsDoc()
 	section, ok := doc["openTabs"].(map[string]any)
 	if !ok {
 		return nil, "", false
-	}
-	if all {
-		seen := map[string]bool{}
-		add := func(entry map[string]any) {
-			ts, _, ok := parseOpenTabsEntry(entry)
-			if !ok {
-				return
-			}
-			for _, id := range ts {
-				if !seen[id] {
-					seen[id] = true
-					tabs = append(tabs, id)
-				}
-			}
-		}
-		add(section) // the flat record, when present
-		if dirs, ok := section["dirs"].(map[string]any); ok {
-			keys := make([]string, 0, len(dirs))
-			for k := range dirs {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				if entry, ok := dirs[k].(map[string]any); ok {
-					add(entry)
-				}
-			}
-		}
-		if tabs == nil {
-			return nil, "", false
-		}
-		return tabs, "", true
 	}
 	if dirs, ok := section["dirs"].(map[string]any); ok {
 		if entry, ok := dirs[filepath.Clean(cwd)].(map[string]any); ok {
@@ -878,23 +817,4 @@ func saveOpenTabsForDir(dir string, tabs []string, active string) {
 	section["dirs"] = dirs
 	doc["openTabs"] = section
 	saveAdvancedSettingsDoc(doc)
-}
-
-func saveSessionScope(all bool) {
-	path := sessionStateFile()
-	if path == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	data, err := json.MarshalIndent(map[string]any{"allProjects": all}, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
 }

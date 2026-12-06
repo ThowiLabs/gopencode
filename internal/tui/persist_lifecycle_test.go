@@ -17,6 +17,19 @@ func isolateConfig(t *testing.T) {
 	isolateConfigDir(t)
 }
 
+// writeAllProjectsFlag writes a stale state.json as an older
+// build would have (its Tabs Scope "global"): startup must
+// ignore it — the restore is always per directory.
+func writeAllProjectsFlag(t *testing.T) {
+	t.Helper()
+	if err := os.MkdirAll(configDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir(), "state.json"), []byte("{\"allProjects\": true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestNewDoesNotOpenStore: the plain constructor stays in-memory
 // only — no store, no warning — so the existing tests never touch
 // the disk and the stage-1 skeleton stays visual-only.
@@ -519,8 +532,7 @@ func TestStartupLegacyRestoreScopedToDirectory(t *testing.T) {
 // recorded has no directory, and the old flat open-tab record
 // lists it — launching from two directories must NOT show the
 // same legacy chat in both, but a clean chat in each. The legacy
-// row stays in the store, and Tabs Scope "global" still restores
-// it.
+// row stays in the store; no setting restores it.
 func TestStartupLegacyUntaggedSessionsNotRestored(t *testing.T) {
 	isolateConfig(t)
 	dirA := t.TempDir()
@@ -551,12 +563,17 @@ func TestStartupLegacyUntaggedSessionsNotRestored(t *testing.T) {
 		m.SaveSessions()
 	}
 
-	// Tabs Scope "global" still restores the legacy session.
-	saveSessionScope(true)
+	// A stale state.json saying allProjects (an older build's
+	// Tabs Scope "global") changes nothing: the legacy session
+	// is still never auto-restored.
+	writeAllProjectsFlag(t)
 	m := NewWithPersistence(dirA, path)
 	defer m.SaveSessions()
-	if len(m.sessions) != 1 || m.sessions[0].title != "Legacy chat" {
-		t.Fatalf("tabs with global scope = %+v, want only the legacy chat", m.sessions)
+	if len(m.sessions) != 1 || m.sessions[0].title != "New session" {
+		t.Fatalf("tabs with allProjects = %+v, want the single fresh tab", m.sessions)
+	}
+	if len(m.sessions[0].messages) != 0 {
+		t.Fatalf("fresh tab with allProjects has %d messages, want 0", len(m.sessions[0].messages))
 	}
 
 	// The legacy row is still in the store, not deleted.
@@ -650,10 +667,12 @@ func TestStartupFreshTabWhenDirectoryHasNoSession(t *testing.T) {
 	}
 }
 
-// TestStartupGlobalScopeRestoresAllDirectories: with Tabs
-// Scope "global", startup restores every open tab as before,
-// regardless of directory.
-func TestStartupGlobalScopeRestoresAllDirectories(t *testing.T) {
+// TestStartupAllProjectsFlagRestoresOnlyCurrentDirectory: a
+// stale state.json saying allProjects (an older build's Tabs
+// Scope "global") must NOT widen the restore — launching from
+// A restores only A's tab, even though the open-tab record
+// lists B's too.
+func TestStartupAllProjectsFlagRestoresOnlyCurrentDirectory(t *testing.T) {
 	isolateConfig(t)
 	dirA := t.TempDir()
 	dirB := t.TempDir()
@@ -677,18 +696,15 @@ func TestStartupGlobalScopeRestoresAllDirectories(t *testing.T) {
 	}
 	st.Close()
 	saveOpenTabs([]string{a.id, b.id}, b.id)
-	saveSessionScope(true)
+	writeAllProjectsFlag(t)
 
 	m := NewWithPersistence(dirA, path)
 	defer m.SaveSessions()
-	if len(m.sessions) != 2 {
-		t.Fatalf("tabs with global scope = %d, want 2", len(m.sessions))
+	if len(m.sessions) != 1 || m.sessions[0].title != "In A" {
+		t.Fatalf("tabs with allProjects = %+v, want only In A", m.sessions)
 	}
-	if m.sessions[0].title != "In A" || m.sessions[1].title != "In B" {
-		t.Fatalf("tabs = %q, %q, want In A then In B", m.sessions[0].title, m.sessions[1].title)
-	}
-	if m.active != 1 {
-		t.Errorf("active = %d, want 1 (the recorded active tab)", m.active)
+	if m.active != 0 {
+		t.Errorf("active = %d, want 0 (only A's tab restored)", m.active)
 	}
 }
 

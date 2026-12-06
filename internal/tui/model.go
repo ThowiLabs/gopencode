@@ -158,7 +158,6 @@ type Model struct {
 	// moduleLogin is a Studio browser login in flight
 	// (module_login.go): the callback server, or nil.
 	moduleLogin *moduleBrowserLoginState
-	sessAll     bool // session list scope: all projects (state.json)
 	// modelsPriority is the favorite snapshot taken when the
 	// models dialog opened (ocd sorts by it; toggling a favorite
 	// inside the dialog does not reorder the list).
@@ -444,7 +443,6 @@ func New(cwd string) Model {
 		permMode:     loadPermissionsMode(),
 		prefs:        loadModelPrefs(),
 		providers:    loadCustomProviders(),
-		sessAll:      loadSessionScope(),
 		bgJobs:       newBackgroundRegistry(),
 	}
 	// The plugin slash commands (skill_commands.go) for this
@@ -1156,9 +1154,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// list, Enter activates, Esc closes. The footer
 			// shortcuts work too (ocd keymap defs): ctrl+f
 			// favorites a model, ctrl+a opens the provider
-			// list / toggles the session scope, ctrl+d arms a
-			// session delete (or a provider delete in /login),
-			// ctrl+r renames a session.
+			// list, ctrl+d arms a session delete (or a
+			// provider delete in /login), ctrl+r renames a
+			// session.
 			switch msg.String() {
 			case "esc":
 				// Esc on the advanced screen goes back to the
@@ -1227,8 +1225,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// provider list (the "Connect an
 					// integration" dialog).
 					m.openDialog(dialogAuth)
-				case dialogSessions:
-					m.toggleSessionScope()
 				}
 				return m, nil
 			case "ctrl+d":

@@ -7,6 +7,10 @@ Go only — no Node, no TypeScript, no Bun, no C compiler, no MSVC.
 One static binary (`CGO_ENABLED=0`), no background server, no extra
 console windows on Windows.
 
+Independent project, not associated with opencode. It does not share
+opencode's login or free models; it is an independent reimplementation
+that takes the best of opencode's design.
+
 ![gopencode home screen](assets/screenshots/gopencode.png)
 
 ## What it is

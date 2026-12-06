@@ -6,6 +6,8 @@ Un agente de código para la terminal en Go puro, un clon 1:1 de la TUI de ocd/o
 Solo Go — sin Node, sin TypeScript, sin Bun, sin compilador de C, sin MSVC.
 Un solo binario estático (`CGO_ENABLED=0`), sin servidor en segundo plano, sin ventanas de consola extra en Windows.
 
+Proyecto independiente, no asociado con opencode. No comparte el login ni los modelos gratuitos de opencode; es una reimplementación independiente que toma lo mejor del diseño de opencode.
+
 ![pantalla principal de gopencode](assets/screenshots/gopencode.png)
 
 ## Qué es

@@ -210,8 +210,10 @@ func TestCommandCodeLoopToolRound(t *testing.T) {
 
 func TestCommandCodeLoopIncompleteToolCall(t *testing.T) {
 	// The model starts a read call and never finishes its
-	// arguments: the call is never executed and the turn ends
-	// with the input-incomplete error.
+	// arguments: the call is never executed, and the turn does
+	// NOT end — the incomplete call goes back as an error tool
+	// result, and the model reissues the call with complete
+	// arguments on the next round.
 	srv := newFakeAlphaTurnServer(t,
 		[]string{
 			`{"type":"tool-input-start","id":"call_1","toolName":"read"}`,
@@ -219,29 +221,59 @@ func TestCommandCodeLoopIncompleteToolCall(t *testing.T) {
 			`{"type":"tool-input-end","id":"call_1","toolName":"read"}`,
 			`{"type":"finish-step","finishReason":"tool-calls"}`,
 		},
+		[]string{
+			`{"type":"tool-input-start","id":"call_2","toolName":"read"}`,
+			`{"type":"tool-input-delta","id":"call_2","delta":"{\"path\":\"notes.txt\"}"}`,
+			`{"type":"tool-input-end","id":"call_2","toolName":"read"}`,
+			`{"type":"finish-step","finishReason":"tool-calls"}`,
+		},
+		[]string{
+			`{"type":"text-delta","id":"txt-0","text":"The notes say hello."}`,
+			`{"type":"finish-step","finishReason":"stop"}`,
+		},
 	)
 	events := runCommandCodeLoop(t, commandCodeTransport(t, srv),
 		[]openai.Message{{Role: "user", Content: "read notes.txt"}})
-	var kinds []string
-	var errEv *agentEvent
+	var done *agentEvent
 	for i := range events {
-		kinds = append(kinds, events[i].kind)
 		if events[i].kind == "error" {
-			errEv = &events[i]
+			t.Fatalf("events = %+v, want no error event (the turn retries)", events)
+		}
+		if events[i].kind == "done" {
+			done = &events[i]
 		}
 	}
-	for _, k := range kinds {
-		if k == "toolCall" || k == "toolResult" || k == "done" {
-			t.Fatalf("event kinds = %v, want no tool execution and no done event", kinds)
+	if done == nil || done.text != "The notes say hello." {
+		t.Fatalf("done event = %+v, want the final text", done)
+	}
+	if len(srv.requests()) != 3 {
+		t.Fatalf("server saw %d requests, want 3 (truncated round + reissue + final)", len(srv.requests()))
+	}
+	toolResults := func(req map[string]any) []string {
+		params, _ := req["params"].(map[string]any)
+		msgs, _ := params["messages"].([]any)
+		var out []string
+		for _, raw := range msgs {
+			msg, _ := raw.(map[string]any)
+			if msg["role"] != "tool" {
+				continue
+			}
+			for _, part := range msg["content"].([]any) {
+				p, _ := part.(map[string]any)
+				if p["type"] == "tool-result" {
+					res, _ := p["output"].(map[string]any)
+					out = append(out, res["value"].(string))
+				}
+			}
 		}
+		return out
 	}
-	if errEv == nil || !strings.Contains(errEv.err.Error(), "tool.input-incomplete") {
-		t.Fatalf("error event = %+v, want the input-incomplete error", errEv)
+	joined := strings.Join(toolResults(srv.requests()[1]), "\n")
+	if !strings.Contains(joined, "tool.input-incomplete") || !strings.Contains(joined, "read (call_1)") {
+		t.Fatalf("second request tool results = %q, want the tool.input-incomplete error for the read call (call_1)", joined)
 	}
-	if !strings.Contains(errEv.err.Error(), "read (call_1)") {
-		t.Fatalf("error = %v, want the call named", errEv.err)
-	}
-	if len(srv.requests()) != 1 {
-		t.Fatalf("server saw %d requests, want 1 (no retry of an incomplete call)", len(srv.requests()))
+	joined = strings.Join(toolResults(srv.requests()[2]), "\n")
+	if !strings.Contains(joined, "hello from notes") {
+		t.Fatalf("third request tool results = %q, want the reissued read call's output", joined)
 	}
 }

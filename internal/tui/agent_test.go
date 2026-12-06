@@ -1809,16 +1809,21 @@ func TestLoopParallelToolResultsArriveAsEachFinishes(t *testing.T) {
 	}
 }
 
-// TestLoopTruncatedToolCallErrorsWithoutExecuting: the stream ends
+// TestLoopTruncatedToolCallRetriesWithoutExecuting: the stream ends
 // with a finish reason and [DONE] but the tool call's arguments
-// are truncated JSON. Nothing runs, the turn ends with an error
-// naming tool.input-incomplete, and there is no second request
-// (no retry of the call, no invented arguments).
-func TestLoopTruncatedToolCallErrorsWithoutExecuting(t *testing.T) {
+// are truncated JSON. Nothing runs for the truncated call, and
+// the turn does NOT end: the incomplete call goes back as an
+// error tool result, and the model answers with plain text on
+// the second request instead of the turn dying.
+func TestLoopTruncatedToolCallRetriesWithoutExecuting(t *testing.T) {
 	srv := newFakeChatServer(t,
 		[]string{
 			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"READ"}}]}}]}`,
 			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		},
+		[]string{
+			`data: {"choices":[{"delta":{"content":"The README says hello."}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
 		},
 	)
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
@@ -1829,77 +1834,154 @@ func TestLoopTruncatedToolCallErrorsWithoutExecuting(t *testing.T) {
 		t.Fatalf("executor ran %d calls for truncated arguments, want 0", len(exec.recorded()))
 	}
 	var kinds []string
-	var errEv *agentEvent
+	var done *agentEvent
 	for i := range events {
 		kinds = append(kinds, events[i].kind)
 		if events[i].kind == "error" {
-			errEv = &events[i]
+			t.Fatalf("event kinds = %v, want no error event (the turn retries)", kinds)
+		}
+		if events[i].kind == "done" {
+			done = &events[i]
 		}
 	}
-	if fmt.Sprint(kinds) != fmt.Sprint([]string{"toolCallPending", "error"}) {
-		t.Fatalf("event kinds = %v, want the pending row and then a single error event", kinds)
+	wantKinds := []string{"toolCallPending", "toolResult", "continued", "delta", "done"}
+	if fmt.Sprint(kinds) != fmt.Sprint(wantKinds) {
+		t.Fatalf("event kinds = %v, want %v", kinds, wantKinds)
 	}
-	if errEv == nil || !strings.Contains(errEv.err.Error(), "tool.input-incomplete") {
-		t.Fatalf("error event = %+v, want tool.input-incomplete", errEv)
+	if done == nil || done.text != "The README says hello." {
+		t.Fatalf("done event = %+v, want the final text", done)
 	}
-	if !strings.Contains(errEv.err.Error(), "read") || !strings.Contains(errEv.err.Error(), "call_1") {
-		t.Errorf("error = %q, want it to name the read call (call_1)", errEv.err.Error())
+	reqs := srv.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("server saw %d requests, want 2 (truncated round + retry)", len(reqs))
 	}
-	if got := len(srv.requests()); got != 1 {
-		t.Errorf("server saw %d requests, want 1 (no second round after an incomplete call)", got)
+	second := reqs[1].Messages
+	// system, user, assistant-with-partial-tool-call, tool error.
+	if len(second) != 4 {
+		t.Fatalf("second request messages = %+v, want 4", second)
+	}
+	asst := second[2]
+	if asst.Role != "assistant" || len(asst.ToolCalls) != 1 || asst.ToolCalls[0].ID != "call_1" ||
+		asst.ToolCalls[0].Function.Name != "read" || asst.ToolCalls[0].Function.Arguments != `{"path":"READ` {
+		t.Errorf("second request assistant message = %+v, want the partial read call", asst)
+	}
+	toolMsg := second[3]
+	if toolMsg.Role != "tool" || toolMsg.ToolCallID != "call_1" ||
+		!strings.Contains(toolMsg.Content, "tool.input-incomplete") || !strings.Contains(toolMsg.Content, "read") {
+		t.Errorf("second request tool message = %+v, want the tool.input-incomplete error for the read call", toolMsg)
 	}
 }
 
-// TestLoopTruncatedToolCallLengthFinish: the same truncated call,
-// but the stream ended because the output limit was reached
-// (finish_reason "length"). The error still names
-// tool.input-incomplete, and says the limit cut the arguments.
-func TestLoopTruncatedToolCallLengthFinish(t *testing.T) {
+// TestLoopTruncatedToolCallLengthFinishRetries: the same truncated
+// call, but the stream ended because the output limit was reached
+// (finish_reason "length"). The incomplete call goes back as an
+// error tool result naming the limit, and the model reissues the
+// call with complete arguments on the next round — the truncated
+// call itself never runs.
+func TestLoopTruncatedToolCallLengthFinishRetries(t *testing.T) {
 	srv := newFakeChatServer(t,
 		[]string{
 			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell","arguments":"{\"command\":\"echo hel"}}]}}]}`,
 			`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
 		},
+		[]string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"name":"shell","arguments":"{\"command\":\"echo hello\"}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		},
+		[]string{
+			`data: {"choices":[{"delta":{"content":"hello"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		},
 	)
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
-	exec := &stubExecutor{result: "must not run"}
+	exec := &stubExecutor{result: "hello"}
 	events := collectLoop(t, client, "test-model", "build",
 		[]openai.Message{{Role: "user", Content: "run something"}}, exec)
-	if len(exec.recorded()) != 0 {
-		t.Fatalf("executor ran %d calls for a length-cut call, want 0", len(exec.recorded()))
+	calls := exec.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("executor ran %d calls, want 1 (only the reissued complete call)", len(calls))
 	}
-	var errEv *agentEvent
+	if calls[0].ID != "call_2" || calls[0].Function.Name != "shell" ||
+		calls[0].Function.Arguments != `{"command":"echo hello"}` {
+		t.Errorf("executor call = %+v, want the reissued shell call with complete arguments", calls[0])
+	}
+	var done *agentEvent
 	for i := range events {
 		if events[i].kind == "error" {
-			errEv = &events[i]
+			t.Fatalf("events = %+v, want no error event (the turn retries)", events)
+		}
+		if events[i].kind == "done" {
+			done = &events[i]
 		}
 	}
-	if errEv == nil || !strings.Contains(errEv.err.Error(), "tool.input-incomplete") {
-		t.Fatalf("error event = %+v, want tool.input-incomplete", errEv)
+	if done == nil || done.text != "hello" {
+		t.Fatalf("done event = %+v, want the final text", done)
 	}
-	if !strings.Contains(errEv.err.Error(), "output token limit") {
-		t.Errorf("error = %q, want the length reason (output token limit) mentioned", errEv.err.Error())
+	reqs := srv.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("server saw %d requests, want 3 (truncated round + reissue + final)", len(reqs))
+	}
+	second := reqs[1].Messages
+	if len(second) != 4 {
+		t.Fatalf("second request messages = %+v, want 4", second)
+	}
+	asst := second[2]
+	if asst.Role != "assistant" || len(asst.ToolCalls) != 1 || asst.ToolCalls[0].ID != "call_1" ||
+		asst.ToolCalls[0].Function.Arguments != `{"command":"echo hel` {
+		t.Errorf("second request assistant message = %+v, want the partial shell call", asst)
+	}
+	toolMsg := second[3]
+	if toolMsg.Role != "tool" || toolMsg.ToolCallID != "call_1" ||
+		!strings.Contains(toolMsg.Content, "tool.input-incomplete") ||
+		!strings.Contains(toolMsg.Content, "output token limit") {
+		t.Errorf("second request tool message = %+v, want the tool.input-incomplete error naming the output token limit", toolMsg)
+	}
+	third := reqs[2].Messages
+	// system, user, assistant-with-partial-call, tool error,
+	// assistant-with-reissued-call, tool result.
+	if len(third) != 6 {
+		t.Fatalf("third request messages = %+v, want 6", third)
+	}
+	reissued := third[4]
+	if reissued.Role != "assistant" || len(reissued.ToolCalls) != 1 || reissued.ToolCalls[0].ID != "call_2" {
+		t.Errorf("third request assistant message = %+v, want the reissued shell call", reissued)
+	}
+	resultMsg := third[5]
+	if resultMsg.Role != "tool" || resultMsg.ToolCallID != "call_2" || resultMsg.Content != "hello" {
+		t.Errorf("third request tool message = %+v, want the reissued call's result", resultMsg)
 	}
 }
 
-// TestLoopToolCallCutMidArgumentsErrors: the connection closes
+// TestLoopToolCallCutMidArgumentsRetries: the connection closes
 // after a truncated tool-call fragment, with no finish reason and
-// no [DONE]. The call is incomplete — never executed, turn ends
-// with tool.input-incomplete, and the request is not retried.
-func TestLoopToolCallCutMidArgumentsErrors(t *testing.T) {
+// no [DONE]. The call is incomplete — never executed — and the
+// turn does NOT end: the error goes back as a tool result and
+// the model answers with plain text on the second request.
+func TestLoopToolCallCutMidArgumentsRetries(t *testing.T) {
 	var requests int
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests++
+		n := requests
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
-		fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"READ"}}]}}]}`)
+		if n == 1 {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"READ"}}]}}]}`)
+			fmt.Fprintln(w)
+			flusher.Flush()
+			// Return without finish reason or [DONE]: cut stream.
+			return
+		}
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"The README says hello."}}]}`)
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "data: [DONE]")
 		fmt.Fprintln(w)
 		flusher.Flush()
-		// Return without finish reason or [DONE]: cut stream.
 	}))
 	t.Cleanup(srv.Close)
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
@@ -1909,18 +1991,21 @@ func TestLoopToolCallCutMidArgumentsErrors(t *testing.T) {
 	if len(exec.recorded()) != 0 {
 		t.Fatalf("executor ran %d calls for a cut call, want 0", len(exec.recorded()))
 	}
-	var errEv *agentEvent
+	var done *agentEvent
 	for i := range events {
 		if events[i].kind == "error" {
-			errEv = &events[i]
+			t.Fatalf("events = %+v, want no error event (the turn retries)", events)
+		}
+		if events[i].kind == "done" {
+			done = &events[i]
 		}
 	}
-	if errEv == nil || !strings.Contains(errEv.err.Error(), "tool.input-incomplete") {
-		t.Fatalf("error event = %+v, want tool.input-incomplete", errEv)
+	if done == nil || done.text != "The README says hello." {
+		t.Fatalf("done event = %+v, want the final text", done)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if requests != 1 {
-		t.Errorf("server saw %d requests, want 1 (no retry of a truncated call)", requests)
+	if requests != 2 {
+		t.Errorf("server saw %d requests, want 2 (cut round + retry)", requests)
 	}
 }

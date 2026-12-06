@@ -783,10 +783,14 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// (publish-stream-event.ts INPUT_FAILURES): the
 			// stream ended with these calls' arguments not
 			// valid, complete JSON, so they were never
-			// executed — and they are not retried, nor are
-			// arguments invented for them. The turn ends
-			// with an error naming them, after the calls
-			// that did run have settled.
+			// executed — and their arguments are never
+			// invented for them. The turn does NOT end here:
+			// the incomplete calls go back as error tool
+			// results, so the model sees the error and
+			// reissues the calls with complete arguments
+			// instead of the turn dying mid-task. The calls
+			// that did run have settled first, and their
+			// results go back with them.
 			roundWg.Wait()
 			roundCancel()
 			if ctx.Err() != nil {
@@ -797,8 +801,47 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				emit(agentEvent{kind: "interrupted", err: denied})
 				return
 			}
-			emit(agentEvent{kind: "error", err: incompleteToolCallsError(resp.IncompleteToolCalls, resp.FinishReason)})
-			return
+			// A length-cut incomplete call is a length
+			// truncation: it counts toward the length
+			// streak, so a model that keeps truncating its
+			// calls fails after maxLengthContinuations
+			// instead of retrying forever. Any other
+			// incomplete retry is bounded by the loop cap
+			// (maxSteps).
+			if resp.FinishReason == "length" {
+				lengthStreak++
+				if lengthStreak >= maxLengthContinuations {
+					emit(agentEvent{kind: "error", err: errors.New("output-limit: tool call arguments still incomplete after 3 truncated responses in a row (stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+					return
+				}
+			}
+			// The round's assistant message carries every
+			// call it made — the settled ones first, then
+			// the incomplete ones — and each call gets its
+			// tool message: the settled result, or the
+			// tool.input-incomplete error for a call that
+			// never ran. The error is also the tool row's
+			// result in the transcript, so the pending row
+			// does not hang.
+			r := reasoningFromResponse(resp)
+			allCalls := append(append([]openai.ToolCall{}, roundCalls...), resp.IncompleteToolCalls...)
+			messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ToolCalls: allCalls, ReasoningContent: r.content, ReasoningField: r.field, ReasoningDetails: r.details, ReasoningOpaque: r.opaque})
+			roundMu.Lock()
+			results := make([]string, len(roundCalls))
+			for i := range roundCalls {
+				results[i] = roundResults[i].Text
+			}
+			roundMu.Unlock()
+			for i, call := range roundCalls {
+				messages = append(messages, openai.Message{Role: "tool", Content: nonEmptyMessageContent(results[i]), ToolCallID: call.ID})
+			}
+			for _, call := range resp.IncompleteToolCalls {
+				errText := incompleteToolCallsError([]openai.ToolCall{call}, resp.FinishReason).Error()
+				messages = append(messages, openai.Message{Role: "tool", Content: errText, ToolCallID: call.ID})
+				emit(agentEvent{kind: "toolResult", toolCall: call, result: errText})
+			}
+			emit(agentEvent{kind: "continued"})
+			continue
 		}
 		// Fallback: a call the completed response carries
 		// that the stream never dispatched (a client path
@@ -1809,6 +1852,14 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 				// not executing — Detail alone cannot tell
 				// them apart, so the flag is what does).
 				s.messages[i].executing = false
+				// A result also ends the pending state: a
+				// call that never closed (tool.input-incomplete)
+				// gets its error as the result without ever
+				// going through toolCall, so without this the
+				// row stays pending and the done handler
+				// stamps it with the stale "turn ended"
+				// reason, overwriting the error.
+				s.messages[i].pending = false
 				// The real diff replaces the preview (already
 				// cleared when the call closed; cleared again
 				// so a row that never went through toolCall

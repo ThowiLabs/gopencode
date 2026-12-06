@@ -89,6 +89,7 @@ instruction files, skill catalog and skill mode joined with blank
 lines — because strict chat templates (llama.cpp) reject a system
 message after the first. It runs against the session model's saved custom provider (`/models` →
 connect a provider); models with no provider keep the stage-1 echo.
+A tool call whose arguments are cut off by the output token limit is never executed, and the turn does not end: the incomplete call goes back as an error tool result, so the model reissues it with complete arguments.
 
 Tools (all native Go, matching opencode behaviour): read, write,
 edit, grep, glob, shell (the system's own shell — bash on

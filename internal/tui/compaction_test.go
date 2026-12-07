@@ -687,14 +687,28 @@ func TestApplyCompactionToTranscript(t *testing.T) {
 func TestManualCompact(t *testing.T) {
 	resetWiringState()
 	t.Cleanup(resetWiringState)
-	setCompactionConfig(t, defaultCompactionThresholdTokens, 20)
+	// No setCompactionConfig: the budget comes from the
+	// resolved window now (the provider reports none, so the
+	// 4,096-token default, keep 512). The history needs four
+	// old exchanges (~880 tokens) to exceed that keep: /compact
+	// drops the first two exchanges and keeps the last two
+	// plus the current exchange.
 	srv := newScriptedChatServer(t, "Summary of the old conversation.")
 	m := tempConfigModel(t)
 	m.providers = []customProvider{
 		{ID: "fake", Name: "Fake", BaseURL: srv.URL + "/v1", APIKey: "test-key", Models: []string{"test-model"}},
 	}
 	m.cur().model = "fake/test-model"
-	m.cur().messages = longTranscript()
+	long := strings.Repeat("x", 400)
+	transcript := longTranscript()
+	more := []Message{
+		{Role: "user", Body: "old question three " + long},
+		{Role: "assistant", Body: "old answer three " + long},
+		{Role: "user", Body: "old question four " + long},
+		{Role: "assistant", Body: "old answer four " + long},
+	}
+	// Insert the extra exchanges before the current "hi".
+	m.cur().messages = append(append(append([]Message{}, transcript[:4]...), more...), transcript[4:]...)
 	ok, cmd := m.runSlashCommand("compact")
 	if !ok {
 		t.Fatal("runSlashCommand(\"compact\") returned false")
@@ -715,8 +729,8 @@ func TestManualCompact(t *testing.T) {
 	if msgs[0].Detail != "Summary of the old conversation." {
 		t.Errorf("checkpoint summary = %q", msgs[0].Detail)
 	}
-	if len(msgs) < 2 || msgs[1].Body != "hi" {
-		t.Errorf("transcript[1] = %+v, want the kept current user message", firstOrNil(msgs[1:]))
+	if len(msgs) < 2 || msgs[1].Body != "old question three "+long {
+		t.Errorf("transcript[1] = %+v, want the kept third exchange's question", firstOrNil(msgs[1:]))
 	}
 	found := false
 	for _, msg := range msgs {
@@ -732,8 +746,8 @@ func TestManualCompact(t *testing.T) {
 	}
 	// The next turn still sees the checkpoint + the kept tail.
 	hist := mm.agentHistory(mm.cur())
-	if len(hist) != 3 {
-		t.Fatalf("agent history has %d messages, want 3 (checkpoint + hi + hello)", len(hist))
+	if len(hist) != 7 {
+		t.Fatalf("agent history has %d messages, want 7 (checkpoint + kept two exchanges + hi + hello)", len(hist))
 	}
 	if !isCheckpointMessage(hist[0]) {
 		t.Errorf("history[0] = %+v, want the checkpoint user message", hist[0])
@@ -875,7 +889,12 @@ func firstOrNilMsg(msgs []openai.Message) any {
 func TestOverflowEndToEndThroughTUI(t *testing.T) {
 	resetWiringState()
 	t.Cleanup(resetWiringState)
-	setCompactionConfig(t, defaultCompactionThresholdTokens, 20)
+	// No setCompactionConfig: the budget comes from the
+	// resolved window now (the provider reports none, so the
+	// 4,096-token default, keep 512; the overflow learns a
+	// smaller window and the recovery compacts with 85% of
+	// that keep). Four old exchanges (~870 tokens) make the
+	// recovery drop five of them.
 	srv := newScriptedChatServer(t, "Summary of the old conversation.",
 		scriptedTurn{status: http.StatusBadRequest, errBody: overflowErrBody},
 		scriptedTurn{lines: sseText("Recovered after overflow.")})
@@ -890,6 +909,10 @@ func TestOverflowEndToEndThroughTUI(t *testing.T) {
 		{Role: "assistant", Body: "old answer one " + long},
 		{Role: "user", Body: "old question two " + long},
 		{Role: "assistant", Body: "old answer two " + long},
+		{Role: "user", Body: "old question three " + long},
+		{Role: "assistant", Body: "old answer three " + long},
+		{Role: "user", Body: "old question four " + long},
+		{Role: "assistant", Body: "old answer four " + long},
 	}
 	m = typeText(t, m, "new question")
 	updated, cmd := m.submit()
@@ -925,14 +948,18 @@ func TestOverflowEndToEndThroughTUI(t *testing.T) {
 	if checkpoint.Detail != "Summary of the old conversation." {
 		t.Errorf("checkpoint summary = %q", checkpoint.Detail)
 	}
-	if !strings.Contains(notice, "summarized 4 messages") {
-		t.Errorf("transcript notice = %q, want the summarized count", notice)
+	if !strings.Contains(notice, "summarized 4 messages") || !strings.Contains(notice, "summarized 2 messages") {
+		t.Errorf("transcript notice = %q, want both compactions (4 before the first request, 2 in the overflow recovery)", notice)
 	}
 	if !strings.Contains(answer, "Recovered after overflow.") {
 		t.Errorf("transcript answer = %q, want the retried reply", answer)
 	}
-	if turns, summaries := srv.counts(); turns != 2 || summaries != 1 {
-		t.Errorf("server saw %d turns + %d summaries, want 2 + 1", turns, summaries)
+	// Two compactions: the resolved 4,096-token window
+	// auto-compacts before the first request (the system prompt
+	// alone is ~3k tokens), and the overflow recovery compacts
+	// again before the retry.
+	if turns, summaries := srv.counts(); turns != 2 || summaries != 2 {
+		t.Errorf("server saw %d turns + %d summaries, want 2 + 2", turns, summaries)
 	}
 }
 

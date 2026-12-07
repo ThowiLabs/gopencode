@@ -63,6 +63,15 @@ type customProvider struct {
 	// Persisted with the provider; a fetch replaces it with
 	// what the endpoint reports for that URL.
 	ModelCtx map[string]int
+	// ServerCtx is the server's running context window in
+	// tokens, from GET {base}/props (llama.cpp:
+	// default_generation_settings.n_ctx — the --ctx-size the
+	// server was started with, not the model's trained max).
+	// 0 when the server has no /props (or the probe failed).
+	// Persisted with the provider; a fetch replaces it only
+	// when the probe answers, so a failed probe never wipes
+	// the last known value.
+	ServerCtx int
 	// LastRefresh is when the model list was last fetched
 	// successfully (persisted in providers.json as
 	// "lastRefresh"): the background refresh (below) trusts the
@@ -99,8 +108,9 @@ func customProviderID(name string) string {
 // ContextWindowFor is the context window in tokens for one of
 // the provider's models: the hand-set value wins, then the
 // window the endpoint reported for that model, else 0
-// (unknown — the caller falls back to the opencode-sized
-// defaults).
+// (unknown). The turn start does not use it directly: it
+// resolves through ResolveWindow, which adds the
+// session-learned value and the conservative default.
 func (p customProvider) ContextWindowFor(modelID string) int {
 	if p.ContextWindow > 0 {
 		return p.ContextWindow
@@ -111,6 +121,58 @@ func (p customProvider) ContextWindowFor(modelID string) int {
 		}
 	}
 	return 0
+}
+
+// defaultUnknownWindow is the context window assumed when
+// nothing is known about the model or the server: 4,096
+// tokens, llama.cpp's default --ctx-size and what small local
+// servers typically run. Never the 170,000-token opencode
+// UNKNOWN_WINDOW fallback: on a small local window that
+// threshold fires too late and the output budget collapses to
+// its 1,024-token floor.
+const defaultUnknownWindow = 4096
+
+// ResolveWindow is the effective context window for one of the
+// provider's models, in priority order — no fixed maximum
+// anywhere, the real window wins:
+//
+//  1. The hand-set "Ctx window" (ContextWindow).
+//  2. What the server reports: /props (ServerCtx, the running
+//     context) over /v1/models (ModelCtx, meta.n_ctx).
+//  3. What this session learned from a context-full rejection
+//     (learned, 0 when nothing was learned for this model).
+//  4. The declared catalog window (module providers: their
+//     ModelCtx is the catalog, not a server report, so the
+//     learned value wins over it).
+//  5. defaultUnknownWindow (4,096) when nothing is known.
+//
+// Layers 2 and 4 share ModelCtx, so the provider kind decides
+// which one it is: a custom provider's ModelCtx is a server
+// report (layer 2, over learned), a module provider's is the
+// catalog (layer 4, under learned).
+func (p customProvider) ResolveWindow(modelID string, learned int) int {
+	if p.ContextWindow > 0 {
+		return p.ContextWindow
+	}
+	if p.ServerCtx > 0 {
+		return p.ServerCtx
+	}
+	if p.ModuleID == "" {
+		if n := p.ModelCtx[modelID]; n > 0 {
+			return n
+		}
+		if learned > 0 {
+			return learned
+		}
+		return defaultUnknownWindow
+	}
+	if learned > 0 {
+		return learned
+	}
+	if n := p.ModelCtx[modelID]; n > 0 {
+		return n
+	}
+	return defaultUnknownWindow
 }
 func providersFile() string {
 	if d := configDir(); d != "" {
@@ -141,6 +203,7 @@ func loadCustomProviders() []customProvider {
 			LastRefresh   string         `json:"lastRefresh"`
 			ContextWindow int            `json:"contextWindow"`
 			ModelCtx      map[string]int `json:"modelCtx"`
+			ServerCtx     int            `json:"serverCtx"`
 		} `json:"provider"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil || doc.Provider == nil {
@@ -153,6 +216,7 @@ func loadCustomProviders() []customProvider {
 			ID: id, Name: p.Name, BaseURL: p.Options.BaseURL,
 			APIKey: p.APIKey, Models: p.Models, LastRefresh: lr,
 			ContextWindow: p.ContextWindow, ModelCtx: p.ModelCtx,
+			ServerCtx: p.ServerCtx,
 		})
 	}
 	// Deterministic order: by display name (ocd sorts the models
@@ -204,6 +268,9 @@ func saveCustomProviders(providers []customProvider) {
 		}
 		if len(p.ModelCtx) > 0 {
 			entry["modelCtx"] = p.ModelCtx
+		}
+		if p.ServerCtx > 0 {
+			entry["serverCtx"] = p.ServerCtx
 		}
 		doc.Provider[p.ID] = entry
 	}
@@ -416,6 +483,62 @@ func fetchOpenAIModelsDetailedTimeout(baseURL, apiKey string, timeout time.Durat
 	return infos, nil
 }
 
+// fetchServerContext probes GET {base}/props for the server's
+// running context window (llama.cpp: the --ctx-size it was
+// started with). It returns 0 when the server has no /props,
+// does not answer, or reports nothing usable — the caller
+// keeps the previous value, never wipes it. Verified against
+// the llama.cpp server API (2026-12-06): /props has NO
+// total_context field; the running context is
+// default_generation_settings.n_ctx, with a top-level n_ctx
+// fallback. /v1/models is NOT a substitute: current llama.cpp
+// builds report meta.n_ctx_train there (the model's trained
+// max, e.g. 262144), not the context the server is running
+// with — using it would repeat the 170k-window mistake.
+func fetchServerContext(baseURL, apiKey string, timeout time.Duration) int {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" || (!strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://")) {
+		return 0
+	}
+	// /props lives at the server root, not under /v1 (the
+	// base URL may already end in /v1, ocd's convention).
+	base = strings.TrimSuffix(base, "/v1")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/props", nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Accept", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return 0
+	}
+	defer resp.Body.Close()
+	var doc struct {
+		NCtx int `json:"n_ctx"`
+		DefaultGenerationSettings struct {
+			NCtx int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return 0
+	}
+	if doc.DefaultGenerationSettings.NCtx > 0 {
+		return doc.DefaultGenerationSettings.NCtx
+	}
+	if doc.NCtx > 0 {
+		return doc.NCtx
+	}
+	return 0
+}
+
 // fetchModelsMsg is the result of the /v1/models fetch. gen drops
 // stale results (a fetch cancelled by Esc).
 type fetchModelsMsg struct {
@@ -426,6 +549,10 @@ type fetchModelsMsg struct {
 
 // fetchCustomModelsCmd fetches the provider's model list (and
 // each model's reported context window) for the form submit.
+// It also probes /props for the server's running context
+// (fetchServerContext): a probe that answers replaces
+// ServerCtx, one that does not leaves the carried-over value
+// (an edit keeps the old one) untouched.
 func fetchCustomModelsCmd(p customProvider, gen int) tea.Cmd {
 	return func() tea.Msg {
 		infos, err := fetchOpenAIModelsDetailed(p.BaseURL, p.APIKey)
@@ -440,6 +567,9 @@ func fetchCustomModelsCmd(p customProvider, gen int) tea.Cmd {
 					}
 					p.ModelCtx[info.ID] = info.Context
 				}
+			}
+			if nctx := fetchServerContext(p.BaseURL, p.APIKey, modelsRefreshTimeout); nctx > 0 {
+				p.ServerCtx = nctx
 			}
 		}
 		return fetchModelsMsg{gen: gen, provider: p, err: err}
@@ -474,17 +604,22 @@ const modelsRefreshTimeout = 5 * time.Second
 // refresh. gen is per provider (m.refreshGen): a result from a
 // fetch superseded by a newer one — or by an edit save, which
 // bumps the generation — is dropped. modelCtx carries the
-// endpoint's reported context window per model.
+// endpoint's reported context window per model; serverCtx
+// carries the server's running context from /props (0 when the
+// probe did not answer — the old value is kept then).
 type modelsRefreshMsg struct {
 	gen        int
 	providerID string
 	models     []string
 	modelCtx   map[string]int
+	serverCtx  int
 	err        error
 }
 
 // refreshProviderCmd fetches one provider's model list in the
-// background.
+// background, and probes /props for the server's running
+// context (best-effort: a server without /props just reports
+// serverCtx 0 and keeps its old value).
 func refreshProviderCmd(p customProvider, gen int) tea.Cmd {
 	return func() tea.Msg {
 		infos, err := fetchOpenAIModelsDetailedTimeout(p.BaseURL, p.APIKey, modelsRefreshTimeout)
@@ -502,7 +637,8 @@ func refreshProviderCmd(p customProvider, gen int) tea.Cmd {
 				modelCtx[info.ID] = info.Context
 			}
 		}
-		return modelsRefreshMsg{gen: gen, providerID: p.ID, models: models, modelCtx: modelCtx}
+		return modelsRefreshMsg{gen: gen, providerID: p.ID, models: models, modelCtx: modelCtx,
+			serverCtx: fetchServerContext(p.BaseURL, p.APIKey, modelsRefreshTimeout)}
 	}
 }
 
@@ -571,13 +707,18 @@ func (m *Model) openModelsDialog() tea.Cmd {
 // applyRefreshedModels replaces a provider's model list with a
 // freshly fetched one (and its per-model context windows, when
 // the endpoint reported any), stamps the refresh time, clears
-// the failure note and saves. A selected model that vanished
-// falls back to the first available model (or to no model when
-// the list is empty); a selected model that is still there is
-// untouched.
-func (m *Model) applyRefreshedModels(p *customProvider, models []string, modelCtx map[string]int) {
+// the failure note and saves. serverCtx replaces the server's
+// running context only when the /props probe answered (> 0);
+// a silent probe keeps the previous value. A selected model
+// that vanished falls back to the first available model (or to
+// no model when the list is empty); a selected model that is
+// still there is untouched.
+func (m *Model) applyRefreshedModels(p *customProvider, models []string, modelCtx map[string]int, serverCtx int) {
 	p.Models = models
 	p.ModelCtx = modelCtx
+	if serverCtx > 0 {
+		p.ServerCtx = serverCtx
+	}
 	p.LastRefresh = time.Now()
 	p.refreshErr = ""
 	if m.fixSelectionAfterRefresh(p) {
@@ -739,11 +880,13 @@ func (m *Model) customFormSubmit() tea.Cmd {
 	if f.editID != "" {
 		// Editing: keep the provider's id (see editID above),
 		// so a rename does not orphan the saved models — and
-		// keep the learned per-model windows until the fetch
-		// replaces them with what the (new) URL reports.
+		// keep the learned per-model windows (and the
+		// server's running context from /props) until the
+		// fetch replaces them with what the (new) URL reports.
 		p.ID = f.editID
 		if old := m.findCustomProvider(f.editID); old != nil {
 			p.ModelCtx = old.ModelCtx
+			p.ServerCtx = old.ServerCtx
 		}
 	}
 	f.err = ""

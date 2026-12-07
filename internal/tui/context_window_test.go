@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -489,5 +490,236 @@ func TestMaxTokensFittedToWindow(t *testing.T) {
 	if maxTokens+estimateTokensForMessages(reqs[0].Messages) > 8192 {
 		t.Errorf("MaxTokens %d + prompt %d exceeds the 8192 window",
 			maxTokens, estimateTokensForMessages(reqs[0].Messages))
+	}
+}
+
+// --- adaptive window resolution ---------------------------------------------
+
+func TestResolveWindowOrder(t *testing.T) {
+	// Priority: manual > /props > /v1/models > learned >
+	// catalog (module) > 4,096 default.
+	cases := []struct {
+		name    string
+		p       customProvider
+		model   string
+		learned int
+		want    int
+	}{
+		{"manual wins over everything",
+			customProvider{ContextWindow: 16384, ServerCtx: 32768, ModelCtx: map[string]int{"m": 8192}}, "m", 4096, 16384},
+		{"props wins over models meta and learned",
+			customProvider{ServerCtx: 32768, ModelCtx: map[string]int{"m": 8192}}, "m", 4096, 32768},
+		{"models meta wins over learned (custom provider)",
+			customProvider{ModelCtx: map[string]int{"m": 8192}}, "m", 4096, 8192},
+		{"learned wins when the server reports nothing",
+			customProvider{}, "m", 6000, 6000},
+		{"default when nothing is known",
+			customProvider{}, "m", 0, 4096},
+		{"learned wins over the catalog (module provider)",
+			customProvider{ModuleID: "commandcode", ModelCtx: map[string]int{"m": 262144}}, "m", 8192, 8192},
+		{"catalog when nothing learned (module provider)",
+			customProvider{ModuleID: "commandcode", ModelCtx: map[string]int{"m": 262144}}, "m", 0, 262144},
+		{"module default when nothing is known",
+			customProvider{ModuleID: "commandcode"}, "m", 0, 4096},
+		{"manual wins for modules too",
+			customProvider{ModuleID: "commandcode", ContextWindow: 8192, ModelCtx: map[string]int{"m": 262144}}, "m", 4096, 8192},
+		{"unknown model still resolves (default, not 0)",
+			customProvider{ModelCtx: map[string]int{"other": 8192}}, "m", 0, 4096},
+	}
+	for _, tc := range cases {
+		if got := tc.p.ResolveWindow(tc.model, tc.learned); got != tc.want {
+			t.Errorf("%s: ResolveWindow = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFetchServerContextProps(t *testing.T) {
+	// llama.cpp's /props: the running context is
+	// default_generation_settings.n_ctx, with a top-level
+	// n_ctx fallback. There is no total_context field.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/props" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"default_generation_settings":{"n_ctx":32768},"n_ctx":65536,"total_slots":1}`)
+	}))
+	defer srv.Close()
+	// The base URL may already end in /v1 (ocd's convention):
+	// /props lives at the server root, not under /v1.
+	if got := fetchServerContext(srv.URL+"/v1", "", 5*time.Second); got != 32768 {
+		t.Errorf("fetchServerContext(/v1 base) = %d, want 32768", got)
+	}
+	if got := fetchServerContext(srv.URL, "", 5*time.Second); got != 32768 {
+		t.Errorf("fetchServerContext(bare base) = %d, want 32768", got)
+	}
+
+	// Top-level n_ctx fallback when the settings carry none.
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"n_ctx":8192}`)
+	}))
+	defer srv2.Close()
+	if got := fetchServerContext(srv2.URL, "", 5*time.Second); got != 8192 {
+		t.Errorf("fetchServerContext(top-level n_ctx) = %d, want 8192", got)
+	}
+
+	// A server without /props (404, or an empty body) reports
+	// 0: the caller keeps the previous value, never wipes it.
+	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv3.Close()
+	if got := fetchServerContext(srv3.URL, "", 5*time.Second); got != 0 {
+		t.Errorf("fetchServerContext(404) = %d, want 0", got)
+	}
+	if got := fetchServerContext("http://127.0.0.1:1", "", time.Second); got != 0 {
+		t.Errorf("fetchServerContext(unreachable) = %d, want 0", got)
+	}
+}
+
+func TestFetchModelsCmdProbesProps(t *testing.T) {
+	// The provider-form fetch stores the /props context
+	// alongside the model list, so the next turn resolves it.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"orca-13b","meta":{"n_ctx":8192}}]}`)
+		case "/props":
+			fmt.Fprint(w, `{"default_generation_settings":{"n_ctx":32768}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	msg := fetchCustomModelsCmd(customProvider{ID: "llama", BaseURL: srv.URL + "/v1"}, 1)()
+	fm, ok := msg.(fetchModelsMsg)
+	if !ok {
+		t.Fatalf("msg = %T, want fetchModelsMsg", msg)
+	}
+	if fm.err != nil {
+		t.Fatalf("fetchModelsMsg err = %v", fm.err)
+	}
+	if fm.provider.ServerCtx != 32768 {
+		t.Errorf("ServerCtx = %d, want 32768 (from /props)", fm.provider.ServerCtx)
+	}
+	if fm.provider.ModelCtx["orca-13b"] != 8192 {
+		t.Errorf("ModelCtx = %v, want orca-13b: 8192 (from meta.n_ctx)", fm.provider.ModelCtx)
+	}
+	// The resolved window is the /props value: the running
+	// context, not the model's reported max.
+	if got := fm.provider.ResolveWindow("orca-13b", 0); got != 32768 {
+		t.Errorf("ResolveWindow = %d, want 32768", got)
+	}
+}
+
+func TestServerCtxPersisted(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	p := customProvider{ID: "llama", Name: "Llama", BaseURL: "http://127.0.0.1:8080/v1",
+		ServerCtx: 32768, ModelCtx: map[string]int{"orca": 8192}}
+	saveCustomProviders([]customProvider{p})
+	got := loadCustomProviders()
+	if len(got) != 1 || got[0].ServerCtx != 32768 {
+		t.Fatalf("loaded = %+v, want ServerCtx 32768", got)
+	}
+	if got[0].ResolveWindow("orca", 0) != 32768 {
+		t.Errorf("ResolveWindow = %d, want the persisted /props 32768", got[0].ResolveWindow("orca", 0))
+	}
+}
+
+func TestLoopLearnsWindowOnOverflow(t *testing.T) {
+	// One overflow against a declared 200k window, then
+	// success: the loop learns the effective window from the
+	// rejected request's size and the retry's max_tokens is
+	// fitted to it, not to the 32k fallback.
+	srv := newScriptedChatServer(t, "Summary of the old conversation.",
+		scriptedTurn{status: http.StatusBadRequest, errBody: overflowErrBody},
+		scriptedTurn{lines: sseText("Recovered after learning the window.")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoopWindow(t, client, "test-model", "build", longHistory(), exec, 200000)
+	if findCompactionEvent(events, "done") == nil {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	var learned []int
+	for _, ev := range events {
+		if ev.kind == "learnedWindow" {
+			learned = append(learned, ev.learnedWindow)
+		}
+	}
+	if len(learned) != 1 {
+		t.Fatalf("learnedWindow events = %v, want exactly one", learned)
+	}
+	reqs := srv.turnRequests()
+	if len(reqs) < 2 {
+		t.Fatalf("server saw %d turn requests, want at least 2", len(reqs))
+	}
+	// The learned value is the estimated size of the request
+	// the server refused — below the declared 200k.
+	want := estimateTokensForMessages(reqs[0].Messages)
+	if learned[0] != want {
+		t.Errorf("learnedWindow = %d, want the rejected request's estimate %d", learned[0], want)
+	}
+	if learned[0] >= 200000 {
+		t.Errorf("learnedWindow = %d, want it below the declared 200000", learned[0])
+	}
+	// The retried request's max_tokens is fitted to the
+	// learned window (OutputLimit), not the 32k fallback.
+	maxTokens := reqs[1].MaxTokens
+	if maxTokens >= 32000 {
+		t.Errorf("retried MaxTokens = %d, want it fitted below the 32k fallback", maxTokens)
+	}
+	if wantMax := openai.OutputLimit(&openai.ModelLimits{Context: learned[0]},
+		&openai.InputTokens{Estimated: estimateTokensForMessages(reqs[1].Messages)}); maxTokens != wantMax {
+		t.Errorf("retried MaxTokens = %d, want OutputLimit(%d) = %d", maxTokens, learned[0], wantMax)
+	}
+}
+
+func TestLearnedWindowSessionScoped(t *testing.T) {
+	// The loop's learnedWindow event lands in the session, a
+	// smaller value replaces it, a larger one does not, another
+	// model does not inherit it, and a new session starts
+	// without it.
+	m := tempConfigModel(t)
+	s := m.cur()
+	s.model = "llama/orca-13b"
+	ev := func(learned int) agentEvent {
+		return agentEvent{gen: m.agentGen[s.id], sessionID: s.id, kind: "learnedWindow", learnedWindow: learned}
+	}
+	if got := s.learnedWindowForModel("llama/orca-13b"); got != 0 {
+		t.Fatalf("fresh session learnedWindow = %d, want 0", got)
+	}
+	m.handleAgentEvent(ev(6000))
+	if got := s.learnedWindowForModel("llama/orca-13b"); got != 6000 {
+		t.Errorf("learnedWindow = %d, want 6000 after the event", got)
+	}
+	// A larger value is not proof of a larger window: ignored.
+	m.handleAgentEvent(ev(8192))
+	if got := s.learnedWindowForModel("llama/orca-13b"); got != 6000 {
+		t.Errorf("learnedWindow = %d, want 6000 still (larger value ignored)", got)
+	}
+	m.handleAgentEvent(ev(5000))
+	if got := s.learnedWindowForModel("llama/orca-13b"); got != 5000 {
+		t.Errorf("learnedWindow = %d, want 5000 (smaller replaces)", got)
+	}
+	if got := s.learnedWindowForModel("llama/other"); got != 0 {
+		t.Errorf("learnedWindow for another model = %d, want 0", got)
+	}
+	// Resolution: the server report still wins over the
+	// learned value on a custom provider; with no report the
+	// learned value wins over the 4,096 default.
+	p := customProvider{ID: "llama", ModelCtx: map[string]int{"orca-13b": 8192}}
+	if got := p.ResolveWindow("orca-13b", s.learnedWindowForModel(s.model)); got != 8192 {
+		t.Errorf("ResolveWindow with a server report = %d, want 8192", got)
+	}
+	p2 := customProvider{ID: "llama"}
+	if got := p2.ResolveWindow("orca-13b", s.learnedWindowForModel(s.model)); got != 5000 {
+		t.Errorf("ResolveWindow with no report = %d, want the learned 5000", got)
+	}
+	// A new session starts without it.
+	s2 := newSession("s2", "llama/orca-13b", "build")
+	if got := s2.learnedWindowForModel("llama/orca-13b"); got != 0 {
+		t.Errorf("new session learnedWindow = %d, want 0", got)
 	}
 }

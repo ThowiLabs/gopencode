@@ -132,6 +132,17 @@ at runtime in `/modules` or `settings.json`, or removed from
 source by deleting `internal/modules/commandcode/` and its import
 in `internal/modules/all.go`.
 
+Context window (no fixed maximum): each turn resolves the
+effective window in this order — the hand-set "Ctx window" in
+the provider form, the server's running context (`GET /props`,
+then `/v1/models` `meta.n_ctx`), what the session learned from
+a context-full rejection (this session only, never persisted),
+the module catalog window, else 4,096 tokens (llama.cpp's
+default `--ctx-size`). Compaction and `max_tokens` scale to
+that window: compaction keeps 15% of it free (at least 1,024
+tokens) for the reply, and the output limit keeps 1% headroom
+plus a 15% margin on the estimated prompt.
+
 ## Skills
 
 Claude Code-style skills, gopencode's own only (project

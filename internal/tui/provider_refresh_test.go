@@ -62,11 +62,14 @@ func countingModelsServer(t *testing.T, ids ...string) (*httptest.Server, *int) 
 		}(),
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
 			return
 		}
+		// Only /v1/models fetches count: the refresh also
+		// probes /props for the server's running context, and
+		// that probe must not look like a second models fetch.
+		hits++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	}))

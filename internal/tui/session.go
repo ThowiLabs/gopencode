@@ -57,6 +57,18 @@ type Session struct {
 	// ponytail that stays active until the user turns it off.
 	// Zero value = no mode. In memory only, never persisted.
 	skillMode skillModeState
+	// learnedWindow is the context window this session learned
+	// from a context-full rejection (agent.go): the estimated
+	// size of the request the server refused, so the effective
+	// maximum is below it. learnedWindowFor is the
+	// "provider/model" it was learned for — a model switch in
+	// the same session does not inherit another model's
+	// window. In memory only, never persisted: a new session
+	// starts without it, since the server context may have
+	// grown since (and a restored session re-learns it if the
+	// server still rejects).
+	learnedWindow    int
+	learnedWindowFor string
 	// Render cache (phase 2 part 2 perf): renderMessage output
 	// per message index, keyed by a fingerprint of everything
 	// the render reads (messageRenderKey in model.go).
@@ -75,6 +87,17 @@ func (s Session) displayTitle() string {
 		return s.title
 	}
 	return s.title + " - " + s.created.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+}
+
+// learnedWindowForModel is the window this session learned for
+// modelKey ("provider/model"), or 0 when nothing was learned
+// for it — a new session, or a model switch, starts without
+// one.
+func (s *Session) learnedWindowForModel(modelKey string) int {
+	if s.learnedWindow > 0 && s.learnedWindowFor == modelKey {
+		return s.learnedWindow
+	}
+	return 0
 }
 
 func newSession(id, model, mode string) Session {

@@ -310,7 +310,7 @@ func reasoningFromResponse(resp openai.Response) reasoningState {
 type agentEvent struct {
 	gen       int
 	sessionID string
-	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title"
+	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title", "learnedWindow"
 	text      string // delta: fragment; done: full reply text; title: the generated title
 	toolCall  openai.ToolCall
 	result    string // toolResult: the tool's result text
@@ -327,6 +327,11 @@ type agentEvent struct {
 	// ms the next attempt starts, from the client's RetryEvent.
 	retryAttempt int
 	retryAt      int64
+	// learnedWindow is a "learnedWindow" event: the effective
+	// context window this turn learned from a context-full
+	// rejection — the estimated size of the request the server
+	// refused. The TUI remembers it for the session only.
+	learnedWindow int
 	// reasoning is the thinking the round's stream carried
 	// (toolCall, done): the TUI stores it for the next turn's
 	// history, so the model does not lose it between rounds and
@@ -727,6 +732,25 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			if isOverflowError(err) {
 				if rejectedSize == 0 {
 					rejectedSize = estimateTokensForMessages(messages)
+				}
+				// Learn the effective window: the server
+				// refused a request of this estimated size,
+				// so the window it is running with is below
+				// it — whatever was declared or reported.
+				// Shrink the working window for the rest of
+				// this turn (the compaction budget and
+				// max_tokens follow it) and tell the TUI, so
+				// the next turn of this session resolves it
+				// instead of the declared window. Only when
+				// the window is known (window > 0): with no
+				// known window the old behaviour stands, and
+				// the emit happens once per turn — the
+				// rejected size is fixed at the first
+				// overflow, and the window only shrinks.
+				if window > 0 && rejectedSize < window {
+					window = rejectedSize
+					threshold, keep = compactionBudget(window)
+					emit(agentEvent{kind: "learnedWindow", learnedWindow: rejectedSize})
 				}
 				if overflowAttempts >= maxOverflowRecoveries {
 					emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request is still too long for this model's context window after compacting the conversation %d times. Shorten the conversation or switch models.", maxOverflowRecoveries)})
@@ -1256,12 +1280,15 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	s.rewindTurn = newRewindTurn(s.id, m.cwd, rewindUserText(s), len(s.messages))
 	// The task tool needs to call the model back for its subagent:
 	// give the real executor the turn's client and model, and
-	// the model's context window (manual "Ctx window" field
-	// when set, else the meta.n_ctx the provider reported for
-	// this model, else 0 = unknown, and the opencode-sized
-	// defaults apply). The loop gets the same window, so its
-	// compaction budget and max_tokens fit the real window.
-	window := p.ContextWindowFor(reqModel)
+	// the model's resolved context window (ResolveWindow: the
+	// hand-set "Ctx window" first, then what the server
+	// reports (/props, then meta.n_ctx), then what this
+	// session learned from a context-full rejection, then the
+	// declared catalog window, then the 4,096-token default —
+	// never the 170k fallback). The loop gets the same window,
+	// so its compaction budget and max_tokens fit the real
+	// window.
+	window := p.ResolveWindow(reqModel, s.learnedWindowForModel(s.model))
 	if re, ok := exec.(*realToolExecutor); ok {
 		re.setClient(client, reqModel)
 		re.setContextWindow(window)
@@ -1905,6 +1932,22 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.busyRetryAt = ev.retryAt
 		s.busyRetryAttempt = int64(ev.retryAttempt)
 		refresh()
+		return next()
+	case "learnedWindow":
+		// The loop learned the effective window from a
+		// context-full rejection: remember it for this
+		// session only, so the next turn resolves it
+		// instead of the declared window. Only a smaller
+		// value replaces the one already learned (a
+		// rejection is proof the window is below the
+		// rejected size, never above it). A new session
+		// starts without it — the server context may have
+		// grown since. Nothing is shown: the next turn
+		// just compacts earlier.
+		if ev.learnedWindow > 0 && (s.learnedWindow == 0 || ev.learnedWindow < s.learnedWindow) {
+			s.learnedWindow = ev.learnedWindow
+			s.learnedWindowFor = s.model
+		}
 		return next()
 	case "compacted":
 		// The loop (automatic threshold / overflow recovery)

@@ -64,11 +64,12 @@ const defaultCompactionKeepTokens = 15_000
 // reserve cannot apply to a window smaller than that — below the
 // window where the 15% share reaches 16,000 the reserve is just
 // the share, floored at 1,024 tokens so a reply still fits. The
-// keep is 12% of the window, floored at 512 tokens. With no known
-// window (0) the opencode-sized defaults above apply: a cloud
-// endpoint that reports no window keeps the old behaviour, and a
-// small local model is learned from its /v1/models meta or set
-// by hand in the provider form (provider.go).
+// keep is 12% of the window, floored at 512 tokens. With no
+// known window (0) the configured defaults above apply — that
+// path is only for direct callers and tests now: the TUI always
+// resolves a real window first (provider.go ResolveWindow, 4,096
+// default), so the loop never compacts against the 170k
+// fallback.
 func compactionBudget(window int) (threshold, keep int) {
 	if window <= 0 {
 		// No known window: the configured defaults (the
@@ -889,11 +890,12 @@ func (m *Model) manualCompact() tea.Cmd {
 	s.busyPhase = "compacting"
 	sessionID := s.id
 	gen := m.agentGen[sessionID]
-	// /compact uses the same budget as the loop: the window
-	// from the provider (manual field, else meta.n_ctx, else
-	// unknown) so a small window compacts early with a small
-	// keep instead of the 170k/15k defaults.
-	window := p.ContextWindowFor(reqModel)
+	// /compact uses the same budget as the loop: the resolved
+	// window (ResolveWindow: hand-set field, server report,
+	// session-learned, catalog, 4,096 default) so a small
+	// window compacts early with a small keep instead of the
+	// 170k/15k defaults.
+	window := p.ResolveWindow(reqModel, s.learnedWindowForModel(s.model))
 	threshold, keep := compactionBudget(window)
 	return func() tea.Msg {
 		_, summary, dropped, err := compactHistoryWithBudget(context.Background(), client, reqModel, history, threshold, keep, window)

@@ -154,7 +154,8 @@ skills + the `gopencode` self-knowledge skill) into the global
 skills dir, live from the next turn with no restart. First run
 seeds them once; deleting one does not recreate it. A skill folder
 must be named exactly like its frontmatter `name`, or it is
-ignored. Ponytail is a persistent mode: `/ponytail [lite|full|ultra]`
+ignored. The `gopencode-wiki` skill tells the model how to install
+a skill from a URL and how to configure an MCP server. Ponytail is a persistent mode: `/ponytail [lite|full|ultra]`
 sets it for the session; saying just "ponytail" loads the skill
 for that turn only. Subagents are on/off in `settings.json` and
 `/settings` (default on); off hides the `task` tool from the model

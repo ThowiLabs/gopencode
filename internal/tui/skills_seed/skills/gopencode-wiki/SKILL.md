@@ -1,0 +1,128 @@
+---
+name: gopencode-wiki
+description: >
+  Cómo instalar una skill desde una URL y cómo configurar un
+  servidor MCP en gopencode. Cargar cuando el usuario pida
+  instalar una skill desde un enlace o repositorio, o añadir,
+  cambiar o quitar un servidor MCP (local o remoto) en
+  settings.json. Sin esta skill, no adivines rutas ni pasos.
+license: MIT
+---
+
+# gopencode-wiki
+
+Procedimientos para instalar skills y configurar servidores MCP
+en gopencode. Sigue los pasos tal cual: las rutas y los formatos
+son los reales del código, no los que recuerdes de otros CLI.
+
+## Regla permanente: nunca inventes una ruta
+
+Usa SOLO las rutas de esta skill (o de la skill `gopencode`, el
+mapa completo). Si una ruta no existe en el disco, dilo así —
+no propongas otra parecida ni la des por existente.
+
+## Instalar una skill desde una URL
+
+1. Descarga la URL a un directorio temporal, con la herramienta
+   `shell`: `git clone <url> <tmp>` si es un repositorio git, o
+   descarga el archivo y descomprímelo si es un zip.
+2. Encuentra el directorio de la skill: el que contiene
+   `SKILL.md`. Puede estar en la raíz de lo descargado o en un
+   subdirectorio — busca el `SKILL.md`, no adivines la carpeta.
+3. Verifica el nombre: lee el `name` del frontmatter de ese
+   `SKILL.md` y comprueba que coincide EXACTAMENTE con el nombre
+   del directorio. Si no coincide, renombra el directorio (no
+   el `name`): el `name` es la identidad de la skill. Un
+   directorio cuyo `name` no coincide con su nombre se ignora
+   entero y `/skills` avisa con un warning.
+4. Instálala con `/skill install <ruta>` (por defecto `global` →
+   `~/.gopencode/skills/<id>`; añade `project` para instalarla
+   en `<proyecto>/.gopencode/skills/<id>`). `/skill install`
+   valida el nombre y rechaza la instalación si no coincide con
+   el directorio, y si el `SKILL.md` falta. O copia el
+   directorio tú mismo a esa misma ruta con las herramientas de
+   archivos.
+5. Verifica antes de darlo por hecho: la skill aparece en
+   `/skills` (o llamando a la herramienta `skill` sin id). No
+   hace falta reiniciar: el catálogo se reconstruye desde el
+   disco en cada turno y la skill está viva desde el siguiente
+   turno. Si no aparece, el problema es el nombre o la ruta —
+   lee el warning de `/skills` —, no el reinicio.
+
+## Configurar un servidor MCP
+
+Los servidores MCP se guardan en `~/.gopencode/settings.json`
+bajo la clave `mcpServers`, un mapa nombre → servidor. La clave
+es el nombre del servidor: ese nombre es el namespace de sus
+herramientas (ver abajo). Antes de escribir nada, pregunta al
+usuario:
+
+- **¿Local o remoto?** Un servidor local se lanza por stdio en
+  la máquina; uno remoto es una URL HTTP.
+- Si es **local**: el binario y sus argumentos (`command` es un
+  array: el primer elemento es el binario, el resto los
+  argumentos), y opcionalmente el directorio de trabajo (`cwd`)
+  y variables de entorno (`environment`, un mapa).
+- Si es **remoto**: la URL (`url`) y, opcionalmente, cabeceras
+  HTTP (`headers`, un mapa).
+
+Formato exacto (no hay campo `timeout`, y no hay OAuth para
+servidores remotos):
+
+```json
+{
+  "mcpServers": {
+    "mi-servidor": {
+      "type": "local",
+      "command": ["npx", "-y", "mi-servidor-mcp"],
+      "cwd": "/ruta/de/trabajo",
+      "environment": {"MI_CLAVE": "valor"},
+      "disabled": false
+    },
+    "otro-servidor": {
+      "type": "remote",
+      "url": "https://ejemplo.com/mcp",
+      "headers": {"Authorization": "Bearer ..."}
+    }
+  }
+}
+```
+
+Pasos:
+
+1. Lee `settings.json` antes de tocarlo y conserva todas las
+   demás claves: edita solo `mcpServers`, nunca reescribas el
+   archivo entero desde cero. Si `settings.json` no existe o
+   está dañado, se comporta como vacío: crea el archivo con
+   solo la clave `mcpServers`.
+2. Un servidor listado con `"disabled": true` no se arranca, sin
+   borrar su configuración. Para quitarlo del todo, borra su
+   entrada de `mcpServers`.
+3. **Reinicia gopencode.** Obligatorio: la configuración MCP se
+   lee al primer uso y se cachea para toda la vida del proceso;
+   no hay recarga en caliente. Cambiar `settings.json` sin
+   reiniciar no hace nada.
+4. Verifica tras el reinicio: cada herramienta del servidor
+   aparece como herramienta propia del agente con el nombre
+   `<servidor>_<herramienta>` — por ejemplo, el servidor
+   `mi-servidor` con la herramienta `buscar` se llama
+   `mi-servidor_buscar`. Compruébalo en la lista de herramientas
+   o llamando a `list_mcp_resources` para los recursos del
+   servidor. Si el servidor no arranca (binario ausente,
+   URL inalcanzable), sus herramientas simplemente no aparecen.
+
+## Advertencias
+
+- El nombre del directorio de una skill TIENE que coincidir
+  exactamente con el `name` de su frontmatter, o gopencode la
+  ignora. Esto vale también para la skill que acabas de
+  instalar desde una URL: verifícalo antes de darla por buena.
+- Los servidores MCP añaden herramientas al contexto del
+  modelo: un servidor con muchas herramientas consume contexto
+  en cada turno. Desactiva (`"disabled": true`) los que no se
+  usen en esta sesión.
+- Cambiar la configuración MCP exige reiniciar; instalar una
+  skill, no.
+- Las skills se cargan bajo demanda con la herramienta `skill`
+  (el catálogo viaja en el prompt del sistema en cada turno).
+  Cargar una skill no es leer su `SKILL.md` con `read`.

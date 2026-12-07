@@ -28,5 +28,9 @@ ponytail-review, ponytail-debt, ponytail-gain, ponytail-help, plus
 the gopencode self-knowledge skill (`skills/gopencode/`, written
 for this repo — not from ponytail-pro): the map of gopencode's own
 paths, config files and settings, including the rule that a
-skill's frontmatter `name` must match its directory exactly.
+skill's frontmatter `name` must match its directory exactly; plus
+the gopencode-wiki skill (`skills/gopencode-wiki/`, also written
+for this repo): how to install a skill from a URL and how to
+configure an MCP server.
 Seed version 2 (the gopencode skill joined the set after v1).
+Seed version 4 (the gopencode-wiki skill joined the set).

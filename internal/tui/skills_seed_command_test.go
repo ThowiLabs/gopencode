@@ -20,7 +20,7 @@ func TestSkillSeedInstallsMissing(t *testing.T) {
 		t.Fatalf("installSeedSkills(true) = error: %v", err)
 	}
 	if len(rep.SkillsInstalled) != len(wantSeedSkills) {
-		t.Errorf("SkillsInstalled = %v, want the 8 seed ids", rep.SkillsInstalled)
+		t.Errorf("SkillsInstalled = %v, want the 9 seed ids", rep.SkillsInstalled)
 	}
 	if len(rep.SkillsPresent) != 0 {
 		t.Errorf("SkillsPresent = %v, want none on a fresh home", rep.SkillsPresent)
@@ -37,7 +37,7 @@ func TestSkillSeedInstallsMissing(t *testing.T) {
 	// discoverable in the catalog.
 	mark, ok := loadSkillsSeedMark()
 	if !ok || mark.Version != skillsSeedVersion || len(mark.Installed) != len(wantSeedSkills) {
-		t.Errorf("seed mark = %+v (ok=%v), want version %d with all 8 ids", mark, ok, skillsSeedVersion)
+		t.Errorf("seed mark = %+v (ok=%v), want version %d with all 9 ids", mark, ok, skillsSeedVersion)
 	}
 	if catalog := skillCatalogText(t.TempDir()); !strings.Contains(catalog, "- ponytail:") {
 		t.Errorf("skillCatalogText after seed = %q, want the ponytail line", catalog)
@@ -64,7 +64,7 @@ func TestSkillSeedAlreadyInstalledIsNoop(t *testing.T) {
 		t.Errorf("SkillsInstalled = %v, want none when everything is already there", rep.SkillsInstalled)
 	}
 	if len(rep.SkillsPresent) != len(wantSeedSkills) {
-		t.Errorf("SkillsPresent = %v, want all 8 seed ids", rep.SkillsPresent)
+		t.Errorf("SkillsPresent = %v, want all 9 seed ids", rep.SkillsPresent)
 	}
 	if len(rep.CommandsInstalled) != 0 {
 		t.Errorf("CommandsInstalled = %v, want none when everything is already there", rep.CommandsInstalled)
@@ -75,7 +75,7 @@ func TestSkillSeedAlreadyInstalledIsNoop(t *testing.T) {
 	if data, _ := os.ReadFile(skillFile); !strings.Contains(string(data), "# Mine, not the seed.") {
 		t.Errorf("user SKILL.md was overwritten by /skill seed: %q", data)
 	}
-	if got := seedInstallText(rep, nil); !strings.Contains(got, "Already installed (8)") || strings.Contains(got, "Installed default skills") {
+	if got := seedInstallText(rep, nil); !strings.Contains(got, "Already installed (9)") || strings.Contains(got, "Installed default skills") {
 		t.Errorf("seedInstallText = %q, want the already-installed report only", got)
 	}
 }
@@ -106,14 +106,14 @@ func TestSkillSeedRecoversDeletedSkill(t *testing.T) {
 		t.Errorf("SkillsInstalled = %v, want only [ponytail]", rep.SkillsInstalled)
 	}
 	if len(rep.SkillsPresent) != len(wantSeedSkills)-1 {
-		t.Errorf("SkillsPresent = %v, want the other 7 seed ids", rep.SkillsPresent)
+		t.Errorf("SkillsPresent = %v, want the other 8 seed ids", rep.SkillsPresent)
 	}
 	if _, err := os.Stat(filepath.Join(deleted, "SKILL.md")); err != nil {
 		t.Errorf("deleted seed skill ponytail was not recovered: %v", err)
 	}
 	mark, _ := loadSkillsSeedMark()
 	if len(mark.Installed) != len(wantSeedSkills) {
-		t.Errorf("seed mark installed = %v, want all 8 ids after recovery", mark.Installed)
+		t.Errorf("seed mark installed = %v, want all 9 ids after recovery", mark.Installed)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestRunSkillSlashSeed(t *testing.T) {
 		t.Fatal("no session message after /skill seed")
 	}
 	body := msgs[len(msgs)-1].Body
-	if !strings.Contains(body, "Installed default skills (8)") || !strings.Contains(body, "ponytail") {
+	if !strings.Contains(body, "Installed default skills (9)") || !strings.Contains(body, "ponytail") {
 		t.Errorf("/skill seed message = %q, want the installed report with ponytail", body)
 	}
 	if !strings.Contains(body, "no restart needed") {
@@ -166,7 +166,7 @@ func TestRunSkillSlashSeed(t *testing.T) {
 		t.Fatal("second /skill seed not handled")
 	}
 	body = m.cur().messages[len(m.cur().messages)-1].Body
-	if !strings.Contains(body, "Already installed (8)") || strings.Contains(body, "Installed default skills") {
+	if !strings.Contains(body, "Already installed (9)") || strings.Contains(body, "Installed default skills") {
 		t.Errorf("second /skill seed message = %q, want the already-installed report only", body)
 	}
 	// The usage still documents install.

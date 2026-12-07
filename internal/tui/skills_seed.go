@@ -56,8 +56,10 @@ var skillsSeedFS embed.FS
 // skill source; gopencode no longer discovers those) — note the
 // seed never overwrites a skill already on disk, so an existing
 // install keeps its old copy until the user deletes it and runs
-// /skill seed; new installs get the corrected text.
-const skillsSeedVersion = 3
+// /skill seed; new installs get the corrected text. Version 4
+// adds the gopencode-wiki skill (install a skill from a URL,
+// configure an MCP server).
+const skillsSeedVersion = 4
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

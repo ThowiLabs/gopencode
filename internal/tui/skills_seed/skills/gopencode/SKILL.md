@@ -183,8 +183,8 @@ turno.
    y dile al usuario dónde quedó instalada.
 
 Para reponer las skills que trae gopencode: `/skill seed`
-instala las del paquete inicial (esta skill `gopencode` y las 7
-de ponytail) en `~/.gopencode/skills`, incluidas las que falten
+instala las del paquete inicial (esta skill `gopencode`, la skill
+`gopencode-wiki` y las 7 de ponytail) en `~/.gopencode/skills`, incluidas las que falten
 en disco, sin tocar los archivos que ya existen. En el primer
 arranque se instalan solas y se registran en `skillsSeeded`; una
 skill que el usuario borra no se recrea sola en el arranque —
@@ -193,6 +193,8 @@ solo `/skill seed` la recupera.
 ### Skills que trae gopencode
 
 - `gopencode` (esta): el mapa de gopencode.
+- `gopencode-wiki`: instalar una skill desde una URL y
+  configurar un servidor MCP.
 - `ponytail`, `ponytail-workflow`, `ponytail-audit`,
   `ponytail-review`, `ponytail-debt`, `ponytail-gain`,
   `ponytail-help`: modo desarrollador senior perezoso.

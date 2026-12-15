@@ -421,10 +421,20 @@ func shrinkHistoryLevel(msgs []openai.Message, sysLen, level int) []openai.Messa
 		return out
 	}
 	// Level 3 drops the emptied tool rows (their calls were
-	// dropped with the assistant messages above).
+	// dropped with the assistant messages above) — and the
+	// assistant messages the level emptied with them. An
+	// assistant that only made tool calls, with no text, comes
+	// out of the level with neither content nor tool_calls,
+	// and llama.cpp rejects the retried request with 400
+	// "Assistant message must contain either 'content' or
+	// 'tool_calls'!". The whole row goes, like its tool rows:
+	// it carried no text, and its calls are gone.
 	kept := out[:0]
 	for _, m := range out {
 		if m.Role == "tool" && m.ToolCallID == "" {
+			continue
+		}
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
 			continue
 		}
 		kept = append(kept, m)

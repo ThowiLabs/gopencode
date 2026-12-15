@@ -7,6 +7,7 @@ package tui
 // no network.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -503,6 +504,63 @@ func TestLengthReasoningOnlyDoesNotSendEmptyAssistant(t *testing.T) {
 	}
 }
 
+func TestShrinkHistoryLevel3DropsEmptiedAssistant(t *testing.T) {
+	// Level 3 drops the calls of an assistant message that
+	// only made tool calls, with no text — and must drop the
+	// message itself with them. Before the fix the message
+	// survived with neither content nor tool_calls, and the
+	// retried request after an overflow 400d on llama.cpp
+	// ("Assistant message must contain either 'content' or
+	// 'tool_calls'!").
+	readCall := openai.ToolCall{ID: "c1", Type: "function", Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"pista.gd"}`}}
+	msgs := []openai.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "old question"},
+		{Role: "assistant", ToolCalls: []openai.ToolCall{readCall}},
+		{Role: "tool", Content: "file content here", ToolCallID: "c1"},
+		{Role: "assistant", Content: "here is the answer"},
+		{Role: "user", Content: "new question"},
+	}
+	shrunk := shrinkHistoryLevel(msgs, 1, 3)
+	for _, m := range shrunk {
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+			t.Errorf("level 3 kept an empty assistant message: %+v", m)
+		}
+		if m.Role == "tool" && m.ToolCallID == "c1" {
+			t.Errorf("level 3 kept the emptied tool row: %+v", m)
+		}
+	}
+	// The text assistant survives the level (clipped, not
+	// dropped) and the user messages are untouched.
+	found := false
+	for _, m := range shrunk {
+		if m.Role == "assistant" && m.Content == "here is the answer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("level 3 dropped the text assistant: %+v", shrunk)
+	}
+	if len(shrunk) != 4 {
+		t.Errorf("level 3 kept %d messages, want 4 (system + 2 users + text assistant)", len(shrunk))
+	}
+	// Levels 1 and 2 keep the call: the assistant is valid
+	// there (it still has its tool_calls), so nothing is
+	// dropped for it.
+	for _, level := range []int{1, 2} {
+		kept := shrinkHistoryLevel(msgs, 1, level)
+		calls := false
+		for _, m := range kept {
+			if m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].ID == "c1" {
+				calls = true
+			}
+		}
+		if !calls {
+			t.Errorf("level %d dropped the tool-call assistant, want it kept", level)
+		}
+	}
+}
+
 func TestLengthThreeStrikesErrors(t *testing.T) {
 	srv := newScriptedChatServer(t, "unused",
 		scriptedTurn{lines: sseLength("part one...")},
@@ -661,6 +719,41 @@ func TestOverflowWithNothingToCompactErrors(t *testing.T) {
 	}
 	if turns, _ := srv.counts(); turns != 1 {
 		t.Errorf("server saw %d turn requests, want 1 (no retry)", turns)
+	}
+}
+
+func TestRecoverFromOverflowLevel3DropsEmptiedAssistant(t *testing.T) {
+	// The overflow retry runs the progressive levels when
+	// compaction alone does not fit the target: level 3 must
+	// not leave an emptied assistant in the retried request.
+	srv := newScriptedChatServer(t, "unused")
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	long := strings.Repeat("x", 1500)
+	readCall := openai.ToolCall{ID: "c1", Type: "function", Function: openai.FunctionCall{Name: "read", Arguments: `{"path":"pista.gd"}`}}
+	msgs := []openai.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "old question"},
+		{Role: "assistant", ToolCalls: []openai.ToolCall{readCall}},
+		{Role: "tool", Content: long, ToolCallID: "c1"},
+		{Role: "user", Content: "new question"},
+	}
+	// keepStep huge: nothing compacts (no summary request),
+	// so the levels do the shrinking; target tiny: all three
+	// levels run.
+	newMessages, _, _, changed, err := recoverFromOverflow(context.Background(), client, "test-model", msgs, 1, 4096, 1000, 100000, 10)
+	if err != nil {
+		t.Fatalf("recoverFromOverflow error: %v", err)
+	}
+	if !changed {
+		t.Fatal("recoverFromOverflow changed nothing, want a shrink")
+	}
+	for _, m := range newMessages {
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+			t.Errorf("recovered messages keep an empty assistant: %+v", m)
+		}
+	}
+	if _, summaries := srv.counts(); summaries != 0 {
+		t.Errorf("server saw %d summary requests, want 0 (nothing compacted)", summaries)
 	}
 }
 

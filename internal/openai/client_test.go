@@ -953,3 +953,82 @@ func TestStreamToolCallDeliveredOnceAcrossRetry(t *testing.T) {
 		t.Errorf("attempts = %d, want 2 (first cut, second clean)", attempts)
 	}
 }
+
+func TestMessageMarshalJSONEmptyAssistant(t *testing.T) {
+	// An assistant message with neither content nor tool_calls
+	// is rejected by llama.cpp with 400 "Assistant message
+	// must contain either 'content' or 'tool_calls'!". The
+	// wire never sends one: it gets the "(no output)"
+	// placeholder instead, keeping the turn-taking (and any
+	// replayed reasoning) intact.
+	marshal := func(m Message) map[string]json.RawMessage {
+		t.Helper()
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("json.Marshal(%+v) error: %v", m, err)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(data, &obj); err != nil {
+			t.Fatalf("json.Unmarshal(%s) error: %v", data, err)
+		}
+		return obj
+	}
+	content := func(obj map[string]json.RawMessage) string {
+		raw, ok := obj["content"]
+		if !ok {
+			return "<absent>"
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "<not a string>"
+		}
+		return s
+	}
+	// Empty assistant -> placeholder.
+	if got := content(marshal(Message{Role: "assistant"})); got != "(no output)" {
+		t.Errorf("empty assistant content = %q, want %q", got, "(no output)")
+	}
+	// Whitespace-only assistant -> placeholder.
+	if got := content(marshal(Message{Role: "assistant", Content: "   "})); got != "(no output)" {
+		t.Errorf("whitespace assistant content = %q, want %q", got, "(no output)")
+	}
+	// Reasoning-only assistant keeps its reasoning and gets
+	// the placeholder.
+	obj := marshal(Message{Role: "assistant", ReasoningContent: "thinking..."})
+	if got := content(obj); got != "(no output)" {
+		t.Errorf("reasoning-only assistant content = %q, want %q", got, "(no output)")
+	}
+	if _, ok := obj["reasoning_content"]; !ok {
+		t.Errorf("reasoning-only assistant lost its reasoning_content: %v", obj)
+	}
+	// The placeholder round-trips back to content.
+	var back Message
+	data, _ := json.Marshal(Message{Role: "assistant"})
+	if err := json.Unmarshal(data, &back); err != nil || back.Content != "(no output)" {
+		t.Errorf("round-trip = %+v, err = %v, want Content %q", back, err, "(no output)")
+	}
+	// Text assistant unchanged.
+	if got := content(marshal(Message{Role: "assistant", Content: "hello"})); got != "hello" {
+		t.Errorf("text assistant content = %q, want %q", got, "hello")
+	}
+	// Tool-call assistant without text unchanged: a valid
+	// shape, no placeholder.
+	obj = marshal(Message{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: FunctionCall{Name: "read", Arguments: "{}"}}}})
+	if _, ok := obj["content"]; ok {
+		t.Errorf("tool-call assistant gained content: %v", obj)
+	}
+	if _, ok := obj["tool_calls"]; !ok {
+		t.Errorf("tool-call assistant lost its tool_calls: %v", obj)
+	}
+	// Parts assistant unchanged.
+	obj = marshal(Message{Role: "assistant", Parts: []ContentPart{TextPart("hi")}})
+	if _, ok := obj["content"]; !ok {
+		t.Errorf("parts assistant lost its content array: %v", obj)
+	}
+	// Non-assistant empty messages are left alone: the loop
+	// fills those upstream, and inventing text for them here
+	// would hide a caller bug.
+	if _, ok := marshal(Message{Role: "user"})["content"]; ok {
+		t.Error("empty user message gained content")
+	}
+}

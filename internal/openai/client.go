@@ -148,6 +148,26 @@ func (m Message) MarshalJSON() ([]byte, error) {
 		}
 		obj["content"] = parts
 	}
+	// An assistant message with neither content nor tool_calls
+	// (and no parts) is rejected by llama.cpp with 400
+	// "Assistant message must contain either 'content' or
+	// 'tool_calls'!". One can still reach the wire — a history
+	// shrink that emptied it, a reasoning-only reply the loop
+	// did not filter — so the wire never sends one: give it a
+	// minimal placeholder instead of the turn dying on the
+	// next request. The placeholder keeps the turn-taking (and
+	// any replayed reasoning) intact; dropping the message is
+	// not possible here — MarshalJSON sees one message, not
+	// the request — and a stub that says the assistant
+	// produced no output is the honest record, the same
+	// "(no output)" the tool executor uses for empty results.
+	// A user, system or tool message with empty content is
+	// left alone: the loop fills those upstream
+	// (nonEmptyMessageContent), and inventing text for them
+	// here would hide a caller bug.
+	if m.Role == "assistant" && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && len(m.Parts) == 0 {
+		obj["content"] = json.RawMessage(`"(no output)"`)
+	}
 	if m.ReasoningContent == "" || m.ReasoningField == "" || m.ReasoningField == "reasoning_content" {
 		return json.Marshal(obj)
 	}

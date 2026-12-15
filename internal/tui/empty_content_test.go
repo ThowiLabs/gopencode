@@ -15,6 +15,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,5 +202,55 @@ func TestEmptyToolResultKeepsRealOutput(t *testing.T) {
 	out := mustExecFileTool(t, ex, fileToolCall("shell", `{"command":"echo hello"}`))
 	if out != "hello" {
 		t.Fatalf("shell echo = %q, want %q", out, "hello")
+	}
+}
+
+func TestReasoningOnlyStopLeavesNoEmptyAssistant(t *testing.T) {
+	// The screenshot flow: a long Thought (reasoning only),
+	// then an empty reply with finish "stop". The turn ends
+	// cleanly — no second request, no 400 — and the empty
+	// assistant row the turn leaves behind never reaches the
+	// next turn's request: the loop drops the empty streaming
+	// message at done, and agentHistory skips an assistant
+	// row with neither text nor calls. This locks in the
+	// guards the length fix (14d1cea) already relies on; the
+	// level-3 and MarshalJSON fixes cover the paths that
+	// were not guarded.
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: []string{
+			`data: {"choices":[{"delta":{"reasoning_content":"thinking hard..."}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		}})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoop(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "ask something"}}, exec)
+	for _, ev := range events {
+		if ev.kind == "error" {
+			t.Fatalf("turn errored: %v", ev.err)
+		}
+	}
+	done := findCompactionEvent(events, "done")
+	if done == nil {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	if turns, _ := srv.counts(); turns != 1 {
+		t.Errorf("server saw %d turn requests, want 1 (no continuation)", turns)
+	}
+	// The next turn's history skips the empty assistant row.
+	m := New("/tmp/gopencode-work")
+	s := &Session{messages: []Message{
+		{Role: "user", Body: "ask something"},
+		{Role: "assistant", Body: ""},
+		{Role: "user", Body: "continua"},
+	}}
+	hist := m.agentHistory(s)
+	for _, msg := range hist {
+		if msg.Role == "assistant" && strings.TrimSpace(msg.Content) == "" && len(msg.ToolCalls) == 0 {
+			t.Errorf("next turn history carries an empty assistant: %+v", msg)
+		}
+	}
+	if len(hist) != 2 {
+		t.Errorf("history = %+v, want 2 (the two user messages)", hist)
 	}
 }

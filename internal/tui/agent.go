@@ -2166,8 +2166,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// apply it unless the user renamed meanwhile (or the
 		// title is empty / identical, which
 		// applyGeneratedTitle also rejects). No listening to
-		// re-arm: the turn is long over.
+		// re-arm: the turn is long over. The title is saved
+		// with the session, or an abrupt close right after
+		// the title lands would lose it.
 		if applyGeneratedTitle(s, ev.text) {
+			m.persistSession(s)
 			refresh()
 		}
 		return nil
@@ -2301,7 +2304,12 @@ func (m *Model) titleGenCmd(s *Session) tea.Cmd {
 	gen := m.agentGen[s.id]
 	client := m.clientForProvider(p, s.id)
 	return func() tea.Msg {
-		title, err := generateSessionTitle(context.Background(), client, reqModel, first, "", nil)
+		// Best effort: a title that takes too long is not
+		// worth waiting for — the session keeps its default
+		// title, like any other title failure.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		title, err := generateSessionTitle(ctx, client, reqModel, first, "", nil)
 		if err != nil || title == "" {
 			// Silent, like opencode: a failed title attempt
 			// leaves the session untitled. A nil message is

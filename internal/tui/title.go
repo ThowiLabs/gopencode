@@ -11,19 +11,13 @@
 // the title, the first non-empty line wins, and the title is
 // capped at 100 characters.
 //
-// WIRING (not done here — agent.go is owned by another agent):
-// after the first exchange of a session completes, in the
-// agentEvent "done" handling (agent.go, Update), call:
-//
-//	if s := m.sessionByID(ev.sessionID); s != nil && shouldGenerateTitle(s) {
-//	    go func() {
-//	        title, err := generateSessionTitle(ctx, client, reqModel,
-//	            sessionFirstUserMessage(s), "", nil)
-//	        if err == nil {
-//	            applyGeneratedTitle(s, title) // re-checks customTitle
-//	        }
-//	    }()
-//	}
+// WIRING: after the first exchange of a session completes, in
+// the agentEvent "done" handling (agent.go, Update), titleGenCmd
+// launches the request in a Bubble Tea worker goroutine and the
+// "title" event applies it (applyGeneratedTitle) and saves the
+// session, so the title survives an abrupt close. The request
+// runs off the main agent loop, carries no tools and no system
+// prompt, never enters the transcript, and fails silently.
 //
 // Notes for the wiring agent:
 //   - The client and model are the session's own (startAgentLoop
@@ -50,10 +44,10 @@
 //   - The title request carries no tools and no system prompt:
 //     opencode's title attempt sends one user message with the
 //     framing prompt (title.ts: attempt(), context.request.title
-//     with the title agent's system, which is empty). It uses the
-//     same max_tokens/stream_options as a normal request
-//     (32000, include_usage) because the client always sends
-//     them.
+//     with the title agent's system, which is empty). It asks
+//     for a few words only, so max_tokens is small (a title
+//     needs tens of tokens, not the 32000 of a normal request)
+//     and the call stays cheap.
 package tui
 
 import (
@@ -174,6 +168,11 @@ func cleanTitle(raw string) string {
 	return ""
 }
 
+// maxTitleTokens bounds the title request: a title is a few
+// words, so tens of tokens are plenty — the call stays cheap
+// instead of paying for a full reply budget.
+const maxTitleTokens = 64
+
 // generateSessionTitle asks the model for a title for the
 // session whose first user message is firstUser. history is the
 // session's chat history (openai.Message list, as agentHistory
@@ -187,7 +186,7 @@ func generateSessionTitle(ctx context.Context, client module.ChatTransport, mode
 	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
 		Model:         model,
 		Messages:      []openai.Message{{Role: "user", Content: buildTitlePrompt(firstUser, currentTitle, history)}},
-		MaxTokens:     32000,
+		MaxTokens:     maxTitleTokens,
 		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
 	}, nil)
 	if err != nil {

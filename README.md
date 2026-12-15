@@ -187,6 +187,10 @@ directory, including untagged legacy ones, and opening one
 from there reopens it (and tags a legacy session with the
 directory). `/export` saves a conversation
 to markdown or JSON (no `/import`).
+After the first exchange of a session, the model generates a
+short title for it, shown in the tab and the session list; a
+title set by renaming is never overwritten, and a failed title
+request silently keeps the default title.
 `/rewind` undoes a turn's file changes: every turn that changes
 files leaves a copy-on-write checkpoint (pre-turn content under
 `rewind/<sessionID>/<checkpointID>/`, max 20 per session); picking

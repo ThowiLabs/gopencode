@@ -597,6 +597,23 @@ func isOverflowError(err error) bool {
 	return errors.As(err, &perr) && perr.Class == openai.ClassOverflow
 }
 
+// isBadToolCallJSONError reports whether err is a provider 500
+// rejecting the model's freshly generated tool-call arguments as
+// invalid JSON (llama.cpp: "Failed to parse tool call arguments
+// as JSON: [json.exception.parse_error.101] ... control character
+// U+000A (LF) must be escaped ..."). The request gopencode sent
+// cannot be the cause: Go's json.Marshal always escapes control
+// characters in strings, and the reasoning replay is built from
+// parsed JSON, so a raw newline inside a string can only come
+// from the model's own output, parsed server-side.
+func isBadToolCallJSONError(err error) bool {
+	var perr *openai.ProviderError
+	if !errors.As(err, &perr) {
+		return false
+	}
+	return perr.Status == 500 && strings.Contains(perr.Message, "Failed to parse tool call arguments as JSON")
+}
+
 // --- overflow recovery -----------------------------------------------------
 
 // overflowShrinkSteps are opencode's SHRINK_STEPS
@@ -924,3 +941,18 @@ const continueAfterOutputLimit = "Your last response hit the output token limit 
 // assistant messages all ended with finish "length"). The third
 // truncation ends the turn with an error instead of looping.
 const maxLengthContinuations = 3
+
+// badToolCallJSONPrompt is the corrective user message the loop
+// sends after the provider rejects the model's tool-call
+// arguments as invalid JSON (see isBadToolCallJSONError): the
+// model re-emits the call with valid JSON instead of the turn
+// dying mid-task. It is turn-scoped — it goes into the loop's
+// request history, never into the transcript — like
+// continueAfterOutputLimit.
+const badToolCallJSONPrompt = "Your last tool call was rejected because its arguments were not valid JSON: a raw newline appeared inside a string. Re-emit the tool call with complete, valid JSON arguments — escape newlines inside strings as \\n and never put a raw line break inside a string value."
+
+// maxBadToolCallJSONRecoveries is how many consecutive
+// bad-tool-call-JSON recoveries a turn tolerates before giving
+// up with the provider's error instead of looping forever on a
+// model that keeps emitting invalid JSON.
+const maxBadToolCallJSONRecoveries = 3

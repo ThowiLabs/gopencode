@@ -2009,3 +2009,181 @@ func TestLoopToolCallCutMidArgumentsRetries(t *testing.T) {
 		t.Errorf("server saw %d requests, want 2 (cut round + retry)", requests)
 	}
 }
+
+// fakeReply is one scripted reply of a fake chat server: an HTTP
+// error (status != 200, body is the raw error body) or a 200 SSE
+// script (status 200, script is the SSE lines).
+type fakeReply struct {
+	status int
+	body   string
+	script []string
+}
+
+// fakeReplyServer serves POST /v1/chat/completions with one
+// scripted reply per request (replies[i] for the i-th request;
+// the last repeats) and records every decoded request body.
+type fakeReplyServer struct {
+	*httptest.Server
+	mu      sync.Mutex
+	bodies  []openai.ChatRequest
+	replies []fakeReply
+}
+
+func newFakeReplyServer(t *testing.T, replies ...fakeReply) *fakeReplyServer {
+	t.Helper()
+	f := &fakeReplyServer{replies: replies}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var req openai.ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			f.mu.Lock()
+			f.bodies = append(f.bodies, req)
+			f.mu.Unlock()
+		}
+		f.mu.Lock()
+		n := len(f.bodies) - 1
+		if n >= len(f.replies) {
+			n = len(f.replies) - 1
+		}
+		reply := f.replies[n]
+		f.mu.Unlock()
+		if reply.status != http.StatusOK {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(reply.status)
+			fmt.Fprint(w, reply.body)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for _, line := range reply.script {
+			fmt.Fprintln(w, line)
+			fmt.Fprintln(w)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		fmt.Fprintln(w, "data: [DONE]")
+		fmt.Fprintln(w)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *fakeReplyServer) requests() []openai.ChatRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]openai.ChatRequest, len(f.bodies))
+	copy(out, f.bodies)
+	return out
+}
+
+// badToolCallJSON500Body is the llama.cpp 500 for a model that
+// emitted tool-call arguments with a raw newline inside a
+// string: the server's nlohmann/json refuses them.
+const badToolCallJSON500Body = `{"error":{"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 2, column 0: syntax error while parsing value - invalid string: control character U+000A (LF) must be escaped to \\u000A or \\n; last read: '\"in_progr<U+000A>'"}}`
+
+// TestLoopBadToolCallJSONRecovers: the provider rejects the
+// model's tool-call arguments as invalid JSON (llama.cpp 500, a
+// raw newline inside a string) on the first request. The turn
+// does NOT end: the loop sends the corrective prompt, the model
+// re-emits the call with valid arguments, the tool runs, and the
+// turn completes with text. The client retries are off for the
+// test, so the 500 reaches the loop at once (in production the
+// client retries the identical request first, then the loop
+// recovers the same way).
+func TestLoopBadToolCallJSONRecovers(t *testing.T) {
+	srv := newFakeReplyServer(t,
+		fakeReply{status: 500, body: badToolCallJSON500Body},
+		fakeReply{status: 200, script: []string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"pista.gd\"}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		}},
+		fakeReply{status: 200, script: []string{
+			`data: {"choices":[{"delta":{"content":"The track is ready."}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		}},
+	)
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	client.MaxRetries = -1
+	exec := &stubExecutor{result: "file contents"}
+	events := collectLoop(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "read pista.gd"}}, exec)
+	var done *agentEvent
+	for i := range events {
+		if events[i].kind == "error" {
+			t.Fatalf("events = %+v, want no error event (the turn recovers)", events)
+		}
+		if events[i].kind == "done" {
+			done = &events[i]
+		}
+	}
+	if done == nil || done.text != "The track is ready." {
+		t.Fatalf("done event = %+v, want the final text", done)
+	}
+	calls := exec.recorded()
+	if len(calls) != 1 || calls[0].Function.Name != "read" ||
+		calls[0].Function.Arguments != `{"path":"pista.gd"}` {
+		t.Fatalf("executor calls = %+v, want the single reissued read", calls)
+	}
+	reqs := srv.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("server saw %d requests, want 3 (500 + reissue + final)", len(reqs))
+	}
+	second := reqs[1].Messages
+	// system, user, corrective prompt.
+	if len(second) != 3 {
+		t.Fatalf("second request messages = %+v, want 3", second)
+	}
+	if second[2].Role != "user" || second[2].Content != badToolCallJSONPrompt {
+		t.Errorf("second request last message = %+v, want the corrective user prompt", second[2])
+	}
+	third := reqs[2].Messages
+	// system, user, corrective prompt, assistant-with-read-call, tool result.
+	if len(third) != 5 {
+		t.Fatalf("third request messages = %+v, want 5", third)
+	}
+	if third[3].Role != "assistant" || len(third[3].ToolCalls) != 1 || third[3].ToolCalls[0].ID != "call_1" {
+		t.Errorf("third request assistant message = %+v, want the reissued read call", third[3])
+	}
+	if third[4].Role != "tool" || third[4].ToolCallID != "call_1" || third[4].Content != "file contents" {
+		t.Errorf("third request tool message = %+v, want the read result", third[4])
+	}
+}
+
+// TestLoopBadToolCallJSONFailsAfterBound: the provider keeps
+// rejecting every tool-call arguments as invalid JSON. The turn
+// fails after maxBadToolCallJSONRecoveries recoveries instead of
+// looping forever: one error event, and exactly
+// maxBadToolCallJSONRecoveries+1 requests.
+func TestLoopBadToolCallJSONFailsAfterBound(t *testing.T) {
+	srv := newFakeReplyServer(t,
+		fakeReply{status: 500, body: badToolCallJSON500Body},
+	)
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	client.MaxRetries = -1
+	events := collectLoop(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "read pista.gd"}}, &stubExecutor{result: "unused"})
+	var errEvent *agentEvent
+	for i := range events {
+		if events[i].kind == "done" {
+			t.Fatalf("events = %+v, want no done event", events)
+		}
+		if events[i].kind == "error" {
+			errEvent = &events[i]
+		}
+	}
+	if errEvent == nil || !strings.Contains(errEvent.err.Error(), "500") {
+		t.Fatalf("error event = %+v, want the provider 500", errEvent)
+	}
+	if n := len(srv.requests()); n != maxBadToolCallJSONRecoveries+1 {
+		t.Errorf("server saw %d requests, want %d (initial + %d recoveries)", n, maxBadToolCallJSONRecoveries+1, maxBadToolCallJSONRecoveries)
+	}
+}

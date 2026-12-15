@@ -554,6 +554,28 @@ func TestLengthStreakResetsOnToolRound(t *testing.T) {
 	}
 }
 
+// TestIsBadToolCallJSONError: only the llama.cpp 500 rejecting
+// the model's tool-call arguments as invalid JSON counts —
+// other 500s, other statuses, and non-provider errors do not.
+func TestIsBadToolCallJSONError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"llama.cpp 500", &openai.ProviderError{Status: 500, Message: "provider returned 500: Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 2, column 0"}, true},
+		{"other 500", &openai.ProviderError{Status: 500, Message: "provider returned 500: Internal server error"}, false},
+		{"400 with same text", &openai.ProviderError{Status: 400, Message: "provider returned 400: Failed to parse tool call arguments as JSON"}, false},
+		{"plain error", fmt.Errorf("provider returned 500: Failed to parse tool call arguments as JSON"), false},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		if got := isBadToolCallJSONError(tc.err); got != tc.want {
+			t.Errorf("isBadToolCallJSONError(%v) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // --- overflow -----------------------------------------------------------------
 
 func TestOverflowCompactsAndRetriesOnce(t *testing.T) {

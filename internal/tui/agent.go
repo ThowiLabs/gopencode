@@ -476,6 +476,11 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	lengthStreak := 0
 	overflowAttempts := 0
 	rejectedSize := 0
+	// badJSONAttempts counts consecutive recoveries from a
+	// provider 500 rejecting the model's tool-call arguments as
+	// invalid JSON: after maxBadToolCallJSONRecoveries the turn
+	// fails instead of looping (see the error handling below).
+	badJSONAttempts := 0
 	// turnTokens accumulates the output tokens of every round
 	// (wave 5, piece 4): the stream reports usage per request,
 	// and the strip shows the running total live ("↓ N tokens")
@@ -787,12 +792,35 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				}
 				continue
 			}
+			// Bad tool-call JSON (llama.cpp 500): the model
+			// emitted a tool call whose arguments are not
+			// valid JSON — a raw control character inside a
+			// string — and the server refused it. The turn
+			// does NOT end here: the model gets a corrective
+			// user message and re-emits the call, like the
+			// tool.input-incomplete recovery. Bounded: after
+			// maxBadToolCallJSONRecoveries the turn fails with
+			// the provider's error instead of looping. The
+			// round's settled calls keep their results in the
+			// history first, so no call is left without its
+			// result.
+			if isBadToolCallJSONError(err) {
+				if badJSONAttempts >= maxBadToolCallJSONRecoveries {
+					emit(agentEvent{kind: "error", err: err})
+					return
+				}
+				appendRoundMessages(resp.Text, reasoningFromResponse(resp))
+				messages = append(messages, openai.Message{Role: "user", Content: badToolCallJSONPrompt})
+				badJSONAttempts++
+				emit(agentEvent{kind: "continued"})
+				continue
+			}
 			emit(agentEvent{kind: "error", err: err})
 			return
 		}
 		// A round completed: a later overflow in this turn gets
 		// a fresh shrink ladder.
-		overflowAttempts, rejectedSize = 0, 0
+		overflowAttempts, rejectedSize, badJSONAttempts = 0, 0, 0
 		// The round reported usage: accumulate it into the
 		// turn total and report it live, so the strip shows the
 		// running count ("↓ N tokens") while the turn is still

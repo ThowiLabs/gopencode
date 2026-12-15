@@ -2138,6 +2138,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// the finished turn, and the steered turn saves itself
 		// when it ends.
 		m.persistSession(s)
+		// The turn ended cleanly: the tab is registered
+		// now, not only on a clean quit, so an abrupt close
+		// afterwards still restores this session on the next
+		// startup (persist.go).
+		m.persistOpenTabs()
 		// The turn ended cleanly: its checkpoint finalizes
 		// (rewind.go) before any queued message steers into a
 		// new turn — persistSession above may have migrated
@@ -2184,6 +2189,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// Files may have changed before the error: the turn's
 		// checkpoint finalizes so /rewind can undo them.
 		m.finalizeRewindTurn(s)
+		// A failed turn is still saved: the transcript up to
+		// the error (and the error notice) must not wait for
+		// the next clean turn end or quit.
+		m.persistSession(s)
+		m.persistOpenTabs()
 		m.resize()
 		return nil
 	case "interrupted":
@@ -2196,8 +2206,10 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// the model cannot retry it. The calls that did
 		// finish keep their results in the transcript; the
 		// denied call shows as declined. The turn ends like
-		// an error (no footer, no persist, no inbox steer),
-		// and the agent is ready for the user's next message.
+		// an error (no footer, no inbox steer), and the agent
+		// is ready for the user's next message — but the
+		// transcript is saved, so the interrupted turn is
+		// not lost until the next clean turn end or quit.
 		s.running = false
 		s.busyPhase = ""
 		m.dropEmptyStreamingAssistant(s)
@@ -2214,6 +2226,8 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// Files may have changed before the refusal: the turn's
 		// checkpoint finalizes so /rewind can undo them.
 		m.finalizeRewindTurn(s)
+		m.persistSession(s)
+		m.persistOpenTabs()
 		m.resize()
 		return nil
 	default: // "cancelled" (and anything unknown): stop quietly.
@@ -2227,6 +2241,11 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		// Files may have changed before the cancel: the turn's
 		// checkpoint finalizes so /rewind can undo them.
 		m.finalizeRewindTurn(s)
+		// The cancelled turn is still saved, like an
+		// interrupted one, so it is not lost until the next
+		// clean turn end or quit.
+		m.persistSession(s)
+		m.persistOpenTabs()
 		m.resize()
 		return nil
 	}

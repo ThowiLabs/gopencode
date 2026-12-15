@@ -2148,6 +2148,10 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.append(Message{Role: "user", Body: text, Images: imgs})
+	// The user's message is saved now, before the turn runs,
+	// so it is already in the store if the process is killed
+	// mid-turn — the turn end is not the first save.
+	m.persistSession(m.cur())
 	// Stage 2 step 1: when the session's model belongs to a saved
 	// custom provider, the message starts a real agent turn
 	// against it (streaming reply, tool loop, busy spinner). With
@@ -2158,6 +2162,9 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	}
 	m.append(Message{Role: "assistant", Body: stage1EchoReply})
 	m.append(Message{Role: "footer", Body: m.modelName()})
+	// The echo path has no turn end to save it, so the reply
+	// is saved here (SaveSessions used to be its only save).
+	m.persistSession(m.cur())
 	return m, nil
 }
 

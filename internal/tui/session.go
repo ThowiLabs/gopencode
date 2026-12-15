@@ -271,6 +271,13 @@ func (m *Model) deleteSession(id string) {
 		}
 	}
 	if idx < 0 {
+		// Not a tab: a stored session listed in /sessions
+		// (persist.go) but never opened as one. Deleting it
+		// still drops the stored row, or the row would keep
+		// showing in the list.
+		DeletePersistedSession(m.sessionStore, id)
+		deleteRewindSession(id)
+		m.deleteArmed = ""
 		return
 	}
 	// Deleting drops the stored row too, or the session would

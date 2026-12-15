@@ -2,6 +2,7 @@ package tui
 
 import (
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ThowiLabs/gopencode/internal/image"
@@ -18,7 +19,14 @@ import (
 //     rebuilds the tab strip from it (loadPersistedSessions).
 //     New stays in-memory only, so tests never touch the disk.
 //   - Turn end: the "done" handler in agent.go calls
-//     persistSession, then deliverInbox (inbox.go) for the steer.
+//     persistSession, then persistOpenTabs (so the tab is
+//     registered at turn end, not only on a clean quit —
+//     an abrupt close afterwards still restores it), then
+//     deliverInbox (inbox.go) for the steer. submit()
+//     (model.go) saves the user's message before the turn
+//     runs, and the error / interrupted / cancelled handlers
+//     save the failed turn, so nothing waits for the next
+//     clean turn end or quit to reach the store.
 //   - New session (newSessionTab in session.go): the tab keeps its
 //     in-memory id ("s1", "s2", …) until its first save, when
 //     persistSession gives it a durable one.
@@ -278,6 +286,113 @@ func (m *Model) loadPersistedSessions() {
 	if m.ready {
 		m.loadSession()
 	}
+}
+
+// sessionListEntry is one /sessions row: a restored tab, or a
+// stored session that is not a tab.
+type sessionListEntry struct {
+	id      string
+	label   string
+	marker  bool   // the active tab
+	preview string // first user message, for the search filter
+}
+
+// sessionListEntries builds the /sessions rows (dialog_model.go):
+// the restored tabs first, most recent first, then the stored
+// sessions of this directory that are not open as tabs — a tab
+// closed on purpose stays closed on startup, but it is still
+// listed here and can be reopened. A stored session with no
+// recorded directory (stored before directories were recorded)
+// is listed too: it predates directory tagging and could belong
+// to any directory. Stored sessions of other directories are
+// not listed. Sessions with no messages are skipped (ocd only
+// persists a session once it has a message). q is the typed
+// filter, already lower-cased: a row matches when its title or
+// message text contains it.
+func (m *Model) sessionListEntries(q string) []sessionListEntry {
+	var out []sessionListEntry
+	seen := map[string]bool{}
+	for i := len(m.sessions) - 1; i >= 0; i-- {
+		s := m.sessions[i]
+		if len(s.messages) == 0 {
+			continue
+		}
+		if q != "" && !sessionMatchesQuery(s, q) {
+			continue
+		}
+		seen[s.id] = true
+		out = append(out, sessionListEntry{
+			id:     s.id,
+			label:  s.displayTitle(),
+			marker: i == m.active,
+		})
+	}
+	list, err := ListPersistedSessions(m.sessionStore)
+	if err != nil {
+		return out
+	}
+	for _, sum := range list { // newest updated first
+		if seen[sum.ID] || sum.MessageCount == 0 {
+			continue
+		}
+		// Another directory's session stays out; an
+		// untagged legacy session is listed everywhere
+		// until it is opened from one (openStoredSession).
+		if sum.Directory != "" && !sessionDirMatches(sum.Directory, m.cwd) {
+			continue
+		}
+		label := storedSessionDisplayTitle(sum)
+		if q != "" && !strings.Contains(strings.ToLower(label), q) &&
+			!strings.Contains(strings.ToLower(sum.Preview), q) {
+			continue
+		}
+		out = append(out, sessionListEntry{
+			id:      sum.ID,
+			label:   label,
+			preview: sum.Preview,
+		})
+	}
+	return out
+}
+
+// storedSessionDisplayTitle is displayTitle for a stored row
+// (session.go): the custom title when renamed, else "New
+// session - <ISO created>".
+func storedSessionDisplayTitle(sum store.SessionSummary) string {
+	if sum.CustomTitle {
+		return sum.Title
+	}
+	return sum.Title + " - " + sum.Created.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+}
+
+// openStoredSession opens a stored session that is not a tab
+// (/sessions): it becomes a tab, the active one, and is
+// registered in the open-tab record for this directory. A
+// legacy session with no recorded directory is tagged with
+// this directory on open, so it is registered and restored
+// like any session of this directory afterwards. A session
+// the user never opens is never re-tagged.
+func (m *Model) openStoredSession(id string) bool {
+	if m.sessionStore == nil {
+		return false
+	}
+	s, err := LoadPersistedSession(m.sessionStore, id)
+	if err != nil {
+		return false
+	}
+	if s.dir == "" {
+		s.dir = m.cwd
+		m.persistSession(&s)
+	}
+	m.saveSession()
+	m.sessions = append(m.sessions, s)
+	m.active = len(m.sessions) - 1
+	m.textarea.Reset()
+	m.loadSession()
+	// ocd re-randomises the placeholder on every route change.
+	m.rotatePlaceholder()
+	m.persistOpenTabs()
+	return true
 }
 
 // sessionDirMatches reports whether a stored session belongs to

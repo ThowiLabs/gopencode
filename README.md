@@ -176,10 +176,16 @@ Sessions persist in SQLite under the config dir (`sessions.db`);
 on startup the app always reopens only the tabs of the current
 directory that were open when it quit — launching from another
 directory reopens that project's own tabs, or a fresh chat when
-it has none; no setting changes this. Sessions stored before
-directories were recorded have no directory and are never
-reopened on startup. A tab closed before quitting stays closed, while
-its session is still listed in the session list. `/export` saves a conversation
+it has none; no setting changes this. A turn end registers its
+tab and the user's message is saved when sent, so an abrupt
+close loses nothing of a finished or running turn. Sessions
+stored before directories were recorded have no directory and
+are never reopened on startup. A tab closed before quitting
+stays closed, while its session is still listed in the session
+list: the list shows every stored session of the current
+directory, including untagged legacy ones, and opening one
+from there reopens it (and tags a legacy session with the
+directory). `/export` saves a conversation
 to markdown or JSON (no `/import`).
 `/rewind` undoes a turn's file changes: every turn that changes
 files leaves a copy-on-write checkpoint (pre-turn content under

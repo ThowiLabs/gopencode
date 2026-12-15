@@ -263,28 +263,25 @@ func (m *Model) currentDialog() *listDialog {
 		// are listed most recent first.
 		// Only sessions with content are listed (ocd only
 		// persists a session once it has a message); with none,
-		// the dialog says "No sessions available".
+		// the dialog says "No sessions available". The list
+		// also covers stored sessions that are not open as
+		// tabs (persist.go: sessionListEntries) — a closed
+		// tab stays closed on startup, but it is still listed
+		// here and can be reopened.
+		// The typed filter searches titles AND message text:
+		// a session matches when its title or any message
+		// body/detail contains the query. The dialog is
+		// preFiltered then, so the label-only filter in
+		// visibleListRows does not drop body-only matches.
 		var rows []dialogRow
-		// The typed filter searches titles AND message text
-		// (wave 5, piece 6): a session matches when its title
-		// or any message body/detail contains the query. The
-		// dialog is preFiltered then, so the label-only filter
-		// in visibleListRows does not drop body-only matches.
 		q := strings.ToLower(strings.TrimSpace(m.dialog.filter))
-		for i := len(m.sessions) - 1; i >= 0; i-- {
-			s := m.sessions[i]
-			if len(s.messages) == 0 {
-				continue
-			}
-			if q != "" && !sessionMatchesQuery(s, q) {
-				continue
-			}
+		for _, e := range m.sessionListEntries(q) {
 			row := dialogRow{
-				label:  s.displayTitle(),
-				action: "session:" + s.id,
-				marker: i == m.active,
+				label:  e.label,
+				action: "session:" + e.id,
+				marker: e.marker,
 			}
-			if m.deleteArmed == s.id {
+			if m.deleteArmed == e.id {
 				// First ctrl+d arms the delete (ocd's
 				// session_options): the row shows "Press ctrl+d
 				// again to confirm" in the destructive style.
@@ -753,10 +750,14 @@ func (m *Model) runAction(action string) tea.Cmd {
 		m.closeDialog()
 		m.resize()
 	case strings.HasPrefix(action, "session:"):
-		// The session list dialog: switch to that session.
+		// The session list dialog: switch to that session,
+		// or open it from the store when it is not a tab
+		// (a closed tab, or a legacy untagged session).
 		id := strings.TrimPrefix(action, "session:")
 		m.closeDialog()
-		m.switchSession(id)
+		if !m.switchSession(id) {
+			m.openStoredSession(id)
+		}
 	case strings.HasPrefix(action, "rewind-act:"):
 		// The rewind action menu (rewind.go): the checkpoint's
 		// id follows the action name. The restore actions open

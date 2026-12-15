@@ -727,7 +727,9 @@ func saveBaseSetting(section, title, value string) {
 // only the launch directory's entry: a tab closed before quitting
 // stays closed — closing only drops the tab, the session row
 // stays in sessions.db, so the session is still listed in
-// /sessions; it just does not reopen as a tab. No entry for the
+// /sessions (which consults the store, not only the open tabs,
+// persist.go: sessionListEntries) and can be reopened there;
+// it just does not reopen as a tab. No entry for the
 // directory (and no flat record, below) means the old behaviour:
 // restore every stored session with messages. The record is per
 // directory because one flat list cannot hold every project's

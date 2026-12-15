@@ -205,6 +205,8 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
+Pasting multi-line text lands in the composer as one message; nothing is sent until you press Enter.
+
 ## Install and uninstall
 
 These flags print their result and exit before the TUI starts;

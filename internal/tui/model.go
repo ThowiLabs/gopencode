@@ -191,6 +191,24 @@ type Model struct {
 	placeholderIdx   int           // rotating home placeholder (ocd: random 0..2)
 	leader           bool          // ctrl+x pressed: next key is a leader command
 	leaderAt         time.Time
+	// lastKeyAt is the arrival time of the previous KeyMsg, and
+	// pendingEnter / pendingEnterGen / pendingEnterPrevGap are
+	// the deferred-Enter state. A paste is a flood of KeyMsgs:
+	// on Windows the console delivers every pasted newline as
+	// its own Enter (bubbletea's coninput reader has no
+	// bracketed-paste concept), so a paste of N lines would
+	// otherwise submit N times. The plain composer Enter is
+	// therefore deferred by pasteEnterDelay: if another key
+	// arrives before the timer fires, the Enter was a pasted
+	// newline and lands literally in the composer; if the
+	// timer fires first, it submits — unless it arrived on the
+	// heels of pasted text (a trailing newline of the paste),
+	// in which case it lands literally too. A typed Enter
+	// follows a pause and has no key after it, so it submits.
+	lastKeyAt           time.Time
+	pendingEnter        bool
+	pendingEnterGen     int
+	pendingEnterPrevGap time.Duration
 	mouseDn          *mouseDown // pending click (press seen, awaiting release)
 	ready            bool
 	width            int
@@ -545,10 +563,44 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(textarea.Blink, backgroundWatcherCmd(m.bgJobs))
 }
 
+// pasteEnterDelay is how long the plain composer Enter waits
+// before submitting: long enough for the next key of a paste
+// burst to arrive (a render between keys is a few ms, with
+// occasional spikes to ~70 ms on a loaded machine), short
+// enough that the submit still feels instant. pasteBurstWindow
+// is how close an Enter must follow the previous key to count
+// as a trailing newline of a paste once the timer fires.
+const pasteEnterDelay = 150 * time.Millisecond
+
+const pasteBurstWindow = 25 * time.Millisecond
+
+// enterTimerMsg fires when a deferred composer Enter's delay
+// expires. gen must match pendingEnterGen: a newer Enter
+// supersedes an older one, and the old timer is stale.
+type enterTimerMsg struct{ gen int }
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case enterTimerMsg:
+		// A deferred composer Enter's delay expired. A stale
+		// timer (a newer Enter superseded it, or another key
+		// already resolved it as a paste newline) is dropped.
+		// Otherwise the Enter submits — unless it arrived on
+		// the heels of pasted text, a trailing newline of the
+		// paste, in which case it lands literally instead.
+		if !m.pendingEnter || msg.gen != m.pendingEnterGen {
+			return m, nil
+		}
+		m.pendingEnter = false
+		if m.pendingEnterPrevGap <= pasteBurstWindow {
+			var cmd tea.Cmd
+			m.textarea, cmd = m.textarea.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m.syncComposerHeight()
+			return m, cmd
+		}
+		return m.submit()
 	case fetchModelsMsg:
 		// The custom provider's /v1/models fetch finished. A
 		// stale result (cancelled by Esc, or superseded by a
@@ -846,6 +898,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 	case tea.KeyMsg:
+		// Track the gap since the previous key: the deferred
+		// Enter below uses it to tell a trailing newline of a
+		// paste (on the heels of pasted text) from a typed
+		// Enter (after a pause). If an Enter is already
+		// deferred and another key arrives before its timer
+		// fires, that Enter was a pasted newline: insert it
+		// literally first, then handle this key normally.
+		keyGap := time.Duration(0)
+		if !m.lastKeyAt.IsZero() {
+			keyGap = time.Since(m.lastKeyAt)
+		}
+		m.lastKeyAt = time.Now()
+		if m.pendingEnter {
+			var cmd tea.Cmd
+			m.textarea, cmd = m.textarea.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m.pendingEnter = false
+			m.syncComposerHeight()
+			_ = cmd
+		}
 		// Drop control-only rune messages before anything sees
 		// them: on Windows a lone Ctrl (or Alt) keydown arrives
 		// as KeyRunes ['\x00'] (see allControlRunes), and that
@@ -1365,6 +1436,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toggleLastExpandableToolRow()
 			return m, nil
 		}
+		// A bracketed paste arrives as one KeyMsg carrying the
+		// whole text (bubbletea sets Paste on the key). Insert
+		// it literally into the composer — newlines included —
+		// and never submit from it. The textarea inserts
+		// multi-line runes as one value, and the "[...]" string
+		// form keeps the paste from matching any shortcut in
+		// the switch below.
+		if msg.Paste {
+			var cmd tea.Cmd
+			m.textarea, cmd = m.textarea.Update(msg)
+			m.syncComposerHeight()
+			return m, cmd
+		}
 		switch msg.String() {
 		case "esc":
 			// Piece 8: while a turn runs, esc arms the interrupt
@@ -1463,7 +1547,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
-			return m.submit()
+			// A "/" command always runs at once: it is
+			// single-line by nature, so a fast-typed command
+			// must not turn into a newline. (A multi-line
+			// paste starting with "/" is the exception: its
+			// first newline submits the first line. Bracketed
+			// pastes never reach here — the Paste branch above
+			// takes them.) Any other Enter is deferred by
+			// pasteEnterDelay: on Windows the console delivers
+			// every pasted newline as its own Enter
+			// (bubbletea's coninput reader has no
+			// bracketed-paste concept), so a paste of N lines
+			// would otherwise submit N times. If another key
+			// arrives before the timer fires, the Enter was a
+			// pasted newline and lands literally (handled at
+			// the top of the KeyMsg case); if the timer fires
+			// first, it submits — unless it arrived on the
+			// heels of pasted text, a trailing newline of the
+			// paste (handled in the enterTimerMsg case). A
+			// typed Enter follows a pause and has no key after
+			// it, so it submits after the short delay.
+			text := strings.TrimSpace(m.textarea.Value())
+			if strings.HasPrefix(text, "/") {
+				return m.submit()
+			}
+			m.pendingEnter = true
+			m.pendingEnterGen++
+			m.pendingEnterPrevGap = keyGap
+			gen := m.pendingEnterGen
+			return m, tea.Tick(pasteEnterDelay, func(time.Time) tea.Msg {
+				return enterTimerMsg{gen: gen}
+			})
 		}
 	}
 

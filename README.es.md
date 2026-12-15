@@ -64,6 +64,8 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
+Pegar texto con varias líneas cae en el composer como un solo mensaje; nada se envía hasta que se presiona Enter.
+
 ## Instalación y desinstalación
 
 Estos flags imprimen su resultado y salen antes de que arranque la TUI;

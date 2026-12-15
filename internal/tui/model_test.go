@@ -1957,9 +1957,15 @@ func TestSubmitJumpsBottom(t *testing.T) {
 	}
 	// Submitting resets the scroll (ocd: submit resets
 	// scroll_from_bottom), so the sent message lands at the
-	// bottom.
+	// bottom. The Enter is a typed one, after a pause since
+	// the typed text — back-to-back keys count as a paste
+	// burst and would insert a newline instead of submitting.
+	// The Enter is deferred (see pasteEnterDelay), so flush
+	// its timer to complete the submit.
 	m = typeText(t, m, "hello")
+	m.lastKeyAt = time.Now().Add(-time.Second)
 	m = press(t, m, tea.KeyEnter)
+	m = flushEnterTimer(t, m)
 	lines, _ := m.transcriptLines()
 	maxOff := len(lines) - m.viewport.Height
 	if m.viewport.YOffset != maxOff {

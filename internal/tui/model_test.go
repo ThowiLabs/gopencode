@@ -136,14 +136,23 @@ func TestRunningStrip(t *testing.T) {
 	}
 }
 
-// typeText sends printable runes to the model, one key at a time.
+// typeText sends printable runes to the model, one key at a time,
+// then flushes the burst the way the timer fires in the real
+// program once typing stops.
 func typeText(t *testing.T, m Model, s string) Model {
 	t.Helper()
 	for _, r := range s {
-		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		var updated tea.Model
+		if r == ' ' {
+			// The real key parser sends a space as KeySpace,
+			// not KeyRunes (bubbletea key.go).
+			updated, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+		} else {
+			updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		}
 		m = updated.(Model)
 	}
-	return m
+	return flushBurst(t, m)
 }
 
 // press sends one special key to the model.

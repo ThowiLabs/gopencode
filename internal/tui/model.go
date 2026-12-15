@@ -209,6 +209,18 @@ type Model struct {
 	pendingEnter        bool
 	pendingEnterGen     int
 	pendingEnterPrevGap time.Duration
+	// burstBuf / burstGen are the key-burst coalescing state
+	// (see burstWindow): runes of a rapid flood are buffered
+	// here instead of reaching the textarea one by one, and
+	// the flush timer inserts them in one update. frameCache
+	// is the last frame View rendered, shared across the
+	// Model copies Update returns (Model is passed by value):
+	// while a burst is held, View returns it instead of
+	// re-rendering, so a paste costs one render, not one
+	// per key.
+	burstBuf   string
+	burstGen   int
+	frameCache *frameCache
 	mouseDn          *mouseDown // pending click (press seen, awaiting release)
 	ready            bool
 	width            int
@@ -452,6 +464,7 @@ func New(cwd string) Model {
 		textarea:     ta,
 		composerRows: 1,
 		followBottom: true,
+		frameCache:   &frameCache{},
 		sessions:     []Session{newSession("s1", "anthropic/claude-sonnet-4-5", "build")},
 		active:       0,
 		nextID:       1,
@@ -574,6 +587,91 @@ const pasteEnterDelay = 150 * time.Millisecond
 
 const pasteBurstWindow = 25 * time.Millisecond
 
+// burstWindow is how long a burst waits for more runes before
+// flushing: long enough for the next key of a paste flood to
+// arrive (a flood delivers keys back to back, well under a
+// millisecond apart), short enough that an isolated keystroke
+// still lands within one 60 fps frame (16.7 ms) — typing stays
+// key by key, with no perceptible delay.
+const burstWindow = 10 * time.Millisecond
+
+// burstFlushMsg fires when a burst's wait expires. gen must
+// match burstGen: a newer rune re-arms the timer, and the old
+// one is stale.
+type burstFlushMsg struct{ gen int }
+
+// frameCache is the last frame View rendered. frame is only
+// ever written by View itself; held is set by the burst path
+// in Update (the buffered runes change nothing on screen) and
+// clears when no burst or deferred Enter is in flight (top of
+// Update) or when a flush ends the burst, so View returns frame
+// only while nothing visible has changed since it was rendered.
+type frameCache struct {
+	frame string
+	held  bool
+}
+
+// isBurstRune reports whether msg is a plain printable rune key
+// with no modifiers: the kind of key a paste flood is made of,
+// and ordinary typing. Bracketed pastes (msg.Paste) arrive as
+// one message already and are not buffered; Alt+runes are
+// shortcuts; control runes never reach here (dropped earlier).
+func isBurstRune(msg tea.KeyMsg) bool {
+	// A space arrives as KeySpace, not KeyRunes — bubbletea's
+	// key parser maps a lone ' ' to KeySpace — so it must
+	// count as a burst rune too. Without this, every space in
+	// a paste flushes the burst and re-renders the partial
+	// text, one line at a time.
+	if msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace {
+		return false
+	}
+	if msg.Paste || msg.Alt {
+		return false
+	}
+	if len(msg.Runes) == 0 {
+		return false
+	}
+	for _, r := range msg.Runes {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// burstFlush inserts any buffered burst runes into the composer
+// in one textarea update — one insert, one height sync, one
+// "/" and "@" query recompute — and clears the burst. It also
+// bumps burstGen so a flush timer still in flight goes stale.
+// end says the burst is over: the held frame clears with it,
+// so the next render is fresh. A mid-burst flush (a pasted
+// newline's Enter) passes end=false and keeps the hold: the
+// paste is not done, and the frame must stay the pre-paste one.
+// No-op when the buffer is empty.
+func (m *Model) burstFlush(end bool) tea.Cmd {
+	if end && m.frameCache != nil {
+		m.frameCache.held = false
+	}
+	if m.burstBuf == "" {
+		return nil
+	}
+	buf := m.burstBuf
+	m.burstBuf = ""
+	m.burstGen++
+	var cmd tea.Cmd
+	m.textarea, cmd = m.textarea.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(buf)})
+	m.syncComposerHeight()
+	if q := m.slashQuery(); q != m.slashQ {
+		m.slashQ = q
+		m.slashSel = 0
+	}
+	if _, q, ok := m.mentionTrigger(); ok && q != m.mentionQ {
+		m.mentionQ = q
+		m.mentionSel = 0
+	}
+	return cmd
+}
+
 // enterTimerMsg fires when a deferred composer Enter's delay
 // expires. gen must match pendingEnterGen: a newer Enter
 // supersedes an older one, and the old timer is stale.
@@ -581,6 +679,20 @@ type enterTimerMsg struct{ gen int }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+
+	// A burst holds the last rendered frame: while a burst (or
+	// a deferred Enter) is in flight, no message re-renders —
+	// not the burst timer, a stale Enter timer, the cursor
+	// blink restarting after a flush, or the background ticks —
+	// so View keeps returning the pre-paste frame until the
+	// flush lands the whole paste at once. The flush clears
+	// the hold itself, so the next View renders the complete
+	// text. Outside a burst the hold is already clear; a
+	// non-rune key flushes first (see the KeyMsg case), so a
+	// panel, resize or interrupt still renders promptly.
+	if m.frameCache != nil && m.burstBuf == "" && !m.pendingEnter {
+		m.frameCache.held = false
+	}
 
 	switch msg := msg.(type) {
 	case enterTimerMsg:
@@ -593,6 +705,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.pendingEnter || msg.gen != m.pendingEnterGen {
 			return m, nil
 		}
+		// A burst still pending here cannot happen (a rune
+		// after the Enter resolves it first), but flush
+		// defensively so the submit below sends the full text.
+		_ = m.burstFlush(true)
 		m.pendingEnter = false
 		if m.pendingEnterPrevGap <= pasteBurstWindow {
 			var cmd tea.Cmd
@@ -601,6 +717,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m.submit()
+	case burstFlushMsg:
+		// A burst's wait expired. A stale timer (a newer rune
+		// re-armed it) is dropped. If keys are still arriving —
+		// the last one landed within the window, so the flood
+		// may still be in flight queued behind this timer —
+		// wait for a full quiet window instead of flushing a
+		// partial burst. Otherwise the buffered runes land in
+		// the composer in one insert, with one render.
+		if msg.gen != m.burstGen || m.burstBuf == "" {
+			return m, nil
+		}
+		if time.Since(m.lastKeyAt) < burstWindow {
+			gen := m.burstGen
+			return m, tea.Tick(burstWindow, func(time.Time) tea.Msg {
+				return burstFlushMsg{gen: gen}
+			})
+		}
+		return m, m.burstFlush(true)
 	case fetchModelsMsg:
 		// The custom provider's /v1/models fetch finished. A
 		// stale result (cancelled by Esc, or superseded by a
@@ -910,12 +1044,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			keyGap = time.Since(m.lastKeyAt)
 		}
 		m.lastKeyAt = time.Now()
+		// A key that is not a plain rune ends any burst first:
+		// the buffered text lands in the composer before the
+		// key is handled, so ordering is preserved (Backspace
+		// deletes the last buffered char, Enter submits the
+		// whole burst, a dialog key sees the full text). Enter
+		// does not end the burst — it is deferred, and the next
+		// rune resolves it into the buffer — so the hold stays.
+		burstRune := isBurstRune(msg)
+		if !burstRune {
+			_ = m.burstFlush(msg.Type != tea.KeyEnter)
+		}
 		if m.pendingEnter {
-			var cmd tea.Cmd
-			m.textarea, cmd = m.textarea.Update(tea.KeyMsg{Type: tea.KeyEnter})
-			m.pendingEnter = false
-			m.syncComposerHeight()
-			_ = cmd
+			if burstRune {
+				// A pasted newline, resolved into the burst:
+				// it lands with the rest of the burst in one
+				// insert instead of its own update + render.
+				m.burstBuf += "\n"
+				m.pendingEnter = false
+			} else {
+				var cmd tea.Cmd
+				m.textarea, cmd = m.textarea.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				m.pendingEnter = false
+				m.syncComposerHeight()
+				_ = cmd
+			}
 		}
 		// Drop control-only rune messages before anything sees
 		// them: on Windows a lone Ctrl (or Alt) keydown arrives
@@ -1575,8 +1728,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingEnterGen++
 			m.pendingEnterPrevGap = keyGap
 			gen := m.pendingEnterGen
+			// The Enter is deferred, so nothing visible changed
+			// (a burst flush above already landed the text):
+			// hold the last frame so a pasted newline does not
+			// show its line before the rest of the paste lands.
+			if m.frameCache != nil {
+				m.frameCache.held = true
+			}
 			return m, tea.Tick(pasteEnterDelay, func(time.Time) tea.Msg {
 				return enterTimerMsg{gen: gen}
+			})
+		}
+		// A plain rune in the bare composer joins the burst
+		// buffer instead of reaching the textarea at once: a
+		// paste flood lands in one insert, with one render,
+		// instead of one key + one render at a time. The
+		// flush timer fires burstWindow after the last rune;
+		// an isolated keystroke flushes alone, so typing
+		// still lands key by key.
+		if isBurstRune(msg) {
+			m.burstBuf += string(msg.Runes)
+			m.burstGen++
+			gen := m.burstGen
+			if m.frameCache != nil {
+				m.frameCache.held = true
+			}
+			return m, tea.Tick(burstWindow, func(time.Time) tea.Msg {
+				return burstFlushMsg{gen: gen}
 			})
 		}
 	}
@@ -2387,6 +2565,16 @@ func wrapToolLine(line string, width int) []string {
 // --- views -----------------------------------------------------------------
 
 func (m Model) View() string {
+	// While a burst is held, nothing on screen has changed
+	// since the last render (the buffered runes are not in
+	// the textarea yet), so return that frame instead of
+	// re-rendering: a paste costs one render, not one per key.
+	// bubbletea calls View after every Update, so without this
+	// the flood would still pay one full render per key even
+	// though the text only lands once.
+	if m.frameCache != nil && m.frameCache.held && m.frameCache.frame != "" {
+		return m.frameCache.frame
+	}
 	if !m.ready {
 		return "Loading gopencode..."
 	}
@@ -2440,7 +2628,13 @@ func (m Model) View() string {
 			rows = overlayRows(rows, mrows, x, m.tabMenu.y)
 		}
 	}
-	return strings.Join(rows, "\n")
+	// Remember the frame for the burst hold above: the next
+	// View during a burst returns this instead of re-rendering.
+	frame := strings.Join(rows, "\n")
+	if m.frameCache != nil {
+		m.frameCache.frame = frame
+	}
+	return frame
 }
 
 // homeStripShown reports whether the tab strip is drawn on the home
@@ -2883,15 +3077,12 @@ func (m *Model) resetComposerScroll() {
 		return
 	}
 	// Column within the cursor's logical line, restored at the end.
-	lines := strings.Split(m.textarea.Value(), "\n")
-	start := 0
-	for i := 0; i < row && i < len(lines); i++ {
-		start += len([]rune(lines[i])) + 1
-	}
-	col := m.cursorOffset() - start
-	if col < 0 {
-		col = 0
-	}
+	// cursorOffset is already that column (LineInfo is relative
+	// to the current line), so no line-start offset is subtracted:
+	// subtracting it underflows to 0 for row > 0 and strands the
+	// cursor at the line start (a multi-line insert in one update
+	// lands the cursor mid-line, unlike the old one-key flow).
+	col := m.cursorOffset()
 	for i := 0; i < 64 && (m.textarea.Line() > 0 || m.textarea.LineInfo().RowOffset > 0); i++ {
 		m.textarea, _ = m.textarea.Update(tea.KeyMsg{Type: tea.KeyUp})
 	}

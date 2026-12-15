@@ -22,6 +22,9 @@ func typeTextChunks(t *testing.T, m Model, text string) Model {
 		}
 		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: runes[i:end]})
 		m = updated.(Model)
+		// The burst flushes between chunks, the way the timer
+		// fires in the real program while the screen repaints.
+		m = flushBurst(t, m)
 		_ = m.View()
 	}
 	return m

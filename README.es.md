@@ -64,7 +64,7 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
-Pegar texto con varias líneas cae en el composer como un solo mensaje; nada se envía hasta que se presiona Enter.
+Pegar texto con varias líneas cae en el composer como un solo mensaje y aparece de golpe, todo a la vez; nada se envía hasta que se presiona Enter.
 
 ## Instalación y desinstalación
 

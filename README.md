@@ -205,7 +205,7 @@ gopencode --help     # show help
 gopencode --version  # show the version
 ```
 
-Pasting multi-line text lands in the composer as one message; nothing is sent until you press Enter.
+Pasting multi-line text lands in the composer as one message, appearing all at once; nothing is sent until you press Enter.
 
 ## Install and uninstall
 

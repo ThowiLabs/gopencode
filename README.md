@@ -224,6 +224,45 @@ Pasting multi-line text lands in the composer as one message, appearing all at o
 
 A terminal that reports a 0x0 size (CI, scripts, a PTY without a winsize) renders at a minimum 20x5 instead of crashing.
 
+### Headless runs
+
+`gopencode run` executes one task without the TUI, for scripts,
+tests and CI: no terminal is needed and it never opens the
+alternate screen.
+
+```sh
+gopencode run "summarize README.md"
+gopencode run --format json "summarize README.md"   # one JSON object per line on stdout
+gopencode run --model acme/acme-1 --provider acme --dir /path/to/project --timeout 5m "task"
+```
+
+Exit codes: 0 the task completed with a final answer, 1 the
+agent errored, was interrupted or timed out, 2 a usage error
+(missing task, bad flag, bad `--format`, unknown provider or
+model). `--timeout` is a duration (`5m`, `30s`, `0` disables
+it); the default is 10 minutes. `--model` and `--provider`
+override the selection for this run only; they are not saved.
+`--dir` runs in that directory, so the session is scoped to it
+like the TUI.
+
+Headless runs need `permissionsMode` set to `"full access"` in
+`settings.json` (or `/settings`): a permission prompt cannot be
+answered without a TUI, so anything else fails fast instead of
+hanging. The session is persisted like the TUI's, so an abrupt
+stop does not lose the chat.
+
+With `--format json`, stdout is JSONL, one event per line, the
+last line always the `result` event: `text` (a text delta),
+`reasoning` (a thinking delta), `tool_call` (`id`, `name`,
+`arguments` as raw JSON), `tool_result` (`id`, `name`, `result`,
+`truncated` — results are cut at 16,000 characters),
+`usage` (`output_tokens`, completion tokens only),
+`compacted` (`dropped`), `retry` (`attempt`, `retry_at` as
+epoch milliseconds), and `result` (`success`, `exit_code`,
+`answer` on success, `error` on failure, `output_tokens`).
+Without `--format json` the final answer goes to stdout and
+progress (deltas, tool calls, retries) to stderr.
+
 ## Install and uninstall
 
 These flags print their result and exit before the TUI starts;

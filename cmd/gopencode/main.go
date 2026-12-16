@@ -20,6 +20,8 @@ Usage:
   gopencode            open the TUI in the current directory
   gopencode --help     show this help
   gopencode --version  show the version
+  gopencode run [flags] "task"
+                       run one agent turn without the TUI, then exit
   gopencode --install  install gopencode so it runs from anywhere, then exit
   gopencode --remove   uninstall gopencode, then exit (asks about app data)
   gopencode --remove --purge
@@ -40,6 +42,14 @@ In the TUI:
   Type a message and press Enter. /help lists commands,
   /quit or Ctrl+C exits. Stage 1 is visual only: no model
   is called, no tools run, no background server starts.
+
+Headless (gopencode run --help for the full help):
+  gopencode run "task" runs one agent turn without the TUI
+  and exits 0 on a final answer, 1 on failure/timeout, 2 on
+  a usage error. --format json prints one JSON object per
+  line, ending with a result event. It needs permissionsMode
+  "full access" (no one can answer a prompt without a
+  terminal).
 `
 
 // runInstallFlags dispatches the --install / --remove /
@@ -70,6 +80,14 @@ func main() {
 	// lipgloss v1 (used by bubbles/textarea) so its colours are not
 	// quantised to the 256-colour palette.
 	lipgloss1.SetColorProfile(termenv.TrueColor)
+
+	// The `run` subcommand takes its own flags (before or after
+	// the task), so it dispatches before the global flag set:
+	// the global parser stops at the first non-flag argument
+	// and would misread the task as an unexpected argument.
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		os.Exit(tui.RunHeadless(os.Args[2:], os.Stdout, os.Stderr))
+	}
 
 	help := flag.Bool("help", false, "show help")
 	ver := flag.Bool("version", false, "show version")

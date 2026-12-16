@@ -69,6 +69,47 @@ Pegar texto con varias líneas cae en el composer como un solo mensaje y aparece
 
 Una terminal que reporta un tamaño 0x0 (CI, scripts, un PTY sin winsize) se dibuja con un mínimo de 20x5 en vez de fallar.
 
+### Ejecuciones sin TUI
+
+`gopencode run` ejecuta una tarea sin la TUI, para scripts,
+pruebas y CI: no necesita terminal y nunca abre la pantalla
+alternativa.
+
+```sh
+gopencode run "resume README.md"
+gopencode run --format json "resume README.md"   # un objeto JSON por línea en stdout
+gopencode run --model acme/acme-1 --provider acme --dir /ruta/al/proyecto --timeout 5m "tarea"
+```
+
+Códigos de salida: 0 la tarea terminó con una respuesta final,
+1 el agente falló, fue interrumpido o se agotó el tiempo, 2 error
+de uso (falta la tarea, flag malo, `--format` malo, proveedor o
+modelo desconocido). `--timeout` es una duración (`5m`, `30s`,
+`0` lo desactiva); el valor por defecto es 10 minutos.
+`--model` y `--provider` cambian la selección solo para esta
+ejecución; no se guardan. `--dir` ejecuta en ese directorio, así
+que la sesión queda bajo su ámbito como en la TUI.
+
+Las ejecuciones sin TUI necesitan `permissionsMode` en
+`"full access"` en `settings.json` (o en `/settings`): un
+permiso no se puede contestar sin TUI, así que cualquier otro
+valor falla rápido en vez de quedarse esperando. La sesión se
+guarda como en la TUI, así que una parada abrupta no pierde el
+chat.
+
+Con `--format json`, stdout es JSONL, un evento por línea, y la
+última línea siempre es el evento `result`: `text` (un fragmento
+de texto), `reasoning` (un fragmento de razonamiento),
+`tool_call` (`id`, `name`, `arguments` como JSON crudo),
+`tool_result` (`id`, `name`, `result`, `truncated` — los
+resultados se cortan a 16.000 caracteres), `usage`
+(`output_tokens`, solo tokens de completado), `compacted`
+(`dropped`), `retry` (`attempt`, `retry_at` en milisegundos
+desde epoch) y `result` (`success`, `exit_code`, `answer` si
+tuvo éxito, `error` si falló, `output_tokens`). Sin
+`--format json`, la respuesta final va a stdout y el progreso
+(fragmentos, llamadas a herramientas, reintentos) a stderr.
+
 ## Instalación y desinstalación
 
 Estos flags imprimen su resultado y salen antes de que arranque la TUI;

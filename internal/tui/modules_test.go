@@ -228,7 +228,7 @@ func TestModuleProviderNotPersisted(t *testing.T) {
 		{ID: "stub", Name: "Stub", ModuleID: "stub", Transport: "stub-wire", Models: []string{"stub/small"}},
 	}
 	saveCustomProviders(providers)
-	loaded := loadCustomProviders()
+	loaded, _ := loadCustomProviders()
 	if len(loaded) != 1 || loaded[0].ID != "acme" {
 		t.Fatalf("loadCustomProviders() = %v, want only the saved custom provider", loaded)
 	}

@@ -69,7 +69,7 @@ func fakeModelsServer(t *testing.T, ids ...string) (*httptest.Server, *string) {
 func submitForm(t *testing.T, m Model) (Model, tea.Msg) {
 	t.Helper()
 	if m.customForm.focus != customFormFields-1 {
-		t.Fatalf("form focus = %d, want %d (ctx window field)", m.customForm.focus, customFormFields-1)
+		t.Fatalf("form focus = %d, want %d (last field)", m.customForm.focus, customFormFields-1)
 	}
 	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(Model)
@@ -163,7 +163,7 @@ func TestProvidersSaveLoadRoundTrip(t *testing.T) {
 		{ID: "zeta", Name: "Zeta", BaseURL: "https://zeta.example/v1", Models: []string{"z-1"}},
 	}
 	saveCustomProviders(want)
-	got := loadCustomProviders()
+	got, _ := loadCustomProviders()
 	if len(got) != 2 {
 		t.Fatalf("loaded %d providers, want 2", len(got))
 	}
@@ -191,12 +191,12 @@ func TestProvidersSaveLoadRoundTrip(t *testing.T) {
 	}
 	// A damaged file loads as empty (like prefs.go).
 	_ = os.WriteFile(providersFile(), []byte("{broken"), 0o644)
-	if got := loadCustomProviders(); len(got) != 0 {
+	if got, _ := loadCustomProviders(); len(got) != 0 {
 		t.Errorf("damaged file loaded %d providers, want 0", len(got))
 	}
 	// A missing file loads as empty.
 	_ = os.Remove(providersFile())
-	if got := loadCustomProviders(); len(got) != 0 {
+	if got, _ := loadCustomProviders(); len(got) != 0 {
 		t.Errorf("missing file loaded %d providers, want 0", len(got))
 	}
 }
@@ -238,12 +238,16 @@ func TestCustomProviderFormFlow(t *testing.T) {
 	if m.customForm.focus != 2 {
 		t.Fatalf("focus = %d after Enter, want 2", m.customForm.focus)
 	}
-	// API key, then Enter to the context window field, then
-	// submit (fetch runs).
+	// API key, then Enter through the context window field to
+	// the extra body field, then submit (fetch runs).
 	m = typeText(t, m, "sk-test")
 	m = press(t, m, tea.KeyEnter)
+	if m.customForm.focus != ctxWindowField {
+		t.Fatalf("focus = %d after Enter, want %d (ctx window field)", m.customForm.focus, ctxWindowField)
+	}
+	m = press(t, m, tea.KeyEnter)
 	if m.customForm.focus != customFormFields-1 {
-		t.Fatalf("focus = %d after Enter, want %d (ctx window field)", m.customForm.focus, customFormFields-1)
+		t.Fatalf("focus = %d after Enter, want %d (extra body field)", m.customForm.focus, customFormFields-1)
 	}
 	m, msg := submitForm(t, m)
 	if !m.customForm.fetching {
@@ -323,6 +327,7 @@ func TestCustomProviderFormValidation(t *testing.T) {
 	m = press(t, m, tea.KeyEnter) // focus 0 -> 1
 	m = press(t, m, tea.KeyEnter) // focus 1 -> 2
 	m = press(t, m, tea.KeyEnter) // focus 2 -> 3 (ctx window)
+	m = press(t, m, tea.KeyEnter) // focus 3 -> 4 (extra body)
 	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit
 	m = updated.(Model)
 	if cmd != nil {
@@ -355,7 +360,7 @@ func TestCustomProviderFetchErrorShowsOnForm(t *testing.T) {
 	closed.Close()
 	m := tempConfigModel(t)
 	m.openCustomProviderForm()
-	m.customForm.values = [4]string{"Acme", url, "", ""}
+	m.customForm.values = [5]string{"Acme", url, "", "", ""}
 	m.customForm.focus = customFormFields - 1
 	m, msg := submitForm(t, m)
 	updated, _ := m.Update(msg)

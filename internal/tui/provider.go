@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,18 @@ type customProvider struct {
 	// "lastRefresh"): the background refresh (below) trusts the
 	// list for modelsRefreshTTL after that, then re-fetches it.
 	LastRefresh time.Time
+	// ExtraBody is the provider's free-form request-body overlay
+	// (persisted in providers.json as "extraBody"): a JSON
+	// object merged into every chat-completions request body
+	// for this provider (openai.Client.ExtraBody, merged in
+	// streamOnce). Nil means no overlay. The classic case is
+	// llama.cpp + Qwen: {"chat_template_kwargs":
+	// {"enable_thinking": false}} stops the model reasoning
+	// and returning empty or cut replies. Keys naming a field
+	// the client sets are rejected at load and at save (see
+	// reservedRequestFields); module providers never carry
+	// one — it is a custom-provider feature only.
+	ExtraBody map[string]json.RawMessage
 	// refreshErr is the last background refresh's failure, if
 	// any (in memory only, never persisted): the /models dialog
 	// shows it as a note while the saved list stays in use.
@@ -181,16 +194,61 @@ func providersFile() string {
 	return ""
 }
 
+// reservedRequestFields are the top-level chat-completions fields
+// the client sets on every request: an extraBody key naming one
+// of them is rejected at load and at save (fail loud), because
+// the client's value must win — a provider overlay must never
+// change the model, the messages or the output budget.
+// tool_choice is reserved too although the client never sends
+// it today: the agent loop owns tool selection.
+var reservedRequestFields = map[string]bool{
+	"model": true, "messages": true, "tools": true,
+	"tool_choice": true, "stream": true, "max_tokens": true,
+	"stream_options": true, "temperature": true, "top_p": true,
+	"frequency_penalty": true, "presence_penalty": true,
+	"seed": true, "stop": true, "reasoning_effort": true,
+}
+
+// validateExtraBody parses a raw extraBody value (providers.json
+// "extraBody", the provider form's "Extra body" field, or the
+// `providers add --extra-body` flag) into the overlay map: it
+// must be a JSON object, and no key may name a field the client
+// sets (reservedRequestFields). An empty value means no overlay
+// and returns nil, nil.
+func validateExtraBody(data []byte) (map[string]json.RawMessage, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil, fmt.Errorf("extraBody must be a JSON object: %v", err)
+	}
+	if obj == nil {
+		return nil, nil
+	}
+	for k := range obj {
+		if reservedRequestFields[k] {
+			return nil, fmt.Errorf("extraBody key %q is reserved (the client sets it)", k)
+		}
+	}
+	return obj, nil
+}
+
 // loadCustomProviders reads providers.json. A missing or damaged
-// file behaves like an empty one (like prefs.go).
-func loadCustomProviders() []customProvider {
+// file behaves like an empty one (like prefs.go). A provider
+// whose extraBody is invalid (not a JSON object, or a key the
+// client sets) is skipped, and the returned error names it —
+// the other providers still load. The caller surfaces the
+// error: the TUI warns at startup and notes it in /models,
+// `providers add` refuses to rewrite the file.
+func loadCustomProviders() ([]customProvider, error) {
 	path := providersFile()
 	if path == "" {
-		return nil
+		return nil, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
-		return nil
+		return nil, nil
 	}
 	var doc struct {
 		Provider map[string]struct {
@@ -198,25 +256,34 @@ func loadCustomProviders() []customProvider {
 			Options struct {
 				BaseURL string `json:"baseURL"`
 			} `json:"options"`
-			APIKey        string         `json:"apiKey"`
-			Models        []string       `json:"models"`
-			LastRefresh   string         `json:"lastRefresh"`
-			ContextWindow int            `json:"contextWindow"`
-			ModelCtx      map[string]int `json:"modelCtx"`
-			ServerCtx     int            `json:"serverCtx"`
+			APIKey        string          `json:"apiKey"`
+			Models        []string        `json:"models"`
+			LastRefresh   string          `json:"lastRefresh"`
+			ContextWindow int             `json:"contextWindow"`
+			ModelCtx      map[string]int  `json:"modelCtx"`
+			ServerCtx     int             `json:"serverCtx"`
+			ExtraBody     json.RawMessage `json:"extraBody"`
 		} `json:"provider"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil || doc.Provider == nil {
-		return nil
+		return nil, nil
 	}
 	var out []customProvider
+	var loadErr error
 	for id, p := range doc.Provider {
+		extra, err := validateExtraBody(p.ExtraBody)
+		if err != nil {
+			if loadErr == nil {
+				loadErr = fmt.Errorf("provider %q: %v", id, err)
+			}
+			continue
+		}
 		lr, _ := time.Parse(time.RFC3339, p.LastRefresh)
 		out = append(out, customProvider{
 			ID: id, Name: p.Name, BaseURL: p.Options.BaseURL,
 			APIKey: p.APIKey, Models: p.Models, LastRefresh: lr,
 			ContextWindow: p.ContextWindow, ModelCtx: p.ModelCtx,
-			ServerCtx: p.ServerCtx,
+			ServerCtx: p.ServerCtx, ExtraBody: extra,
 		})
 	}
 	// Deterministic order: by display name (ocd sorts the models
@@ -228,7 +295,7 @@ func loadCustomProviders() []customProvider {
 			}
 		}
 	}
-	return out
+	return out, loadErr
 }
 
 // saveCustomProviders writes providers.json atomically (temp file +
@@ -273,6 +340,9 @@ func saveCustomProviders(providers []customProvider) {
 		if p.ServerCtx > 0 {
 			entry["serverCtx"] = p.ServerCtx
 		}
+		if len(p.ExtraBody) > 0 {
+			entry["extraBody"] = p.ExtraBody
+		}
 		doc.Provider[p.ID] = entry
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -295,6 +365,12 @@ func (m *Model) findCustomProvider(id string) *customProvider {
 	}
 	return nil
 }
+
+// ProvidersLoadError reports the providers.json load failure
+// from startup (a provider skipped for a bad extraBody), if
+// any: the TUI warns with it at startup and the headless run
+// prints it to stderr.
+func (m Model) ProvidersLoadError() error { return m.providersErr }
 
 // hasCustomProviders reports whether any custom provider is saved.
 func (m *Model) hasCustomProviders() bool { return len(m.providers) > 0 }
@@ -775,6 +851,9 @@ func (m *Model) modelsRefreshNote() string {
 	if len(m.refreshing) > 0 {
 		return "Refreshing model lists…"
 	}
+	if m.providersErr != nil {
+		return truncateWidth(m.providersErr.Error(), dialogWidth-4-2)
+	}
 	for _, p := range m.providers {
 		if p.refreshErr != "" {
 			return truncateWidth("Showing saved list for "+p.Name+" — refresh failed", dialogWidth-4-2)
@@ -787,18 +866,27 @@ func (m *Model) modelsRefreshNote() string {
 
 // customFormFields is how many fields the provider form has:
 // name, base URL, API key, context window (tokens, empty =
-// unknown: the endpoint's meta.n_ctx decides).
-const customFormFields = 4
+// unknown: the endpoint's meta.n_ctx decides) and extra body
+// (a JSON object merged into every request body, empty = none).
+const customFormFields = 5
+
+// ctxWindowField is the form index of the context-window field
+// (digits only); extraBodyField is the extra-body field.
+const (
+	ctxWindowField = 3
+	extraBodyField = 4
+)
 
 // customProviderForm is the "Add custom provider" form: name, base
-// URL, API key (masked on screen) and context window in tokens
-// (empty = unknown), one field per row, like ocd's PromptDialog
-// fields, in a 60-wide dialog (top row 8). Enter moves to the
-// next field and submits on the last one; the " Fetch models "
-// button submits too (mouse). While the fetch runs the form shows
-// "Fetching models…" and only Esc (cancel) works.
+// URL, API key (masked on screen), context window in tokens
+// (empty = unknown) and extra body (a JSON object, empty = none),
+// one field per row, like ocd's PromptDialog fields, in a 60-wide
+// dialog (top row 8). Enter moves to the next field and submits
+// on the last one; the " Fetch models " button submits too
+// (mouse). While the fetch runs the form shows "Fetching models…"
+// and only Esc (cancel) works.
 type customProviderForm struct {
-	values   [customFormFields]string // name, base URL, API key, ctx window
+	values   [customFormFields]string // name, base URL, API key, ctx window, extra body
 	cursors  [customFormFields]int
 	focus    int // 0..customFormFields-1
 	err      string
@@ -811,7 +899,7 @@ type customProviderForm struct {
 }
 
 // formFieldLabels are the form's field labels (label column 10 wide).
-var formFieldLabels = [customFormFields]string{"Name", "Base URL", "API key", "Ctx window"}
+var formFieldLabels = [customFormFields]string{"Name", "Base URL", "API key", "Ctx window", "Extra body"}
 
 // openCustomProviderForm opens a blank form.
 func (m *Model) openCustomProviderForm() {
@@ -822,7 +910,7 @@ func (m *Model) openCustomProviderForm() {
 
 // openCustomProviderEditForm opens the form prefilled with a saved
 // provider's values, to edit it (name, base URL, API key, context
-// window). Saving fetches GET {baseURL}/v1/models at once and
+// window, extra body). Saving fetches GET {baseURL}/v1/models at once and
 // refreshes the provider's model list; a fetch failure leaves the
 // saved provider (and its old model list) untouched and shows the
 // error on the form.
@@ -831,9 +919,15 @@ func (m *Model) openCustomProviderEditForm(p customProvider) {
 	if p.ContextWindow > 0 {
 		window = strconv.Itoa(p.ContextWindow)
 	}
+	extra := ""
+	if len(p.ExtraBody) > 0 {
+		if raw, err := json.Marshal(p.ExtraBody); err == nil {
+			extra = string(raw)
+		}
+	}
 	m.customForm = customProviderForm{
-		values:  [customFormFields]string{p.Name, p.BaseURL, p.APIKey, window},
-		cursors: [customFormFields]int{len([]rune(p.Name)), len([]rune(p.BaseURL)), len([]rune(p.APIKey)), len([]rune(window))},
+		values:  [customFormFields]string{p.Name, p.BaseURL, p.APIKey, window, extra},
+		cursors: [customFormFields]int{len([]rune(p.Name)), len([]rune(p.BaseURL)), len([]rune(p.APIKey)), len([]rune(window)), len([]rune(extra))},
 		editID:  p.ID,
 	}
 	m.fetchGen++
@@ -863,7 +957,7 @@ func (m *Model) customFormSubmit() tea.Cmd {
 	// endpoint's meta.n_ctx decides, else the opencode-sized
 	// defaults). A value must be a positive token count.
 	window := 0
-	if w := strings.TrimSpace(f.values[3]); w != "" {
+	if w := strings.TrimSpace(f.values[ctxWindowField]); w != "" {
 		n, err := strconv.Atoi(w)
 		if err != nil || n <= 0 {
 			f.err = "Context window must be a number of tokens"
@@ -871,12 +965,22 @@ func (m *Model) customFormSubmit() tea.Cmd {
 		}
 		window = n
 	}
+	// The extra body is optional: empty means no overlay. A
+	// value must be a JSON object with no key the client sets
+	// (validateExtraBody); a bad value shows on the form and
+	// nothing is saved.
+	extraBody, err := validateExtraBody([]byte(f.values[extraBodyField]))
+	if err != nil {
+		f.err = err.Error()
+		return nil
+	}
 	p := customProvider{
 		ID:            customProviderID(name),
 		Name:          name,
 		BaseURL:       base,
 		APIKey:        f.values[2],
 		ContextWindow: window,
+		ExtraBody:     extraBody,
 	}
 	if f.editID != "" {
 		// Editing: keep the provider's id (see editID above),
@@ -903,7 +1007,7 @@ func (m *Model) customFormSubmit() tea.Cmd {
 // context-window field takes digits only.
 func (m *Model) customFormEdit(msg tea.KeyMsg) {
 	f := &m.customForm
-	if f.focus == customFormFields-1 && msg.Type == tea.KeyRunes {
+	if f.focus == ctxWindowField && msg.Type == tea.KeyRunes {
 		digits := make([]rune, 0, len(msg.Runes))
 		for _, r := range msg.Runes {
 			if r >= '0' && r <= '9' {
@@ -929,7 +1033,7 @@ func (m *Model) customFormRows() []string {
 }
 
 // customFormRowsWithMap is customFormRows plus, for each rendered
-// row, the form row it shows (0..3 fields, 4 submit, -1 other).
+// row, the form row it shows (0..4 fields, 5 submit, -1 other).
 // Mouse hit-testing uses it to focus a field or submit.
 func (m *Model) customFormRowsWithMap() ([]string, []int) {
 	title := "Add custom provider"
@@ -1023,8 +1127,8 @@ func (m *Model) customFormFieldRow(i int) string {
 	return b.String()
 }
 
-// customFormRowAt maps a screen coordinate to a form row (0..3
-// fields, 4 submit), or -1 when outside the form or on another row.
+// customFormRowAt maps a screen coordinate to a form row (0..4
+// fields, 5 submit), or -1 when outside the form or on another row.
 func (m *Model) customFormRowAt(x, y int) int {
 	if m.dialog.kind != dialogCustomProvider {
 		return -1

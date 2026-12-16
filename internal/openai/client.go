@@ -467,6 +467,15 @@ type Client struct {
 	// first update; the completed call still arrives through
 	// onToolCall. Nil means no early updates.
 	OnToolCallUpdate func(ToolCallUpdateEvent)
+	// ExtraBody is the provider's free-form request-body overlay
+	// (providers.json "extraBody"): merged into every
+	// chat-completions request body in streamOnce (see
+	// mergeExtraBody). Nil or empty means no overlay — the body
+	// is byte-identical to the marshaled request. A module
+	// transport never sees it: it is a custom-provider
+	// (OpenAI-compatible) feature only, filled by the
+	// provider's clientForProvider from the saved provider.
+	ExtraBody map[string]json.RawMessage
 }
 
 // DefaultFirstTokenTimeout is the wait for the first chunk of a
@@ -728,6 +737,63 @@ func (c *Client) ChatCompletionStreamWithToolCalls(ctx context.Context, req Chat
 	}
 }
 
+// mergeExtraBody merges a provider's extraBody overlay into a
+// marshaled chat-completions request body. The merge rule:
+//
+//   - A top-level key the client already set (model, messages,
+//     max_tokens, stream, tools, …) always keeps the client's
+//     value: an overlay value for such a key is dropped, never
+//     applied. (Load and save reject those keys outright, so
+//     this is only the defense for a client built by hand.)
+//   - A top-level key the client did not set is added wholesale.
+//   - When both sides hold a JSON object at the same key, the
+//     objects merge key by key with the same rule, so an overlay
+//     chat_template_kwargs joins — not replaces — any
+//     chat_template_kwargs the request already carries.
+//
+// An empty overlay leaves the body untouched.
+func mergeExtraBody(body []byte, extra map[string]json.RawMessage) ([]byte, error) {
+	if len(extra) == 0 {
+		return body, nil
+	}
+	var req map[string]any
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	for k, raw := range extra {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, fmt.Errorf("extraBody key %q is not valid JSON: %w", k, err)
+		}
+		if existing, ok := req[k]; ok {
+			req[k] = mergeExtraValue(existing, v)
+		} else {
+			req[k] = v
+		}
+	}
+	return json.Marshal(req)
+}
+
+// mergeExtraValue merges one overlay value into the client's
+// value at the same key: two JSON objects merge recursively
+// (the client's keys win at every level); anything else keeps
+// the client's value and drops the overlay's.
+func mergeExtraValue(client, extra any) any {
+	cm, ok1 := client.(map[string]any)
+	em, ok2 := extra.(map[string]any)
+	if !ok1 || !ok2 {
+		return client
+	}
+	for k, v := range em {
+		if existing, ok := cm[k]; ok {
+			cm[k] = mergeExtraValue(existing, v)
+		} else {
+			cm[k] = v
+		}
+	}
+	return cm
+}
+
 // streamOnce is one POST plus one stream, with no retries: the
 // retry loop in ChatCompletionStreamWithToolCalls calls it again
 // from scratch after a retryable failure. attempt is 0-based, for
@@ -739,6 +805,18 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Response{}, fmt.Errorf("could not encode the chat request: %w", err)
+	}
+	// The provider's extraBody overlay (Client.ExtraBody)
+	// merges into the body here, the single place a request
+	// body is built: every caller (agent loop, subagents,
+	// compaction, title generation, headless run) gets it for
+	// free. With no overlay the body below is exactly the
+	// marshaled request, byte-identical to before.
+	if len(c.ExtraBody) > 0 {
+		body, err = mergeExtraBody(body, c.ExtraBody)
+		if err != nil {
+			return Response{}, fmt.Errorf("could not merge the provider extraBody: %w", err)
+		}
 	}
 	// Trace the request before sending it: the endpoint, the full
 	// JSON body, and whether an API key was configured (never the

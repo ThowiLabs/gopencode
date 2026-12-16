@@ -4,7 +4,7 @@ package tui
 // without the TUI, for scripts, tests and CI — add one to
 // providers.json, or list what is configured. `add` mirrors
 // the /login provider form (name, base URL, API key, context
-// window): it probes the endpoint at once (GET
+// window, extra body): it probes the endpoint at once (GET
 // {baseURL}/v1/models) and saves the provider with the models
 // it reports, like the form does. A probe failure saves
 // nothing. `list` prints every configured provider with its
@@ -17,6 +17,7 @@ package tui
 // --force).
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -46,14 +47,17 @@ Run "gopencode providers <command> --help" for the command's flags.
 `
 
 const providersAddUsage = `Usage:
-  gopencode providers add --name <name> --base-url <url> [--api-key <key>] [--ctx-window <n>] [--force]
+  gopencode providers add --name <name> --base-url <url> [--api-key <key>] [--ctx-window <n>] [--extra-body <json>] [--force]
 
 Add a custom OpenAI-compatible provider to providers.json: the
 endpoint is probed at once (GET {baseURL}/v1/models) and the
 provider is saved with the models it reports, like the /login
 form. The API key is optional; --ctx-window sets the context
-window in tokens (empty = the endpoint decides). The write is
-atomic and providers.json is kept 0600 (it holds API keys).
+window in tokens (empty = the endpoint decides). --extra-body
+sets the request-body overlay (a JSON object, e.g.
+{"chat_template_kwargs":{"enable_thinking":false}}); with
+--force and no --extra-body, the saved overlay is kept. The
+write is atomic and providers.json is kept 0600 (it holds API keys).
 
 A provider with the same name or base URL already saved is an
 error unless --force replaces it; a name whose id belongs to a
@@ -105,11 +109,13 @@ func RunProviders(args []string, stdout, stderr io.Writer) int {
 
 // providersAddArgs are the parsed `providers add` arguments.
 type providersAddArgs struct {
-	name      string
-	baseURL   string
-	apiKey    string
-	ctxWindow int
-	force     bool
+	name         string
+	baseURL      string
+	apiKey       string
+	ctxWindow    int
+	extraBody    map[string]json.RawMessage
+	extraBodySet bool
+	force        bool
 }
 
 // parseProvidersAddArgs parses the `providers add` arguments.
@@ -122,6 +128,7 @@ func parseProvidersAddArgs(args []string) (providersAddArgs, error) {
 	baseURL := fs.String("base-url", "", "base URL of the provider")
 	apiKey := fs.String("api-key", "", "API key (may be empty)")
 	ctxWindow := fs.String("ctx-window", "", "context window in tokens")
+	extraBody := fs.String("extra-body", "", "request-body overlay as a JSON object")
 	force := fs.Bool("force", false, "replace a provider with the same name or base URL")
 	help := fs.Bool("help", false, "show help")
 	if err := fs.Parse(args); err != nil {
@@ -146,6 +153,14 @@ func parseProvidersAddArgs(args []string) (providersAddArgs, error) {
 			return out, fmt.Errorf("invalid --ctx-window %q: must be a number of tokens", *ctxWindow)
 		}
 		out.ctxWindow = n
+	}
+	if s := strings.TrimSpace(*extraBody); s != "" {
+		eb, err := validateExtraBody([]byte(s))
+		if err != nil {
+			return out, fmt.Errorf("invalid --extra-body %q: %v", *extraBody, err)
+		}
+		out.extraBody = eb
+		out.extraBodySet = true
 	}
 	return out, nil
 }
@@ -197,7 +212,14 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gopencode: provider id %q belongs to a module provider: pick another name\n\n%s", id, providersAddUsage)
 		return providersExitUsage
 	}
-	providers := loadCustomProviders()
+	providers, loadErr := loadCustomProviders()
+	if loadErr != nil {
+		// A provider in the file has a bad extraBody: rewriting
+		// the file would drop it, so refuse to add anything
+		// until the file is fixed.
+		fmt.Fprintf(stderr, "gopencode: %v\n", loadErr)
+		return providersExitError
+	}
 	var conflict *customProvider
 	for i := range providers {
 		if providers[i].ID == id || normalizeBaseURL(providers[i].BaseURL) == normalizeBaseURL(opts.baseURL) {
@@ -223,6 +245,7 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) int {
 		BaseURL:       opts.baseURL,
 		APIKey:        opts.apiKey,
 		ContextWindow: opts.ctxWindow,
+		ExtraBody:     opts.extraBody,
 		LastRefresh:   time.Now(),
 	}
 	for _, info := range infos {
@@ -241,8 +264,12 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) int {
 		// --force: replace the conflicting entry in place,
 		// keeping its id (like the TUI edit keeps editID), so
 		// favorites, recents and the selected model keep
-		// working.
+		// working. Without --extra-body the saved overlay is
+		// kept too: a re-add must not silently drop it.
 		p.ID = conflict.ID
+		if !opts.extraBodySet {
+			p.ExtraBody = conflict.ExtraBody
+		}
 		for i := range providers {
 			if providers[i].ID == conflict.ID {
 				providers[i] = p
@@ -256,7 +283,7 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) int {
 	// saveCustomProviders reports no error, so read the file
 	// back and confirm the provider landed: a failed write
 	// must not report success.
-	saved := loadCustomProviders()
+	saved, _ := loadCustomProviders()
 	found := false
 	for _, sp := range saved {
 		if sp.ID == p.ID {
@@ -305,6 +332,9 @@ func runProvidersList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gopencode: warning: config could not be migrated to ~/.gopencode: %v (using the old location)\n", err)
 	}
 	m := New(".")
+	if err := m.ProvidersLoadError(); err != nil {
+		fmt.Fprintf(stderr, "gopencode: warning: %v (provider skipped)\n", err)
+	}
 	if len(m.providers) == 0 {
 		fmt.Fprintln(stdout, "No providers are configured.")
 		return providersExitOK

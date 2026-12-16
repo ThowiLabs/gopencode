@@ -183,6 +183,9 @@ func main() {
 	// with the list of what is configured, before any window
 	// opens.
 	m := tui.NewWithPersistence(cwd, "")
+	if err := m.ProvidersLoadError(); err != nil {
+		fmt.Fprintf(os.Stderr, "gopencode: warning: %v (provider skipped)\n", err)
+	}
 	if err := m.ApplyStartupModelOverride(tui.MergeModelOverride(
 		tui.ModelOverride{Model: *modelFlag, Provider: *providerFlag, BaseURL: *baseURLFlag},
 		tui.OverrideFromEnv())); err != nil {

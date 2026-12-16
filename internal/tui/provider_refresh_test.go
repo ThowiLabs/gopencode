@@ -173,7 +173,7 @@ func TestEditProviderFormSavesNewURLAndRefreshesModels(t *testing.T) {
 	// (26 rows) pushes a second provider below the fold. The
 	// filter replaces the title, so check for it instead of
 	// "Search models".
-	saved := loadCustomProviders()
+	saved, _ := loadCustomProviders()
 	if len(saved) != 1 || len(saved[0].Models) != 3 || saved[0].BaseURL != srvB.URL+"/v1" {
 		t.Errorf("saved providers = %+v, want the new URL and models", saved)
 	}
@@ -245,7 +245,7 @@ func TestEditProviderFetchFailureKeepsOldList(t *testing.T) {
 	if p == nil || p.BaseURL != "http://127.0.0.1:9/v1" || len(p.Models) != 2 || p.Models[0] != "acme-1" {
 		t.Errorf("provider after failed edit = %+v, want the old URL and models", p)
 	}
-	saved := loadCustomProviders()
+	saved, _ := loadCustomProviders()
 	if len(saved) != 1 || saved[0].BaseURL != "http://127.0.0.1:9/v1" {
 		t.Errorf("saved providers = %+v, want the old URL", saved)
 	}
@@ -278,7 +278,7 @@ func TestBackgroundRefreshUpdatesPersistedList(t *testing.T) {
 		t.Error("LastRefresh was not stamped by the background refresh")
 	}
 	// The refreshed list is persisted and shown.
-	saved := loadCustomProviders()
+	saved, _ := loadCustomProviders()
 	if len(saved) != 1 || len(saved[0].Models) != 2 || saved[0].Models[1] != "acme-9" {
 		t.Errorf("saved providers = %+v, want the refreshed models", saved)
 	}
@@ -336,7 +336,7 @@ func TestBackgroundRefreshKeepsListWhenEndpointHasNoModels(t *testing.T) {
 			}
 		}
 		// Nothing was persisted over the saved list.
-		saved := loadCustomProviders()
+		saved, _ := loadCustomProviders()
 		if len(saved) != 1 || len(saved[0].Models) != 2 {
 			t.Errorf("%s: saved providers = %+v, want the saved list", name, saved)
 		}
@@ -483,7 +483,7 @@ func TestLastRefreshRoundTrip(t *testing.T) {
 	saveCustomProviders([]customProvider{
 		{ID: "acme", Name: "Acme", BaseURL: "http://127.0.0.1:8765/v1", Models: []string{"acme-1"}, LastRefresh: when},
 	})
-	got := loadCustomProviders()
+	got, _ := loadCustomProviders()
 	if len(got) != 1 || !got[0].LastRefresh.Equal(when) {
 		t.Errorf("loaded LastRefresh = %v, want %v", got[0].LastRefresh, when)
 	}

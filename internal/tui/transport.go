@@ -42,5 +42,10 @@ func (m *Model) clientForProvider(p *customProvider, sessionID string) module.Ch
 	}
 	client := openai.NewClient(p.BaseURL, p.APIKey)
 	client.NoRetryBackoff = m.retryBackoffOff()
+	// The provider's extraBody overlay rides on every request
+	// this client sends (agent loop, subagents, compaction,
+	// title generation, headless run): the merge lives in
+	// openai streamOnce, so no call site sets it.
+	client.ExtraBody = p.ExtraBody
 	return client
 }

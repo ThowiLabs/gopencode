@@ -298,6 +298,9 @@ func (r *headlessRun) run() int {
 		fmt.Fprintf(r.stderr, "gopencode: warning: default skills could not be installed: %v (retry with /skill seed)\n", err)
 	}
 	m := NewWithPersistence(abs, "")
+	if err := m.ProvidersLoadError(); err != nil {
+		fmt.Fprintf(r.stderr, "gopencode: warning: %v (provider skipped)\n", err)
+	}
 	// Headless has no one to answer a permission prompt, so any
 	// mode but full access fails fast instead of hanging on the
 	// first tool that asks.

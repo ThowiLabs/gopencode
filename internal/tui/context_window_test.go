@@ -106,7 +106,7 @@ func TestProviderContextWindowPrecedence(t *testing.T) {
 	}
 	// Persistence round-trip through providers.json.
 	saveCustomProviders([]customProvider{p})
-	got := loadCustomProviders()
+	got, _ := loadCustomProviders()
 	if len(got) != 1 {
 		t.Fatalf("loaded %d providers, want 1", len(got))
 	}
@@ -115,7 +115,7 @@ func TestProviderContextWindowPrecedence(t *testing.T) {
 	}
 	p.ContextWindow = 4096
 	saveCustomProviders([]customProvider{p})
-	got = loadCustomProviders()
+	got, _ = loadCustomProviders()
 	if len(got) != 1 || got[0].ContextWindow != 4096 {
 		t.Fatalf("loaded = %+v, want ContextWindow 4096", got)
 	}
@@ -127,7 +127,7 @@ func TestProviderFormCtxWindow(t *testing.T) {
 	srv, _ := fakeModelsServer(t, "orca-13b")
 	m := tempConfigModel(t)
 	m.openCustomProviderForm()
-	m.customForm.values = [4]string{"Llama", srv.URL + "/v1", "", "8192"}
+	m.customForm.values = [5]string{"Llama", srv.URL + "/v1", "", "8192", ""}
 	m.customForm.focus = customFormFields - 1
 	m, msg := submitForm(t, m)
 	updated, _ := m.Update(msg)
@@ -143,7 +143,7 @@ func TestProviderFormCtxWindow(t *testing.T) {
 	// An invalid window is rejected on the form, not saved.
 	m2 := tempConfigModel(t)
 	m2.openCustomProviderForm()
-	m2.customForm.values = [4]string{"Llama", srv.URL + "/v1", "", "abc"}
+	m2.customForm.values = [5]string{"Llama", srv.URL + "/v1", "", "abc", ""}
 	m2.customForm.focus = customFormFields - 1
 	updated, cmd := m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m2 = updated.(Model)
@@ -157,7 +157,7 @@ func TestProviderFormCtxWindow(t *testing.T) {
 	// Empty means unknown: the provider saves without a window.
 	m3 := tempConfigModel(t)
 	m3.openCustomProviderForm()
-	m3.customForm.values = [4]string{"Llama", srv.URL + "/v1", "", ""}
+	m3.customForm.values = [5]string{"Llama", srv.URL + "/v1", "", "", ""}
 	m3.customForm.focus = customFormFields - 1
 	m3, msg = submitForm(t, m3)
 	updated, _ = m3.Update(msg)
@@ -619,7 +619,7 @@ func TestServerCtxPersisted(t *testing.T) {
 	p := customProvider{ID: "llama", Name: "Llama", BaseURL: "http://127.0.0.1:8080/v1",
 		ServerCtx: 32768, ModelCtx: map[string]int{"orca": 8192}}
 	saveCustomProviders([]customProvider{p})
-	got := loadCustomProviders()
+	got, _ := loadCustomProviders()
 	if len(got) != 1 || got[0].ServerCtx != 32768 {
 		t.Fatalf("loaded = %+v, want ServerCtx 32768", got)
 	}

@@ -123,10 +123,24 @@ the GitHub user ThowiLabs.
 
 Without the TUI, a provider is added with `gopencode providers
 add --name <name> --base-url <url> [--api-key <key>]
-[--ctx-window <n>]` (the endpoint is probed for its model list
+[--ctx-window <n>] [--extra-body <json>]` (the endpoint is probed for its model list
 at once; `--force` replaces a provider with the same name or
 base URL), and `gopencode providers list` prints what is
 configured. `providers.json` is kept 0600 (it holds API keys).
+
+A provider can also send extra parameters on every request:
+the "Extra body" field of the provider form (or
+`--extra-body` on `providers add`, or `"extraBody"` in
+`providers.json` by hand) holds a JSON object merged into
+each chat-completions request body — e.g.
+`{"chat_template_kwargs":{"enable_thinking":false}}` for
+Qwen on llama.cpp, which otherwise reasons and returns empty
+or cut replies. Merge rule: keys the client sets (model,
+messages, max_tokens, stream, tools, temperature, …) are
+rejected at load and at save, and the client's values win
+anyway at merge time; nested objects merge key by key. With
+no overlay the request body is unchanged. Module providers
+(CommandCode) take no overlay.
 
 CommandCode module (`internal/modules/commandcode`): a Go code
 module for the CommandCode Go ($1) plan — no command-code CLI

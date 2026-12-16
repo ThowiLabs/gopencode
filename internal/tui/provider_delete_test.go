@@ -38,7 +38,7 @@ func TestDeleteCustomProviderFallsBackToAnotherModel(t *testing.T) {
 		t.Errorf("acme still present after delete: %+v", p)
 	}
 	// providers.json no longer has it (a reload proves it).
-	if got := loadCustomProviders(); len(got) != 1 || got[0].ID != "zeta" {
+	if got, _ := loadCustomProviders(); len(got) != 1 || got[0].ID != "zeta" {
 		t.Errorf("reloaded providers = %v, want [zeta]", got)
 	}
 	// The selector lost its models immediately (no restart).
@@ -74,7 +74,7 @@ func TestDeleteCustomProviderFallsBackToNoModel(t *testing.T) {
 	if !m.deleteCustomProvider("acme") {
 		t.Fatal("deleteCustomProvider(acme) = false, want true")
 	}
-	if len(loadCustomProviders()) != 0 {
+	if got, _ := loadCustomProviders(); len(got) != 0 {
 		t.Error("providers.json still lists a provider after the last delete")
 	}
 	if m.prefs.Selected != nil {
@@ -155,7 +155,7 @@ func TestProviderDeleteKeyTwoStepConfirm(t *testing.T) {
 	if p := m.findCustomProvider("acme"); p != nil {
 		t.Errorf("acme still present after the confirmed delete: %+v", p)
 	}
-	if len(loadCustomProviders()) != 1 {
+	if got, _ := loadCustomProviders(); len(got) != 1 {
 		t.Error("providers.json still lists acme after the confirmed delete")
 	}
 	if m.cur().model != "zeta/z-1" {

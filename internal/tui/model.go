@@ -145,6 +145,11 @@ type Model struct {
 	dialog    Dialog
 	prefs     modelPrefs       // model.json: favorites + recent models
 	providers []customProvider // providers.json: saved custom providers
+	// providersErr is the first providers.json load failure
+	// (a provider skipped for a bad extraBody): the TUI warns
+	// at startup and notes it in /models; the provider's
+	// models are not listed until the file is fixed.
+	providersErr error
 	// modules is the compiled-in module registry (modules.go):
 	// provider modules add their in-memory provider here, and
 	// disabledModules (settings.json modules.disabled) keeps
@@ -459,6 +464,11 @@ func New(cwd string) Model {
 	// the viewport's mouse handling.
 	vp.KeyMap = viewport.KeyMap{}
 
+	// A provider whose extraBody is invalid is skipped by the
+	// load (loadCustomProviders): the error is kept on the
+	// model so the startup warning and the /models note can
+	// name it, instead of the provider vanishing silently.
+	providers, providersErr := loadCustomProviders()
 	m := Model{
 		viewport:     vp,
 		textarea:     ta,
@@ -473,7 +483,8 @@ func New(cwd string) Model {
 		settings:     defaultSettingsLoaded(),
 		permMode:     loadPermissionsMode(),
 		prefs:        loadModelPrefs(),
-		providers:    loadCustomProviders(),
+		providers:    providers,
+		providersErr: providersErr,
 		bgJobs:       newBackgroundRegistry(),
 	}
 	// The plugin slash commands (skill_commands.go) for this

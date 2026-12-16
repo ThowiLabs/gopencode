@@ -36,6 +36,8 @@ Permisos: `full access` (auto accept) o aviso por cada llamada a herramienta, aj
 
 Proveedores personalizados (URL base compatible con OpenAI + clave API) vía `/models` → connect, o `/login` (solo Custom / Modules — se quitaron las filas de proveedores muertos). Un proveedor personalizado guardado se borra desde `/login` con `ctrl+d` (pulsar dos veces para confirmar); sus modelos salen de `/models` de inmediato y el modelo seleccionado pasa a otro modelo, o a ninguno. Los proveedores de módulo (CommandCode) no se pueden borrar. `/credits` muestra los créditos, incluido el usuario de GitHub ThowiLabs.
 
+Sin la TUI, un proveedor se añade con `gopencode providers add --name <nombre> --base-url <url> [--api-key <clave>] [--ctx-window <n>]` (el endpoint se sondea de inmediato para listar sus modelos; `--force` reemplaza un proveedor con el mismo nombre o URL base), y `gopencode providers list` muestra lo que está configurado. `providers.json` se mantiene 0600 (guarda claves API).
+
 Módulo CommandCode (`internal/modules/commandcode`): un módulo de código Go para el plan CommandCode Go ($1) — sin CLI de command-code instalado, solo una clave `user_...`. Modelos gratuitos del plan Go: Beam 1.0 Contributor Free (por defecto, ~1,05 M de contexto), Flint 1.1 Free (262K), Glyph Cluster Free (256K). El catálogo lista 62 modelos abiertos, incluido DeepSeek V4.1 Flash (el modelo por defecto actual de Command Code, 1 M de contexto, con visión) y los modelos Qwen 3.8, GLM 5.3, Kimi K3.1 Pro, MiniMax M3.1 Flash, MiMo V2.6, Step 5 y Muse Spark Contributor; los modelos cerrados premium (Claude, GPT, Gemini, Grok) no están listados. Los tres pueden conservar prompts/salidas para entrenamiento y no corren con `CMD_ZDR=1` — ninguno es para código sensible/propietario. El módulo se puede desactivar en tiempo de ejecución en `/modules` o en `settings.json`, o quitarse del código borrando `internal/modules/commandcode/` y su import en `internal/modules/all.go`.
 
 Ventana de contexto (sin máximo fijo): cada turno resuelve la ventana efectiva en este orden — el "Ctx window" fijado a mano en el formulario del proveedor, el contexto en ejecución del servidor (`GET /props`, luego `meta.n_ctx` de `/v1/models`), lo que la sesión aprendió de un rechazo por contexto lleno (solo esta sesión, nunca se guarda), la ventana del catálogo del módulo, o 4.096 tokens (el `--ctx-size` por defecto de llama.cpp). La compactación y `max_tokens` escalan a esa ventana: la compactación deja libre el 15% de ella (mínimo 1.024 tokens) para la respuesta, y el límite de salida guarda un 1% de margen más un 15% sobre el prompt estimado.
@@ -63,7 +65,18 @@ La configuración vive en `~/.gopencode` (`%USERPROFILE%\.gopencode` en Windows)
 gopencode            # open the TUI in the current directory
 gopencode --help     # show help
 gopencode --version  # show the version
+gopencode --model acme/acme-1   # open the TUI with that model (this launch only)
 ```
+
+`--model`, `--provider` y `--base-url` eligen el proveedor y
+el modelo para un lanzamiento (TUI o `gopencode run`); nunca se
+guardan. La misma selección se lee del entorno cuando no hay
+flag: `GOPCODE_MODEL`, `GOPCODE_PROVIDER`, `GOPCODE_BASE_URL`.
+Precedencia: flag > variable de entorno > selección guardada
+> valor por defecto. Una URL base debe coincidir con un
+proveedor configurado — nunca crea uno — y un modelo,
+proveedor o URL base desconocido sale con código 2 y la lista
+de lo que está configurado.
 
 Pegar texto con varias líneas cae en el composer como un solo mensaje y aparece de golpe, todo a la vez; nada se envía hasta que se presiona Enter.
 
@@ -78,7 +91,7 @@ alternativa.
 ```sh
 gopencode run "resume README.md"
 gopencode run --format json "resume README.md"   # un objeto JSON por línea en stdout
-gopencode run --model acme/acme-1 --provider acme --dir /ruta/al/proyecto --timeout 5m "tarea"
+gopencode run --model acme/acme-1 --provider acme --base-url http://127.0.0.1:9931/v1 --dir /ruta/al/proyecto --timeout 5m "tarea"
 ```
 
 Códigos de salida: 0 la tarea terminó con una respuesta final,
@@ -86,8 +99,11 @@ Códigos de salida: 0 la tarea terminó con una respuesta final,
 de uso (falta la tarea, flag malo, `--format` malo, proveedor o
 modelo desconocido). `--timeout` es una duración (`5m`, `30s`,
 `0` lo desactiva); el valor por defecto es 10 minutos.
-`--model` y `--provider` cambian la selección solo para esta
-ejecución; no se guardan. `--dir` ejecuta en ese directorio, así
+`--model`, `--provider` y `--base-url` cambian la selección solo
+para esta ejecución; no se guardan. Los tres tienen variables de
+entorno como alternativa (`GOPCODE_MODEL`, `GOPCODE_PROVIDER`,
+`GOPCODE_BASE_URL`); el flag gana a la variable, y la variable
+a la selección guardada. `--dir` ejecuta en ese directorio, así
 que la sesión queda bajo su ámbito como en la TUI.
 
 Las ejecuciones sin TUI necesitan `permissionsMode` en

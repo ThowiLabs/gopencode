@@ -232,7 +232,8 @@ func loadCustomProviders() []customProvider {
 }
 
 // saveCustomProviders writes providers.json atomically (temp file +
-// rename, like prefs.go), in ocd's `provider` map shape.
+// rename, like prefs.go), in ocd's `provider` map shape. The file
+// holds API keys, so the temp file is 0600, not 0644.
 func saveCustomProviders(providers []customProvider) {
 	path := providersFile()
 	if path == "" {
@@ -279,7 +280,7 @@ func saveCustomProviders(providers []customProvider) {
 		return
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
 		return
 	}
 	_ = os.Rename(tmp, path)

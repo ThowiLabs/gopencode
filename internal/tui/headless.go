@@ -68,10 +68,16 @@ TUI session, so /sessions can reopen it.
 Flags (before or after the task):
   --model provider/model   model for this run only (default: selected model)
   --provider id            provider for this run only (its first model)
+  --base-url url           base URL of a configured provider for this run only (its first model)
   --dir path               working directory (default: current directory)
   --format text|json       output format (default: text)
   --timeout duration       cancel the turn after this long, e.g. 5m, 90s (default: 10m, 0 = no timeout)
   --help                   show this help
+
+The flags have environment fallbacks, in the same precedence
+(flag > env > saved selection): GOPCODE_MODEL, GOPCODE_PROVIDER,
+GOPCODE_BASE_URL. A base URL must match a configured provider;
+it never creates one. The override is never saved.
 
 Output:
   text: the final answer goes to stdout; progress (streamed text,
@@ -101,6 +107,7 @@ type runHeadlessArgs struct {
 	task     string
 	model    string
 	provider string
+	baseURL  string
 	dir      string
 	format   string
 	timeout  time.Duration
@@ -110,7 +117,7 @@ type runHeadlessArgs struct {
 // token follows the flag, so the argument splitter must consume it
 // with the flag instead of treating it as the task.
 var runValueFlags = map[string]bool{
-	"model": true, "provider": true, "dir": true, "format": true, "timeout": true,
+	"model": true, "provider": true, "base-url": true, "dir": true, "format": true, "timeout": true,
 }
 
 // splitRunArgs separates the `run` arguments into flag tokens and
@@ -158,6 +165,7 @@ func parseRunArgs(args []string) (runHeadlessArgs, error) {
 	fs.SetOutput(io.Discard)
 	model := fs.String("model", "", "model for this run only")
 	provider := fs.String("provider", "", "provider for this run only")
+	baseURL := fs.String("base-url", "", "base URL of a configured provider for this run only")
 	dir := fs.String("dir", "", "working directory")
 	format := fs.String("format", "text", "output format: text or json")
 	timeout := fs.String("timeout", "10m", "cancel the turn after this long (0 = no timeout)")
@@ -186,6 +194,7 @@ func parseRunArgs(args []string) (runHeadlessArgs, error) {
 	out.task = positional[0]
 	out.model = *model
 	out.provider = *provider
+	out.baseURL = *baseURL
 	out.dir = *dir
 	out.format = *format
 	if out.format != "text" && out.format != "json" {
@@ -295,9 +304,21 @@ func (r *headlessRun) run() int {
 	if m.permMode != permFull {
 		return r.fail(headlessExitError, fmt.Errorf("gopencode run needs permissionsMode \"full access\" (current: %q): set it in /settings or in settings.json, or run the task in the TUI", m.permMode))
 	}
-	modelID, err := resolveHeadlessModel(&m, r.opts.model, r.opts.provider)
+	// The model for this run: flags beat the environment
+	// (GOPCODE_MODEL, GOPCODE_PROVIDER, GOPCODE_BASE_URL),
+	// which beats the saved selection; the override is never
+	// persisted (overrides.go).
+	ov := MergeModelOverride(ModelOverride{Model: r.opts.model, Provider: r.opts.provider, BaseURL: r.opts.baseURL}, OverrideFromEnv())
+	modelID, err := m.resolveModelOverride(ov)
 	if err != nil {
 		return r.failDetail(headlessExitUsage, err, listHeadlessModels(&m))
+	}
+	if modelID == "" {
+		if model := m.resolveStartupModel(); model != "" {
+			modelID = model
+		} else {
+			return r.fail(headlessExitUsage, errors.New("no provider is configured (add one in /login or providers.json)"))
+		}
 	}
 	m.sessions = append(m.sessions, newSession(NewDurableSessionID(), modelID, "build"))
 	m.active = len(m.sessions) - 1
@@ -315,65 +336,12 @@ func (r *headlessRun) run() int {
 	return code
 }
 
-// resolveHeadlessModel resolves the --model/--provider override
-// (or the selected model when neither is given) to a session
-// model id ("provider/model"). The override never persists:
-// --model accepts "provider/model" or a bare model id that names
-// exactly one model; --provider alone takes that provider's
-// first model. An unknown provider or model is an error carrying
-// the short reason (the caller appends the available list).
-func resolveHeadlessModel(m *Model, modelFlag, providerFlag string) (string, error) {
-	if modelFlag != "" {
-		if i := strings.Index(modelFlag, "/"); i >= 0 {
-			prov := modelFlag[:i]
-			if providerFlag != "" && providerFlag != prov {
-				return "", fmt.Errorf("model %q belongs to provider %q, not --provider %q", modelFlag, prov, providerFlag)
-			}
-			if _, ok := m.providerForModel(modelFlag); !ok {
-				return "", fmt.Errorf("unknown model %q", modelFlag)
-			}
-			return modelFlag, nil
-		}
-		var matches []string
-		for _, p := range m.providers {
-			if providerFlag != "" && p.ID != providerFlag {
-				continue
-			}
-			for _, mid := range p.Models {
-				if mid == modelFlag {
-					matches = append(matches, p.ID+"/"+mid)
-				}
-			}
-		}
-		switch len(matches) {
-		case 0:
-			return "", fmt.Errorf("unknown model %q", modelFlag)
-		case 1:
-			return matches[0], nil
-		default:
-			return "", fmt.Errorf("model %q matches several providers: %s (use provider/model)", modelFlag, strings.Join(matches, ", "))
-		}
-	}
-	if providerFlag != "" {
-		for _, p := range m.providers {
-			if p.ID == providerFlag {
-				if len(p.Models) == 0 {
-					return "", fmt.Errorf("provider %q has no models", providerFlag)
-				}
-				return p.ID + "/" + p.Models[0], nil
-			}
-		}
-		return "", fmt.Errorf("unknown provider %q", providerFlag)
-	}
-	if model := m.resolveStartupModel(); model != "" {
-		return model, nil
-	}
-	return "", errors.New("no provider is configured (add one in /login or providers.json)")
-}
-
 // listHeadlessModels renders the configured providers and their
-// models for an unknown-model/provider error, so the user sees
-// what --model/--provider may name.
+// models for an unknown-model/provider/base-URL error, so the
+// user sees what --model/--provider/--base-url (or the env vars)
+// may name. A base URL is shown per custom provider, so an
+// unknown base URL can be compared against the list at a glance;
+// module providers (no base URL) are marked as modules.
 func listHeadlessModels(m *Model) string {
 	if len(m.providers) == 0 {
 		return "No providers are configured."
@@ -381,7 +349,11 @@ func listHeadlessModels(m *Model) string {
 	var b strings.Builder
 	b.WriteString("Available providers and models:\n")
 	for _, p := range m.providers {
-		fmt.Fprintf(&b, "  %s (%s)\n", p.ID, p.Name)
+		if p.ModuleID != "" {
+			fmt.Fprintf(&b, "  %s (%s) — module\n", p.ID, p.Name)
+		} else {
+			fmt.Fprintf(&b, "  %s (%s) — %s\n", p.ID, p.Name, p.BaseURL)
+		}
 		for _, mid := range p.Models {
 			fmt.Fprintf(&b, "    %s/%s\n", p.ID, mid)
 		}
@@ -395,7 +367,7 @@ func listHeadlessModels(m *Model) string {
 func (r *headlessRun) execute(m *Model, s *Session) int {
 	p, ok := m.providerForModel(s.model)
 	if !ok {
-		// Unreachable after resolveHeadlessModel, but a model
+		// Unreachable after the model resolution in run(), but a model
 		// whose provider vanished between the two must not
 		// run against nothing.
 		return r.failDetail(headlessExitUsage, fmt.Errorf("model %q has no provider", s.model), listHeadlessModels(m))

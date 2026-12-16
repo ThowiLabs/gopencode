@@ -22,12 +22,26 @@ Usage:
   gopencode --version  show the version
   gopencode run [flags] "task"
                        run one agent turn without the TUI, then exit
+  gopencode providers add [flags]
+                       add a custom provider to providers.json, then exit
+  gopencode providers list
+                       print the configured providers and their models, then exit
   gopencode --install  install gopencode so it runs from anywhere, then exit
   gopencode --remove   uninstall gopencode, then exit (asks about app data)
   gopencode --remove --purge
                        uninstall and delete the app data dir, without asking
   gopencode --purge-data
                        delete only the app data dir (~/.gopencode), then exit
+
+Flags for the TUI launch (this process only, never saved):
+  --model provider/model   model to start with (default: selected model)
+  --provider id            provider to start with (its first model)
+  --base-url url           base URL of a configured provider to start with
+  The same selection reads from the environment when no flag is
+  given: GOPCODE_MODEL, GOPCODE_PROVIDER, GOPCODE_BASE_URL.
+  Flag beats env var beats the saved selection. A base URL must
+  match a configured provider; an unknown model, provider or
+  base URL exits 2 with the list of what is configured.
 
 Install locations (no admin): Windows
 %LOCALAPPDATA%\Programs\gopencode\gopencode.exe (added to the
@@ -85,12 +99,19 @@ func main() {
 	// the task), so it dispatches before the global flag set:
 	// the global parser stops at the first non-flag argument
 	// and would misread the task as an unexpected argument.
+	// `providers` dispatches the same way.
 	if len(os.Args) > 1 && os.Args[1] == "run" {
 		os.Exit(tui.RunHeadless(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "providers" {
+		os.Exit(tui.RunProviders(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	help := flag.Bool("help", false, "show help")
 	ver := flag.Bool("version", false, "show version")
+	modelFlag := flag.String("model", "", "model for this launch only (provider/model or bare model id)")
+	providerFlag := flag.String("provider", "", "provider for this launch only")
+	baseURLFlag := flag.String("base-url", "", "base URL of a configured provider for this launch only")
 	doInstall := flag.Bool("install", false, "install gopencode so it runs from anywhere, then exit")
 	doRemove := flag.Bool("remove", false, "uninstall gopencode, then exit")
 	doPurge := flag.Bool("purge", false, "with --remove: delete the app data dir too, without asking")
@@ -155,7 +176,20 @@ func main() {
 	// the tab strip from the persisted sessions; SaveSessions on
 	// the final model persists every open tab and closes the
 	// store, so it covers every quit path (ctrl+c, /quit, /exit).
-	p := tea.NewProgram(tui.NewWithPersistence(cwd, ""), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	//
+	// A flag/env model override (this process only, never
+	// saved) applies to the active session before the TUI
+	// starts: an unknown model, provider or base URL exits 2
+	// with the list of what is configured, before any window
+	// opens.
+	m := tui.NewWithPersistence(cwd, "")
+	if err := m.ApplyStartupModelOverride(tui.MergeModelOverride(
+		tui.ModelOverride{Model: *modelFlag, Provider: *providerFlag, BaseURL: *baseURLFlag},
+		tui.OverrideFromEnv())); err != nil {
+		fmt.Fprintf(os.Stderr, "gopencode: %v\n\n%s\n", err, m.ProvidersList())
+		os.Exit(2)
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	finalModel, err := p.Run()
 	if fm, ok := finalModel.(tui.Model); ok {
 		fm.SaveSessions()

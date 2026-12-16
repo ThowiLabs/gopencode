@@ -121,6 +121,13 @@ model, or to no model. Module providers (CommandCode) cannot be
 deleted. `/credits` shows credits, including
 the GitHub user ThowiLabs.
 
+Without the TUI, a provider is added with `gopencode providers
+add --name <name> --base-url <url> [--api-key <key>]
+[--ctx-window <n>]` (the endpoint is probed for its model list
+at once; `--force` replaces a provider with the same name or
+base URL), and `gopencode providers list` prints what is
+configured. `providers.json` is kept 0600 (it holds API keys).
+
 CommandCode module (`internal/modules/commandcode`): a Go code
 module for the CommandCode Go ($1) plan — no command-code CLI
 installed, only a `user_...` key. Free models on the Go plan:
@@ -218,7 +225,17 @@ lost. `settings.json`, `model.json`, `providers.json`,
 gopencode            # open the TUI in the current directory
 gopencode --help     # show help
 gopencode --version  # show the version
+gopencode --model acme/acme-1   # open the TUI with that model (this launch only)
 ```
+
+`--model`, `--provider` and `--base-url` pick the provider and
+model for one launch (TUI or `gopencode run`); they are never
+saved. The same selection reads from the environment when no
+flag is given: `GOPCODE_MODEL`, `GOPCODE_PROVIDER`,
+`GOPCODE_BASE_URL`. Precedence: flag > env var > saved selection
+> default. A base URL must match a configured provider — it
+never creates one — and an unknown model, provider or base URL
+exits 2 with the list of what is configured.
 
 Pasting multi-line text lands in the composer as one message, appearing all at once; nothing is sent until you press Enter.
 
@@ -233,17 +250,19 @@ alternate screen.
 ```sh
 gopencode run "summarize README.md"
 gopencode run --format json "summarize README.md"   # one JSON object per line on stdout
-gopencode run --model acme/acme-1 --provider acme --dir /path/to/project --timeout 5m "task"
+gopencode run --model acme/acme-1 --provider acme --base-url http://127.0.0.1:9931/v1 --dir /path/to/project --timeout 5m "task"
 ```
 
 Exit codes: 0 the task completed with a final answer, 1 the
 agent errored, was interrupted or timed out, 2 a usage error
 (missing task, bad flag, bad `--format`, unknown provider or
 model). `--timeout` is a duration (`5m`, `30s`, `0` disables
-it); the default is 10 minutes. `--model` and `--provider`
-override the selection for this run only; they are not saved.
-`--dir` runs in that directory, so the session is scoped to it
-like the TUI.
+it); the default is 10 minutes. `--model`, `--provider` and
+`--base-url` override the selection for this run only; they are
+not saved. The same three have environment fallbacks
+(`GOPCODE_MODEL`, `GOPCODE_PROVIDER`, `GOPCODE_BASE_URL`); flag
+beats env beats the saved selection. `--dir` runs in that
+directory, so the session is scoped to it like the TUI.
 
 Headless runs need `permissionsMode` set to `"full access"` in
 `settings.json` (or `/settings`): a permission prompt cannot be

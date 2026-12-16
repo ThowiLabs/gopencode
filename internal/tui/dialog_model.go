@@ -914,6 +914,51 @@ func (m *Model) runSlashCommand(name string) (bool, tea.Cmd) {
 	return m.runSlashCommandArgs(name, nil)
 }
 
+// initPrompt is the task /init sends to the agent (opencode's
+// /init): explore the project and write its conventions to
+// AGENTS.md in the project root, so future turns pick them up
+// through the instruction-file discovery (instructions.go).
+const initPrompt = `Analyze this codebase and create an AGENTS.md file in the project root (or update it if it already exists), so future agent sessions in this project follow its conventions.
+
+First explore the repository: read the README and the key config files, list the directory structure, and identify the language, framework, build system, test runner and lint/format commands.
+
+Then write AGENTS.md covering:
+- what the project is and does, in one short paragraph;
+- the exact build, test, lint/format and run commands;
+- the directory layout and where each kind of code lives;
+- the code conventions (naming, style, patterns) an agent should follow;
+- anything an agent must NOT do in this project.
+
+Keep it concise and factual: only what you verified by reading the code, no guesses. If AGENTS.md already exists, read it first and update it in place, preserving any instructions the user wrote themselves. Write the file with the write tool (the edit tool for an update). When done, summarize what was written in one short paragraph.`
+
+// runInitCommand runs /init: the init task goes to the agent loop
+// as a user message, like a plugin command's prompt
+// (skill_commands.go). It needs a provider and build mode: plan
+// mode offers no write tools, so an init turn in plan mode could
+// never write the file.
+func (m *Model) runInitCommand(args []string) tea.Cmd {
+	if _, ok := m.providerForModel(m.cur().model); !ok {
+		m.append(Message{Role: "system", Body: "No provider is configured for the current model. Connect a provider first with /login, then run /init again."})
+		m.resize()
+		return nil
+	}
+	s := m.cur()
+	if s.mode != "build" {
+		s.mode = "build"
+		m.append(Message{Role: "system", Body: "Switched to build mode for /init: writing AGENTS.md needs the write tools, which plan mode does not offer."})
+	}
+	prompt := initPrompt
+	if extra := strings.TrimSpace(strings.Join(args, " ")); extra != "" {
+		prompt += "\n\nAdditional instructions from the user:\n" + extra
+	}
+	m.append(Message{Role: "user", Body: prompt})
+	// The request is saved now, before the turn runs, so it is
+	// already in the store if the process is killed mid-turn —
+	// the same as submit().
+	m.persistSession(s)
+	return m.startAgentLoop()
+}
+
 // runSlashCommandArgs is runSlashCommand with the command's
 // arguments (the words after the command name): /skill install
 // and the plugin commands of phase 4 take them.
@@ -978,6 +1023,8 @@ func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) 
 		m.openDialog(dialogSessions)
 	case "new":
 		m.newSessionTab()
+	case "init":
+		return true, m.runInitCommand(args)
 	case "clear":
 		m.cur().messages = nil
 		m.resize()

@@ -91,6 +91,8 @@ message after the first. It runs against the session model's saved custom provid
 connect a provider); models with no provider keep the stage-1 echo.
 A tool call whose arguments are cut off by the output token limit is never executed, and the turn does not end: the incomplete call goes back as an error tool result, so the model reissues it with complete arguments. The same applies when the provider rejects the model's tool-call arguments as invalid JSON (a llama.cpp 500): the turn does not end — the model gets a corrective prompt and re-emits the call, and only fails after three such rejections in a row. A history shrink that empties an assistant message no longer kills the next request with the provider's 400: the emptied message is dropped, and the wire never sends an assistant message with neither content nor tool_calls.
 
+`/init` creates (or updates) the project's `AGENTS.md`: it runs an agent turn that explores the repository and writes its conventions to `AGENTS.md` in the project root, so later turns pick them up through the instruction-file discovery. It needs a configured provider (`/login` first) and forces build mode for the turn, since plan mode has no write tools. Extra text after `/init` is passed to the model as additional instructions.
+
 Tools (all native Go, matching opencode behaviour): read, write,
 edit, grep, glob, shell (the system's own shell — bash on
 Linux/macOS, PowerShell or cmd on Windows — launched as a child

@@ -413,7 +413,7 @@ func TestCommandCodeRegisteredByDefault(t *testing.T) {
 	if p == nil {
 		t.Fatal("no commandcode provider after New()")
 	}
-	if len(p.Models) != 28 || p.Models[0] != "reflection/beam-contributor:free" {
+	if len(p.Models) != 62 || p.Models[0] != "reflection/beam-contributor:free" {
 		t.Fatalf("commandcode models = %d, first = %q", len(p.Models), p.Models[0])
 	}
 	if got := p.ContextWindowFor("reflection/beam-contributor:free"); got != 1048576 {
@@ -498,8 +498,8 @@ func TestModuleCatalogRefreshApplies(t *testing.T) {
 	if p == nil {
 		t.Fatal("no commandcode provider")
 	}
-	if len(p.Models) != 28 {
-		t.Fatalf("commandcode models = %d, want 28", len(p.Models))
+	if len(p.Models) != 62 {
+		t.Fatalf("commandcode models = %d, want 62", len(p.Models))
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/provider/v1/models" {
@@ -537,8 +537,8 @@ func TestModuleCatalogRefreshApplies(t *testing.T) {
 	if p.LastRefresh.IsZero() {
 		t.Error("LastRefresh is zero after a successful refresh")
 	}
-	if len(p.Models) != 28 {
-		t.Errorf("models after refresh = %d, want 28", len(p.Models))
+	if len(p.Models) != 62 {
+		t.Errorf("models after refresh = %d, want 62", len(p.Models))
 	}
 	// Fresh now: no second refresh until the TTL passes.
 	if cmd := m.refreshModuleCatalogCmdIfStale(*p); cmd != nil {
@@ -585,8 +585,8 @@ func TestModuleCatalogRefreshFailureKeepsList(t *testing.T) {
 	if !p.LastRefresh.IsZero() {
 		t.Error("LastRefresh set after a failed refresh, want zero")
 	}
-	if len(p.Models) != 28 {
-		t.Errorf("models after failed refresh = %d, want the embedded 28", len(p.Models))
+	if len(p.Models) != 62 {
+		t.Errorf("models after failed refresh = %d, want the embedded 62", len(p.Models))
 	}
 	if note := m.modelsRefreshNote(); !strings.Contains(note, "Command Code") {
 		t.Errorf("modelsRefreshNote = %q, want it to name Command Code", note)

@@ -12,8 +12,8 @@ func TestCatalogLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadCatalog: %v", err)
 	}
-	if len(models) != 28 {
-		t.Fatalf("catalog has %d models, want 28 (25 pi + 3 Go free)", len(models))
+	if len(models) != 62 {
+		t.Fatalf("catalog has %d models, want 62 (59 pi + 3 Go free)", len(models))
 	}
 	// The default model is first: a fresh install with no saved
 	// selection starts on it.
@@ -48,18 +48,30 @@ func TestCatalogMatchesPi(t *testing.T) {
 	// Spot-check the values against pi's MODELS (index.ts,
 	// commit 8d59a6ea): the code wins over the README table
 	// where they differ (DeepSeek max out is 131072, not 128K).
-	cases := map[string]struct{ context, output int; reasoning bool }{
-		"deepseek/deepseek-v4-pro":        {1000000, 131072, true},
-		"reflection/beam-contributor:free": {1048576, 131072, true},
-		"recursive/flint-v1.1:free":       {262144, 235929, true},
-		"stealth/glyph-cluster:free":      {256000, 256000, true},
-		"moonshotai/Kimi-K2.7-Code":       {256000, 65536, true},
+	cases := map[string]struct {
+		context, output int
+		reasoning       bool
+	}{
+		"deepseek/deepseek-v4.1-flash":        {1000000, 131072, true},
+		"deepseek/deepseek-v4-flash-fast":     {1000000, 131072, true},
+		"Qwen/Qwen3.8-Max":                    {1000000, 131072, true},
+		"Qwen/Qwen3.8-27B":                    {262144, 131072, true},
+		"z-ai/glm-5.3-flash":                  {1000000, 131072, true},
+		"moonshotai/Kimi-K3.1-Pro":            {1000000, 65536, true},
+		"minimax/minimax-m3.1-flash":          {1000000, 131072, true},
+		"xiaomi/mimo-v2.6-pro":                {1000000, 131072, true},
+		"inclusionai/ling-3.1-flash":          {262144, 65536, true},
+		"mistral/mistral-large-4":             {524288, 131072, true},
+		"reflection/beam-contributor:free":    {1048576, 131072, true},
+		"recursive/flint-v1.1:free":           {262144, 235929, true},
+		"stealth/glyph-cluster:free":          {256000, 256000, true},
+		"moonshotai/Kimi-K2.7-Code":           {256000, 65536, true},
 		"moonshotai/Kimi-K2.7-Code-Highspeed": {262000, 65536, true},
-		"moonshotai/Kimi-K2.6":            {256000, 65536, false},
-		"zai-org/GLM-5.2-Fast":           {1000000, 65536, false},
-		"zai-org/GLM-5.1":                {200000, 32768, true},
-		"tencent/Hy3":                    {262144, 65536, true},
-		"thinkingmachines/inkling":       {256000, 65536, true},
+		"moonshotai/Kimi-K2.6":                {256000, 65536, false},
+		"zai-org/GLM-5.2-Fast":                {1000000, 65536, false},
+		"zai-org/GLM-5.1":                     {200000, 32768, true},
+		"tencent/Hy3":                         {262144, 65536, true},
+		"thinkingmachines/inkling":            {256000, 65536, true},
 	}
 	for id, want := range cases {
 		m, ok := lookupModel(id)
@@ -93,8 +105,8 @@ func TestGoFreeModels(t *testing.T) {
 		efforts string
 	}{
 		"reflection/beam-contributor:free": {"Beam 1.0 Contributor (go)", 1048576, 131072, "low,medium,high,xhigh,max"},
-		"recursive/flint-v1.1:free":       {"Flint 1.1 (go)", 262144, 235929, "low,medium,high"},
-		"stealth/glyph-cluster:free":      {"Glyph Cluster (go)", 256000, 256000, "low,medium,high,xhigh"},
+		"recursive/flint-v1.1:free":        {"Flint 1.1 (go)", 262144, 235929, "low,medium,high"},
+		"stealth/glyph-cluster:free":       {"Glyph Cluster (go)", 256000, 256000, "low,medium,high,xhigh"},
 	}
 	for id, want := range cases {
 		m, ok := lookupModel(id)
@@ -136,8 +148,8 @@ func TestProviderModels(t *testing.T) {
 		t.Fatalf("transport = %q, want alpha-generate", p.Transport())
 	}
 	models := p.Models()
-	if len(models) != 28 {
-		t.Fatalf("Models() = %d, want 28", len(models))
+	if len(models) != 62 {
+		t.Fatalf("Models() = %d, want 62", len(models))
 	}
 	if models[0].ID != DefaultModelID {
 		t.Fatalf("Models()[0] = %q, want the default %q", models[0].ID, DefaultModelID)
@@ -165,13 +177,49 @@ func TestProviderModels(t *testing.T) {
 		byID[m.ID] = m
 	}
 	for id, want := range map[string]string{
-		"deepseek/deepseek-v4-pro":        "low,medium,high,xhigh,max",
+		"deepseek/deepseek-v4-pro":         "low,medium,high,xhigh,max",
 		"reflection/beam-contributor:free": "low,medium,high,xhigh,max",
-		"recursive/flint-v1.1:free":       "low,medium,high",
-		"stealth/glyph-cluster:free":      "low,medium,high,xhigh",
+		"recursive/flint-v1.1:free":        "low,medium,high",
+		"stealth/glyph-cluster:free":       "low,medium,high,xhigh",
 	} {
 		if got := strings.Join(byID[id].ReasoningEfforts, ","); got != want {
 			t.Fatalf("reasoning efforts for %q = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// TestDeepSeekV41FlashInCatalog: the new DeepSeek V4.1 Flash
+// (Command Code's current default, live Dec 15, 2026, on Go and
+// above) is in the catalog with a 1M context window and vision
+// input, and Beam stays the default model.
+func TestDeepSeekV41FlashInCatalog(t *testing.T) {
+	m, ok := lookupModel("deepseek/deepseek-v4.1-flash")
+	if !ok {
+		t.Fatal("lookupModel(deepseek/deepseek-v4.1-flash) not found")
+	}
+	if m.Context != 1000000 || m.Output != 131072 || !m.Reasoning {
+		t.Fatalf("V4.1 Flash = ctx %d out %d reasoning %v, want 1000000 131072 true",
+			m.Context, m.Output, m.Reasoning)
+	}
+	hasText, hasImage := false, false
+	for _, in := range m.Input {
+		if in == "text" {
+			hasText = true
+		}
+		if in == "image" {
+			hasImage = true
+		}
+	}
+	if !hasText || !hasImage {
+		t.Fatalf("V4.1 Flash input = %v, want [text image]", m.Input)
+	}
+	if models, _ := loadCatalog(); models[0].ID != DefaultModelID {
+		t.Fatalf("first catalog model = %q, want the Beam default %q", models[0].ID, DefaultModelID)
+	}
+	// The premium closed models stay out of the catalog.
+	for _, id := range []string{"claude-sonnet-5-5", "gpt-6-sol", "google/gemini-3.8-flash", "xai/grok-4.7", "typesafe/jev"} {
+		if _, ok := lookupModel(id); ok {
+			t.Fatalf("model %q in the catalog, want it excluded", id)
 		}
 	}
 }

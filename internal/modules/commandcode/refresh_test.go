@@ -139,6 +139,42 @@ func TestRefreshCatalogFilters(t *testing.T) {
 	}
 }
 
+// TestRefreshCatalogKeepsV41Flash: a refresh against a server
+// list that includes the new DeepSeek V4.1 Flash keeps it (with
+// the server's limits), and a list without it drops it — the
+// refresh filter, not the embedded catalog, decides what shows.
+func TestRefreshCatalogKeepsV41Flash(t *testing.T) {
+	resetCatalog(t)
+	RefreshCatalog([]serverModel{
+		{ID: "deepseek/deepseek-v4.1-flash", Context: 1000000, Output: 131072},
+		{ID: "deepseek/deepseek-v4-flash", Context: 1000000, Output: 131072},
+	})
+	m, ok := lookupModel("deepseek/deepseek-v4.1-flash")
+	if !ok {
+		t.Fatal("V4.1 Flash dropped by the refresh, want it kept")
+	}
+	if m.Context != 1000000 || m.Output != 131072 {
+		t.Errorf("V4.1 Flash after refresh = ctx %d out %d, want 1000000 131072", m.Context, m.Output)
+	}
+	if hasImage := func() bool {
+		for _, in := range m.Input {
+			if in == "image" {
+				return true
+			}
+		}
+		return false
+	}(); !hasImage {
+		t.Errorf("V4.1 Flash input = %v after refresh, want vision kept", m.Input)
+	}
+	resetCatalog(t)
+	RefreshCatalog([]serverModel{
+		{ID: "deepseek/deepseek-v4-flash", Context: 1000000, Output: 131072},
+	})
+	if _, ok := lookupModel("deepseek/deepseek-v4.1-flash"); ok {
+		t.Error("V4.1 Flash kept after a refresh that does not list it, want it dropped")
+	}
+}
+
 // TestRefreshCatalogNeverEmpties: an empty server list is a
 // no-op, and a list with no embedded model in it still leaves
 // Beam standing.

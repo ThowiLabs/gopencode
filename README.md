@@ -125,7 +125,12 @@ CommandCode module (`internal/modules/commandcode`): a Go code
 module for the CommandCode Go ($1) plan — no command-code CLI
 installed, only a `user_...` key. Free models on the Go plan:
 Beam 1.0 Contributor Free (default, ~1.05M context), Flint 1.1
-Free (262K), Glyph Cluster Free (256K). All three may keep
+Free (262K), Glyph Cluster Free (256K). The catalog lists 62
+open models, including DeepSeek V4.1 Flash (Command Code's
+current default, 1M context, vision) and the Qwen 3.8, GLM 5.3,
+Kimi K3.1 Pro, MiniMax M3.1 Flash, MiMo V2.6, Step 5 and Muse
+Spark Contributor models; premium closed models (Claude, GPT,
+Gemini, Grok) are not listed. All three may keep
 prompts/outputs for training and do not run with `CMD_ZDR=1` —
 none is for sensitive/proprietary code. The module can be disabled
 at runtime in `/modules` or `settings.json`, or removed from

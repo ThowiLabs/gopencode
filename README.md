@@ -222,6 +222,8 @@ gopencode --version  # show the version
 
 Pasting multi-line text lands in the composer as one message, appearing all at once; nothing is sent until you press Enter.
 
+A terminal that reports a 0x0 size (CI, scripts, a PTY without a winsize) renders at a minimum 20x5 instead of crashing.
+
 ## Install and uninstall
 
 These flags print their result and exit before the TUI starts;

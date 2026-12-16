@@ -595,6 +595,16 @@ const pasteBurstWindow = 25 * time.Millisecond
 // key by key, with no perceptible delay.
 const burstWindow = 10 * time.Millisecond
 
+// minTermWidth and minTermHeight are the smallest terminal size
+// the TUI renders at. A PTY that reports 0x0 (CI, scripts, a pty
+// without a winsize) would otherwise panic on the first render:
+// promptX() goes negative and strings.Repeat takes a negative
+// count. The clamp only kicks in at degenerate sizes; any real
+// terminal renders exactly as before.
+const minTermWidth = 20
+
+const minTermHeight = 5
+
 // burstFlushMsg fires when a burst's wait expires. gen must
 // match burstGen: a newer rune re-arms the timer, and the old
 // one is stale.
@@ -1025,8 +1035,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		// A zero-size terminal panics on the first render
+		// (promptX() goes negative, strings.Repeat takes a
+		// negative count), so clamp to the smallest
+		// renderable size instead.
+		m.width = maxInt(msg.Width, minTermWidth)
+		m.height = maxInt(msg.Height, minTermHeight)
 		m.ready = true
 		m.resize()
 	case tea.MouseMsg:
@@ -1928,7 +1942,7 @@ func (m Model) dockRows() []string {
 		} else {
 			rows = m.questionRows(inner)
 		}
-		px := m.promptX()
+		px := maxInt(0, m.promptX())
 		out := make([]string, len(rows))
 		for i, r := range rows {
 			out[i] = strings.Repeat(" ", px) + r + strings.Repeat(" ", maxInt(0, m.width-px-inner))
@@ -3206,7 +3220,11 @@ func wrapRows(line string, width int) [][2]int {
 // showPlaceholder is true on the home screen; in a session ocd's
 // placeholder_text returns "" (no placeholder, just the cursor).
 func (m Model) promptRows(width int, showPlaceholder bool) []string {
-	px := m.promptX()
+	// promptX() goes negative when the terminal is narrower
+	// than the composer; clamp it so the padding never takes
+	// a negative repeat count (a zero-size terminal panics
+	// here on the first render without it).
+	px := maxInt(0, m.promptX())
 	// ocd leaves the cells outside the composer unpainted; use plain
 	// spaces (no background) for the side padding, like it does.
 	pad := strings.Repeat(" ", px)
@@ -3269,7 +3287,7 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 	// Metadata row: "Build · <model> <provider>".
 	meta := barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + m.metadataSegs() + raisedSpaces(maxInt(0, width-3-lipgloss.Width(m.metadataSegs())))
 	// Cap row: ╹ + ▀ (ocd: no background on the cap).
-	cap := capSeg(agentColor(m.cur().mode)) + lipgloss.NewStyle().Foreground(bgRaised).Render(strings.Repeat("▀", width-1))
+	cap := capSeg(agentColor(m.cur().mode)) + lipgloss.NewStyle().Foreground(bgRaised).Render(strings.Repeat("▀", maxInt(0, width-1)))
 	// Footer row: folder left, key hints right, on the base background.
 	foot := m.footerRow(width)
 

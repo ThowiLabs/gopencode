@@ -67,6 +67,8 @@ gopencode --version  # show the version
 
 Pegar texto con varias líneas cae en el composer como un solo mensaje y aparece de golpe, todo a la vez; nada se envía hasta que se presiona Enter.
 
+Una terminal que reporta un tamaño 0x0 (CI, scripts, un PTY sin winsize) se dibuja con un mínimo de 20x5 en vez de fallar.
+
 ## Instalación y desinstalación
 
 Estos flags imprimen su resultado y salen antes de que arranque la TUI;

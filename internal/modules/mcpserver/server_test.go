@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/gradio"
+	"github.com/ThowiLabs/gopencode/internal/gradio/fakefrp"
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
@@ -930,20 +932,20 @@ func TestMCPServerConfigAndStore(t *testing.T) {
 // /start-mcp dialog's Copy text, and a real MCP client reaches
 // the server through the fake public endpoint.
 func TestMCPServerTunnelPublicURL(t *testing.T) {
-	fake := newFakeFRPServer(t, "")
+	fake := fakefrp.New(t)
 	defer fake.Close()
 	prevReq, prevDial := tunnelRequestImpl, tunnelDialImpl
-	tunnelRequestImpl = func(ctx context.Context) (tunnelServer, error) {
-		return tunnelServer{Host: "127.0.0.1", Port: fake.ln.Addr().(*net.TCPAddr).Port}, nil
+	tunnelRequestImpl = func(ctx context.Context) (gradio.Server, error) {
+		return gradio.Server{Host: "127.0.0.1", Port: fake.Port()}, nil
 	}
-	tunnelDialImpl = func(ctx context.Context, srv tunnelServer) (net.Conn, error) {
+	tunnelDialImpl = func(ctx context.Context, srv gradio.Server) (net.Conn, error) {
 		var d net.Dialer
-		return d.DialContext(ctx, "tcp", fake.addr())
+		return d.DialContext(ctx, "tcp", fake.Addr())
 	}
 	t.Cleanup(func() { tunnelRequestImpl, tunnelDialImpl = prevReq, prevDial })
 
 	mod, host, _, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60}}`)
-	wantURL := fake.url + "/mcp"
+	wantURL := fake.URL + "/mcp"
 	wantTokenURL := wantURL + "?token=" + token
 	var st module.ServerStatus
 	deadline := time.Now().Add(15 * time.Second)
@@ -993,7 +995,7 @@ func TestMCPServerTunnelPublicURL(t *testing.T) {
 
 	// A client through the fake public endpoint: initialize
 	// and get_status report the public URL.
-	public := &rpcClient{t: t, base: "http://" + fake.vhostLn.Addr().String() + "/mcp", token: token}
+	public := &rpcClient{t: t, base: "http://" + fake.VhostAddr() + "/mcp", token: token}
 	out := public.initialize("ClaudeWeb", "2025-03-26")
 	if _, ok := out["result"]; !ok {
 		t.Fatalf("initialize through tunnel = %v", out)
@@ -1009,7 +1011,7 @@ func TestMCPServerTunnelPublicURL(t *testing.T) {
 	// Through the real tunnel the Host is the public host, not
 	// loopback: the guard accepts exactly that host, and the
 	// 401 challenge names the https metadata URL.
-	publicHost := strings.TrimPrefix(fake.url, "https://")
+	publicHost := strings.TrimPrefix(fake.URL, "https://")
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ClaudeWeb","version":"1.0"}}}`
 	req, _ := http.NewRequest("POST", st.URL, strings.NewReader(initBody))
 	req.Host = publicHost
@@ -1044,8 +1046,8 @@ func TestMCPServerTunnelPublicURL(t *testing.T) {
 // the tunnel failed.
 func TestMCPServerTunnelFailureStaysLocal(t *testing.T) {
 	prevReq := tunnelRequestImpl
-	tunnelRequestImpl = func(ctx context.Context) (tunnelServer, error) {
-		return tunnelServer{}, fmt.Errorf("no network")
+	tunnelRequestImpl = func(ctx context.Context) (gradio.Server, error) {
+		return gradio.Server{}, fmt.Errorf("no network")
 	}
 	t.Cleanup(func() { tunnelRequestImpl = prevReq })
 

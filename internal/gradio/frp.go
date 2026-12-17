@@ -1,4 +1,4 @@
-package mcpserver
+package gradio
 
 // The wire protocol of the huggingface/frp client (frp 0.44.0
 // lineage), reimplemented from its public sources

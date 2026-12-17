@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/gradio"
 	"github.com/ThowiLabs/gopencode/internal/mcpproto"
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
@@ -44,7 +45,7 @@ import (
 // token, so guessing must not be free.
 //
 // The listener binds loopback only; the public tunnel
-// (tunnel.go) forwards web-client traffic to it.
+// (internal/gradio) forwards web-client traffic to it.
 
 const (
 	maxBodyBytes    = 2 << 20 // 2 MiB request cap
@@ -93,7 +94,7 @@ type server struct {
 	clients      map[string]*client // by transport id (Mcp-Session-Id / implicit stable id)
 	taskOwner    map[string]string  // task id -> client id
 	lastActivity time.Time
-	tunnel       *tunnelClient
+	tunnel       *gradio.Client
 	tunnelURL    string
 	tunnelErr    string
 	auth         *authLimiter
@@ -260,6 +261,15 @@ func (s *server) shutdown(ctx context.Context) error {
 	return s.http.Shutdown(ctx)
 }
 
+// tunnelRequestImpl / tunnelDialImpl are the production
+// edges the tunnel client uses. Tests override them
+// (restoring after) to point the tunnel at a fake share
+// server.
+var (
+	tunnelRequestImpl = gradio.DefaultRequest
+	tunnelDialImpl    = gradio.DefaultDial
+)
+
 // startTunnel launches the public tunnel in the background
 // when enabled. A dead tunnel never stops the local server:
 // the dialog and strip say so and the tunnel keeps retrying.
@@ -271,7 +281,7 @@ func (s *server) startTunnel() {
 	if addr, ok := s.ln.Addr().(*net.TCPAddr); ok {
 		port = addr.Port
 	}
-	tun := newTunnelClient(port, defaultTunnelOptions(), s.onTunnelState)
+	tun := gradio.NewClient(port, gradio.Options{Request: tunnelRequestImpl, Dial: tunnelDialImpl}, s.onTunnelState)
 	s.mu.Lock()
 	s.tunnel = tun
 	s.mu.Unlock()
@@ -282,7 +292,7 @@ func (s *server) startTunnel() {
 // a fresh status — and a fresh dialog when one is open, so the
 // public URL lands in the /start-mcp dialog that is already
 // showing "starting…".
-func (s *server) onTunnelState(st tunnelState) {
+func (s *server) onTunnelState(st gradio.State) {
 	s.mu.Lock()
 	s.tunnelURL = st.URL
 	s.tunnelErr = st.Err

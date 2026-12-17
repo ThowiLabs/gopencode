@@ -1,10 +1,12 @@
-package mcpserver
+package gradio
 
 // The public tunnel: a pure-Go client for the Gradio share
-// servers (huggingface/frp protocol, §4 of the plan), so web
-// clients — Claude web, ChatGPT web, Muse web — can reach the
-// loopback MCP server through a temporary https://*.gradio.live
-// URL. No downloaded binary, no CGO, works on Windows.
+// servers (huggingface/frp protocol), exposing one local
+// loopback port through a temporary https://*.gradio.live URL.
+// No downloaded binary, no CGO, works on Windows. Shared by
+// the modules that need a public URL (the MCP server module
+// today, the tunnels module next); it knows nothing about
+// either — one client forwards to 127.0.0.1:<local port> only.
 //
 // Flow, verified live before this file was written:
 //   GET https://api.gradio.app/v3/tunnel-request
@@ -20,8 +22,7 @@ package mcpserver
 // The URL changes on every reconnect and expires (72 h–7 d);
 // it dies with the process. The tunnel runs in the background
 // and retries with backoff; a dead tunnel never stops the
-// local server — /start-mcp keeps working on loopback and says
-// so. Disable it with mcpServer.tunnel=false in settings.json.
+// local server it forwards to.
 
 import (
 	"bufio"
@@ -41,60 +42,48 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ThowiLabs/gopencode/internal/modules/mcpserver/yamux"
+	"github.com/ThowiLabs/gopencode/internal/gradio/yamux"
 )
 
 const (
-	gradioTunnelRequestURL = "https://api.gradio.app/v3/tunnel-request"
-	tunnelRequestTimeout   = 15 * time.Second
-	tunnelDialTimeout      = 15 * time.Second
-	tunnelLoginTimeout     = 10 * time.Second
-	tunnelHeartbeatEvery   = 30 * time.Second
-	tunnelMaxBackoff       = 20 * time.Second
+	tunnelRequestURL     = "https://api.gradio.app/v3/tunnel-request"
+	tunnelRequestTimeout = 15 * time.Second
+	tunnelDialTimeout    = 15 * time.Second
+	tunnelLoginTimeout   = 10 * time.Second
+	tunnelHeartbeatEvery = 30 * time.Second
+	tunnelMaxBackoff     = 20 * time.Second
 )
 
-// tunnelState is one tunnel status change, delivered to the
+// State is one tunnel status change, delivered to the
 // module on its callback. URL is empty while down; Err explains
 // a failure ("" while up or still starting).
-type tunnelState struct {
+type State struct {
 	URL string
 	Err string
 }
 
-// tunnelServer is one answer from the tunnel-request endpoint.
-type tunnelServer struct {
+// Server is one answer from the tunnel-request endpoint.
+type Server struct {
 	Host   string `json:"host"`
 	Port   int    `json:"port"`
 	RootCA string `json:"root_ca"`
 }
 
-// tunnelOptions are the tunnel client's injectable edges:
-// request answers "which share server", dial connects to it
-// (TLS included). Production defaults hit the live Gradio
-// endpoint; tests inject fakes.
-type tunnelOptions struct {
-	request func(ctx context.Context) (tunnelServer, error)
-	dial    func(ctx context.Context, srv tunnelServer) (net.Conn, error)
+// Options are the tunnel client's injectable edges:
+// Request answers "which share server", Dial connects to it
+// (TLS included). A nil edge uses the production default,
+// which hits the live Gradio endpoint; tests inject fakes.
+type Options struct {
+	Request func(ctx context.Context) (Server, error)
+	Dial    func(ctx context.Context, srv Server) (net.Conn, error)
 }
 
-// tunnelRequestImpl / tunnelDialImpl are the production edges
-// defaultTunnelOptions uses. Tests override them (restoring
-// after) to point the tunnel at a fake share server.
-var (
-	tunnelRequestImpl = requestTunnelServer
-	tunnelDialImpl    = dialTunnelServer
-)
-
-func defaultTunnelOptions() tunnelOptions {
-	return tunnelOptions{request: tunnelRequestImpl, dial: tunnelDialImpl}
-}
-
-// tunnelClient owns one tunnel: it (re)connects until stopped,
+// Client owns one tunnel: it (re)connects until stopped,
 // reporting each URL or failure on onChange.
-type tunnelClient struct {
+type Client struct {
 	localPort int
-	opts      tunnelOptions
-	onChange  func(tunnelState)
+	opts      Options
+	onChange  func(State)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -105,20 +94,35 @@ type tunnelClient struct {
 	lastErr string
 }
 
-func newTunnelClient(localPort int, opts tunnelOptions, onChange func(tunnelState)) *tunnelClient {
-	return &tunnelClient{localPort: localPort, opts: opts, onChange: onChange, done: make(chan struct{})}
+// DefaultRequest / DefaultDial are the production tunnel
+// edges: the live Gradio endpoint. Callers that need to
+// point the client elsewhere (tests, fake share servers)
+// pass their own edges in Options instead.
+var (
+	DefaultRequest = requestServer
+	DefaultDial    = dialServer
+)
+
+func NewClient(localPort int, opts Options, onChange func(State)) *Client {
+	if opts.Request == nil {
+		opts.Request = requestServer
+	}
+	if opts.Dial == nil {
+		opts.Dial = dialServer
+	}
+	return &Client{localPort: localPort, opts: opts, onChange: onChange, done: make(chan struct{})}
 }
 
 // Start launches the reconnect loop. It returns at once; the
 // URL arrives on onChange.
-func (t *tunnelClient) Start() {
+func (t *Client) Start() {
 	t.ctx, t.cancel = context.WithCancel(context.Background())
 	go t.loop()
 }
 
 // Stop ends the loop and closes any live session. It waits
 // briefly for the loop to exit.
-func (t *tunnelClient) Stop() {
+func (t *Client) Stop() {
 	if t.cancel != nil {
 		t.cancel()
 	}
@@ -129,23 +133,23 @@ func (t *tunnelClient) Stop() {
 }
 
 // URL is the current public URL, or "" while the tunnel is down.
-func (t *tunnelClient) URL() string {
+func (t *Client) URL() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.url
 }
 
-func (t *tunnelClient) setState(url, errText string) {
+func (t *Client) setState(url, errText string) {
 	t.mu.Lock()
 	changed := url != t.url || errText != t.lastErr
 	t.url, t.lastErr = url, errText
 	t.mu.Unlock()
 	if changed && t.onChange != nil {
-		t.onChange(tunnelState{URL: url, Err: errText})
+		t.onChange(State{URL: url, Err: errText})
 	}
 }
 
-func (t *tunnelClient) loop() {
+func (t *Client) loop() {
 	defer close(t.done)
 	backoff := time.Second
 	for {
@@ -180,9 +184,9 @@ func errText(err error) string {
 // login, proxy registration, then serving work connections
 // until the control stream dies. It returns when the tunnel
 // drops (nil only on context cancel).
-func (t *tunnelClient) runOnce(ctx context.Context) error {
+func (t *Client) runOnce(ctx context.Context) error {
 	reqCtx, cancel := context.WithTimeout(ctx, tunnelRequestTimeout)
-	srv, err := t.opts.request(reqCtx)
+	srv, err := t.opts.Request(reqCtx)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("tunnel request: %w", err)
@@ -192,7 +196,7 @@ func (t *tunnelClient) runOnce(ctx context.Context) error {
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, tunnelDialTimeout)
-	conn, err := t.opts.dial(dialCtx, srv)
+	conn, err := t.opts.Dial(dialCtx, srv)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("tunnel dial: %w", err)
@@ -300,7 +304,7 @@ func (t *tunnelClient) runOnce(ctx context.Context) error {
 
 // serveControl reads control messages until the stream ends or
 // the context is cancelled. It owns the heartbeat ticker.
-func (t *tunnelClient) serveControl(ctx context.Context, session *yamux.Session, runID string, cw io.Writer, cr io.Reader) error {
+func (t *Client) serveControl(ctx context.Context, session *yamux.Session, runID string, cw io.Writer, cr io.Reader) error {
 	hb := time.NewTicker(tunnelHeartbeatEvery)
 	defer hb.Stop()
 	errCh := make(chan error, 1)
@@ -344,7 +348,7 @@ func (t *tunnelClient) serveControl(ctx context.Context, session *yamux.Session,
 // handleWorkConn answers one ReqWorkConn: a fresh yamux stream
 // carrying a plaintext NewWorkConn, then a plain byte pipe to
 // the local MCP server until either side closes.
-func (t *tunnelClient) handleWorkConn(ctx context.Context, session *yamux.Session, runID string) {
+func (t *Client) handleWorkConn(ctx context.Context, session *yamux.Session, runID string) {
 	stream, err := session.OpenStream()
 	if err != nil {
 		return
@@ -383,11 +387,11 @@ func (t *tunnelClient) handleWorkConn(ctx context.Context, session *yamux.Sessio
 	}
 }
 
-// requestTunnelServer asks the Gradio endpoint for a share
+// requestServer asks the Gradio endpoint for a share
 // server. The default HTTP client honours $HTTPS_PROXY.
-func requestTunnelServer(ctx context.Context) (tunnelServer, error) {
-	var out tunnelServer
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gradioTunnelRequestURL, nil)
+func requestServer(ctx context.Context) (Server, error) {
+	var out Server
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tunnelRequestURL, nil)
 	if err != nil {
 		return out, err
 	}
@@ -399,7 +403,7 @@ func requestTunnelServer(ctx context.Context) (tunnelServer, error) {
 	if resp.StatusCode != http.StatusOK {
 		return out, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	var list []tunnelServer
+	var list []Server
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list); err != nil {
 		return out, err
 	}
@@ -409,13 +413,13 @@ func requestTunnelServer(ctx context.Context) (tunnelServer, error) {
 	return list[0], nil
 }
 
-// dialTunnelServer connects to a share server: TCP dial (via
+// dialServer connects to a share server: TCP dial (via
 // HTTP CONNECT through $HTTPS_PROXY when set) plus a plain TLS
 // handshake against the tunnel's root CA. No 0x17 head byte:
 // the share server accepts a standard ClientHello, and the
 // head byte fails when a proxy coalesces it with the
 // ClientHello.
-func dialTunnelServer(ctx context.Context, srv tunnelServer) (net.Conn, error) {
+func dialServer(ctx context.Context, srv Server) (net.Conn, error) {
 	addr := net.JoinHostPort(srv.Host, fmt.Sprint(srv.Port))
 	raw, err := dialViaProxy(ctx, addr)
 	if err != nil {

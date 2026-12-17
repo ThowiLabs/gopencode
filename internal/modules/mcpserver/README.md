@@ -228,10 +228,14 @@ host; any other Host is refused (DNS-rebinding guard).
 Origin is not gated — connector traffic carries a foreign
 Origin, and the token is the credential.
 
-`internal/modules/mcpserver/yamux/` is hashicorp/yamux
-v0.1.1 vendored (MPL-2.0, see its LICENSE; one unreachable
-return removed so `go vet` stays clean), the only new
-dependency the tunnel needs.
+The tunnel client is `internal/gradio`, a shared internal
+package (the FRP wire protocol, the tunnel client, and
+`internal/gradio/yamux/` — hashicorp/yamux v0.1.1 vendored,
+MPL-2.0, see its LICENSE; one unreachable return removed so
+`go vet` stays clean), so other modules can raise their own
+tunnels without importing this one. Deleting this module
+leaves the tunnel client building; it is a library, not a
+module.
 
 ## Files
 

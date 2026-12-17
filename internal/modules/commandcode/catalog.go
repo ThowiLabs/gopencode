@@ -1,6 +1,8 @@
 // Package commandcode is the Command Code provider module: a
 // static Go port of safzanpirani/pi-commandcode-provider (MIT),
-// talking to the CLI's own POST /alpha/generate endpoint. No
+// with plan-aware routing after commandcode-bridge's auto mode
+// (routing.go): the Provider API first, the CLI's own POST
+// /alpha/generate tunnel for plans without API access. No
 // command-code CLI is installed, no ~/.commandcode/auth.json is
 // read, no external binary runs — only a user_... key from
 // Studio, via the COMMANDCODE_API_KEY env var or pasted in /auth.

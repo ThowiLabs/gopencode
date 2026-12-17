@@ -38,6 +38,15 @@ func newFakeAlphaTurnServer(t *testing.T, scripts ...[]string) *fakeAlphaTurnSer
 	t.Helper()
 	f := &fakeAlphaTurnServer{scripts: scripts}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The fake is a Go-plan gateway: the Provider API
+		// refuses with upgrade_required, so the plan-aware
+		// routing falls back to /alpha/generate.
+		if r.URL.Path == "/provider/v1/chat/completions" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":{"code":"upgrade_required","message":"Your Go plan doesn't include API access."}}`)
+			return
+		}
 		if r.URL.Path != "/alpha/generate" || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return

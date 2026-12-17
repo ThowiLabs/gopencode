@@ -8,16 +8,24 @@ import (
 
 // Module constants.
 //
-// WireVersion is the CLI version the /alpha/generate protocol
-// was pinned against: safzanpirani/pi-commandcode-provider,
-// commit 8d59a6ea4a95a452aeae433ca77e7e1c0f8c69de (main, 7
-// commits), verified against CLI 0.52.1. It is sent as the
-// x-command-code-version header; a stale value risks rejection.
+// WireVersion is the Command Code CLI version sent as the
+// x-command-code-version header on /alpha/generate; a stale
+// value risks rejection, so it tracks the current CLI release.
+// The /alpha/generate protocol itself was ported from
+// safzanpirani/pi-commandcode-provider (commit 8d59a6e, CLI
+// 0.52.1). Pinned 2026-12-16 to the newest verified CLI:
+// command-code@1.98.1 on the npm registry. The reference repos
+// lag it — yelixir-dev/commandcode-bridge pins CLI 1.74.0 and
+// patlux/pi-commandcode-provider last synced its catalog
+// against command-code@1.96.2 — so the registry value wins.
 const (
-	ModuleID      = "commandcode"
-	ModuleName    = "Command Code"
-	WireVersion   = "0.52.1"
-	TransportName = "alpha-generate"
+	ModuleID    = "commandcode"
+	ModuleName  = "Command Code"
+	WireVersion = "1.98.1"
+	// TransportName names the plan-aware routing transport
+	// (routing.go): Provider API first, /alpha/generate
+	// fallback for plans without API access.
+	TransportName = "plan-auto"
 	// APIKeyEnv is the environment variable carrying the key
 	// (a user_... token from Studio, commandcode.ai/settings).
 	APIKeyEnv = "COMMANDCODE_API_KEY"
@@ -40,7 +48,7 @@ func Register(reg *module.Registry) {
 
 // Provider is the Command Code provider module
 // (module.ProviderModule): the embedded catalog, the
-// alpha-generate transport, and the auth methods.
+// plan-aware routing transport, and the auth methods.
 type Provider struct{}
 
 // Provider implements the module interfaces it offers.
@@ -81,12 +89,13 @@ func (Provider) AuthMethods() []module.AuthMethod {
 	}
 }
 
-// NewTransport builds the /alpha/generate transport for a key
-// and turn. An empty key is allowed: the transport reports the
-// missing key when a turn starts, like the OpenAI client does
-// with no key.
+// NewTransport builds the plan-aware routing transport for a
+// key and turn (routing.go): the Provider API first, falling
+// back to /alpha/generate when the plan has no API access. An
+// empty key is allowed: the transport reports the missing key
+// when a turn starts, like the OpenAI client does with no key.
 func (Provider) NewTransport(apiKey string, opts module.TransportOpts) (module.ChatTransport, error) {
-	return newAlphaClient(apiKey, opts), nil
+	return newRoutingTransport(apiKey, opts), nil
 }
 
 // RefreshCatalog implements module.CatalogRefresher: it fetches

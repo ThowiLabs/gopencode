@@ -145,15 +145,23 @@ no overlay the request body is unchanged. Module providers
 (CommandCode) take no overlay.
 
 CommandCode module (`internal/modules/commandcode`): a Go code
-module for the CommandCode Go ($1) plan — no command-code CLI
-installed, only a `user_...` key. Free models on the Go plan:
-Beam 1.0 Contributor Free (default, ~1.05M context), Flint 1.1
-Free (262K), Glyph Cluster Free (256K). The catalog lists 62
-open models, including DeepSeek V4.1 Flash (Command Code's
-current default, 1M context, vision) and the Qwen 3.8, GLM 5.3,
-Kimi K3.1 Pro, MiniMax M3.1 Flash, MiMo V2.6, Step 5 and Muse
-Spark Contributor models; premium closed models (Claude, GPT,
-Gemini, Grok) are not listed. All three may keep
+module for CommandCode — no command-code CLI installed, only a
+`user_...` key. Routing is plan-aware (after
+yelixir-dev/commandcode-bridge's auto mode): inference tries
+the Provider API (`/provider/v1/chat/completions`) first and
+falls back to the CLI's `/alpha/generate` tunnel when the plan
+has no API access — Go ($1), GOAT and Pro answer
+`403 upgrade_required`, only the Provider plan and higher are
+entitled. The refusal is remembered for the process, so a Go
+account pays one doomed attempt per run. Free models on the Go
+plan: Beam 1.0 Contributor Free (default, ~1.05M context),
+Flint 1.1 Free (262K), Glyph Cluster Free (256K). The catalog
+lists 70 open models, including DeepSeek V4.1 Flash (Command
+Code's current default, 1M context, vision) and the Qwen 3.8 /
+Qwen 4 Max, GLM 5.3 / 5.4, Kimi K3.1 Pro, MiniMax M3.1 Flash /
+M4, MiMo V2.6, Step 5, Crux Alpha Free and Muse Spark
+Contributor models; premium closed models (Claude, GPT,
+Gemini, Grok) are not listed. The three Go free models may keep
 prompts/outputs for training and do not run with `CMD_ZDR=1` —
 none is for sensitive/proprietary code. The module can be disabled
 at runtime in `/modules` or `settings.json`, or removed from

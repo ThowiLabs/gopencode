@@ -12,8 +12,8 @@ func TestCatalogLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadCatalog: %v", err)
 	}
-	if len(models) != 62 {
-		t.Fatalf("catalog has %d models, want 62 (59 pi + 3 Go free)", len(models))
+	if len(models) != 70 {
+		t.Fatalf("catalog has %d models, want 70 (67 open + 3 Go free)", len(models))
 	}
 	// The default model is first: a fresh install with no saved
 	// selection starts on it.
@@ -56,10 +56,10 @@ func TestCatalogMatchesPi(t *testing.T) {
 		"deepseek/deepseek-v4-flash-fast":     {1000000, 131072, true},
 		"Qwen/Qwen3.8-Max":                    {1000000, 131072, true},
 		"Qwen/Qwen3.8-27B":                    {262144, 131072, true},
-		"z-ai/glm-5.3-flash":                  {1000000, 131072, true},
-		"moonshotai/Kimi-K3.1-Pro":            {1000000, 65536, true},
+		"z-ai/glm-5.3-flash":                  {1048576, 131072, true},
+		"moonshotai/Kimi-K3.1-Pro":            {1048576, 65536, true},
 		"minimax/minimax-m3.1-flash":          {1000000, 131072, true},
-		"xiaomi/mimo-v2.6-pro":                {1000000, 131072, true},
+		"xiaomi/mimo-v2.6-pro":                {1048576, 131072, true},
 		"inclusionai/ling-3.1-flash":          {262144, 65536, true},
 		"mistral/mistral-large-4":             {524288, 131072, true},
 		"reflection/beam-contributor:free":    {1048576, 131072, true},
@@ -70,7 +70,7 @@ func TestCatalogMatchesPi(t *testing.T) {
 		"moonshotai/Kimi-K2.6":                {256000, 65536, false},
 		"zai-org/GLM-5.2-Fast":                {1000000, 65536, false},
 		"zai-org/GLM-5.1":                     {200000, 32768, true},
-		"tencent/Hy3":                         {262144, 65536, true},
+		"tencent/hy3-paid":                    {262144, 65536, true},
 		"thinkingmachines/inkling":            {256000, 65536, true},
 	}
 	for id, want := range cases {
@@ -144,12 +144,12 @@ func TestProviderModels(t *testing.T) {
 	if p.ID() != "commandcode" || p.Name() != "Command Code" || p.Version() != WireVersion {
 		t.Fatalf("provider = %s/%s/%s, want commandcode/Command Code/%s", p.ID(), p.Name(), p.Version(), WireVersion)
 	}
-	if p.Transport() != "alpha-generate" {
-		t.Fatalf("transport = %q, want alpha-generate", p.Transport())
+	if p.Transport() != "plan-auto" {
+		t.Fatalf("transport = %q, want plan-auto", p.Transport())
 	}
 	models := p.Models()
-	if len(models) != 62 {
-		t.Fatalf("Models() = %d, want 62", len(models))
+	if len(models) != 70 {
+		t.Fatalf("Models() = %d, want 70", len(models))
 	}
 	if models[0].ID != DefaultModelID {
 		t.Fatalf("Models()[0] = %q, want the default %q", models[0].ID, DefaultModelID)

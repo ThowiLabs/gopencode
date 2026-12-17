@@ -220,8 +220,16 @@ func (c *AlphaClient) streamOnce(ctx context.Context, body []byte, onDelta func(
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/x-ndjson")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	// The CLI-shaped headers the current gateway expects
+	// (commandcode-bridge's fetchGenerate): User-Agent "cli"
+	// (Cloudflare answers key-only requests with no User-Agent
+	// with 403, error code 1010), the project slug from the
+	// working directory, and taste learning off.
+	httpReq.Header.Set("User-Agent", "cli")
 	httpReq.Header.Set("x-cli-environment", "production")
 	httpReq.Header.Set("x-command-code-version", WireVersion)
+	httpReq.Header.Set("x-project-slug", projectSlug(c.workingDirOrCwd()))
+	httpReq.Header.Set("x-taste-learning", "false")
 	httpReq.Header.Set("x-session-id", c.sessionIDOrRandom())
 	if c.zdr {
 		httpReq.Header.Set("x-cmd-zdr", "1")
@@ -476,6 +484,47 @@ func (c *AlphaClient) streamOnce(ctx context.Context, body []byte, onDelta func(
 	}
 }
 
+// workingDirOrCwd is the session's working directory, or the
+// process directory when none was given (a test, or a caller
+// without a session) — like pi's process.cwd().
+func (c *AlphaClient) workingDirOrCwd() string {
+	if c.workingDir != "" {
+		return c.workingDir
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		return wd
+	}
+	return "."
+}
+
+// projectSlug is the x-project-slug header: the working
+// directory's last path segment, sanitized to the CLI's slug
+// charset (commandcode-bridge's slugFromWorkingDir).
+func projectSlug(workingDir string) string {
+	parts := strings.FieldsFunc(workingDir, func(r rune) bool { return r == '/' || r == '\\' })
+	last := "workspace"
+	if len(parts) > 0 {
+		last = parts[len(parts)-1]
+	}
+	var b strings.Builder
+	for _, r := range last {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '.', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	slug := b.String()
+	if len(slug) > 80 {
+		slug = slug[:80]
+	}
+	if slug == "" {
+		return "workspace"
+	}
+	return slug
+}
+
 // sessionIDOrRandom is the x-session-id header: the turn's
 // session id when one was given, else a fresh UUID (pi falls
 // back to crypto.randomUUID() the same way).
@@ -570,17 +619,7 @@ func (c *AlphaClient) buildRequestBody(req openai.ChatRequest) ([]byte, error) {
 			effort = &c.effort
 		}
 	}
-	workingDir := c.workingDir
-	if workingDir == "" {
-		// No working directory was given (a test, or a caller
-		// without a session): the process directory, like pi's
-		// process.cwd().
-		if wd, err := os.Getwd(); err == nil && wd != "" {
-			workingDir = wd
-		} else {
-			workingDir = "."
-		}
-	}
+	workingDir := c.workingDirOrCwd()
 	body := alphaRequest{
 		Config: alphaConfig{
 			WorkingDir:    workingDir,

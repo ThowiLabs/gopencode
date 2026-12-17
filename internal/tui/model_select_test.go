@@ -41,8 +41,8 @@ func TestModelsListHasNoFakeModels(t *testing.T) {
 			t.Errorf("models view must not show %q", fake)
 		}
 	}
-	if rows := m.dialogRows(); len(rows) != 62 {
-		t.Errorf("dialogRows = %d, want 62 (the CommandCode catalog)", len(rows))
+	if rows := m.dialogRows(); len(rows) != 70 {
+		t.Errorf("dialogRows = %d, want 70 (the CommandCode catalog)", len(rows))
 	}
 	// With a real provider, the list shows only its models.
 	m.closeDialog()

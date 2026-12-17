@@ -2,25 +2,42 @@
 
 A static Go port of
 [safzanpirani/pi-commandcode-provider](https://github.com/safzanpirani/pi-commandcode-provider)
-(MIT) as a gopencode module: it talks to the CLI's own
-`POST https://api.commandcode.ai/alpha/generate` endpoint, so the
-$1/mo Go plan works (the documented `/provider/v1/*` generation
-endpoints are Pro-only and answer the Go plan with
-`upgrade_required`).
+(MIT) as a gopencode module, with plan-aware routing after
+[yelixir-dev/commandcode-bridge](https://github.com/yelixir-dev/commandcode-bridge)'s
+auto mode: inference tries the documented Provider API
+(`POST /provider/v1/chat/completions`) first and falls back to
+the CLI's own `POST https://api.commandcode.ai/alpha/generate`
+tunnel when the plan has no API access — Go ($1), GOAT and Pro
+answer `403 upgrade_required`, only the Provider plan and
+higher are entitled. The refusal is remembered for the
+process (account-wide for `upgrade_required`, per model for
+`MODEL_NOT_IN_PLAN`), so a Go account pays one doomed attempt
+per run.
 
 Pinned source: commit
 `8d59a6ea4a95a452aeae433ca77e7e1c0f8c69de` (main, 7 commits),
-verified against CLI **0.52.1** — `WireVersion = "0.52.1"`, sent as
-the `x-command-code-version` header. When the code and
-`docs/wire-protocol.md` differ, the code wins.
+verified against CLI **0.52.1**. `WireVersion` tracks the
+current CLI release instead — `"1.98.1"` (npm `command-code`
+latest, 2026-12-16; the bridge pins 1.74.0) — sent as the
+`x-command-code-version` header, because a stale value risks
+rejection. When the code and `docs/wire-protocol.md` differ,
+the code wins.
 
 ## What it does
 
 - `module.go` — the `ProviderModule`: id `commandcode`, name
-  "Command Code", transport `alpha-generate`.
-- `catalog.go` + `models.json` — the embedded catalog: pi's 25
-  open-weight models (code values win over the README table:
-  DeepSeek max out is 131072, not 128K) plus the three Go-plan
+  "Command Code", transport `plan-auto`.
+- `routing.go` — the plan-aware transport: Provider API first
+  (through `internal/openai`), `/alpha/generate` fallback on a
+  plan refusal before any visible output, refusals remembered
+  per process and account. The Anthropic `/messages` and
+  `/responses` wires are not implemented (Claude models are
+  excluded; every catalog model advertises
+  `/chat/completions`).
+- `catalog.go` + `models.json` — the embedded catalog: 70
+  open models (refreshed 2026-12-16 from the live
+  `GET /provider/v1/models` list and the bridge's table;
+  premium closed models excluded) plus the three Go-plan
   free models first — **Beam 1.0 Contributor (go)**
   (`reflection/beam-contributor:free`, 1M context, 131072 max
   output), **Flint 1.1 (go)** (`recursive/flint-v1.1:free`,
@@ -45,11 +62,13 @@ the `x-command-code-version` header. When the code and
   Caveat, not shown in the UI: the three free models may keep
   prompts/outputs for training and do not run with `CMD_ZDR=1`
   — none is for sensitive/proprietary code.
-- `alpha.go` — the transport: the envelope
+- `alpha.go` — the /alpha/generate transport: the envelope
   `{config, memory, taste, skills, permissionMode, params}`,
   `stream: true` always, headers `Authorization: Bearer`,
-  `x-cli-environment: production`, `x-command-code-version`,
-  `x-session-id` (per session) and `x-cmd-zdr: 1` when ZDR is
+  `User-Agent: cli`, `x-cli-environment: production`,
+  `x-command-code-version`, `x-project-slug` (from the working
+  directory), `x-taste-learning: false`, `x-session-id` (per
+  session) and `x-cmd-zdr: 1` when ZDR is
   enabled (`CMD_ZDR=1` or the Advanced setting, phase 4). The
   reasoning effort is sent as `params.reasoning_effort`
   (`low/medium/high/xhigh/max`, phase 4) only when the model

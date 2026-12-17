@@ -415,6 +415,50 @@ func TestSetToolBusyPhase(t *testing.T) {
 	}
 }
 
+// TestShellBusyDetailFirstLineOnly: a multi-line shell command
+// puts only its first line on the strip's detail row (ocd
+// busy.rs Phase::detail). The transcript block keeps the whole
+// command; the strip must not repeat the whole script under
+// "Running shell…".
+func TestShellBusyDetailFirstLineOnly(t *testing.T) {
+	s := &Session{}
+	setToolBusyPhase(s, openai.ToolCall{Function: openai.FunctionCall{Name: "shell"}},
+		"echo start\nsleep 5\necho done")
+	if s.busyCmd != "echo start" {
+		t.Errorf("multi-line shell busyCmd = %q, want %q", s.busyCmd, "echo start")
+	}
+	if got := s.busyDetail(); got != "echo start" {
+		t.Errorf("multi-line shell busyDetail = %q, want %q", got, "echo start")
+	}
+	// Single-line commands are unchanged.
+	setToolBusyPhase(s, openai.ToolCall{Function: openai.FunctionCall{Name: "bash"}}, "ls -la")
+	if got := s.busyDetail(); got != "ls -la" {
+		t.Errorf("single-line shell busyDetail = %q, want %q", got, "ls -la")
+	}
+	// The rendered strip carries exactly one detail row and no
+	// row embeds a newline.
+	m := sessionModel(t)
+	m.cur().running = true
+	setToolBusyPhase(m.cur(), openai.ToolCall{Function: openai.FunctionCall{Name: "shell"}},
+		"echo start\nsleep 5\necho done")
+	rows := m.statusStrip()
+	detail := 0
+	for _, row := range rows {
+		if strings.Contains(row, "\n") {
+			t.Errorf("statusStrip row embeds a newline: %q", row)
+		}
+		if strings.Contains(stripANSI(row), "$ echo start") {
+			detail++
+		}
+		if strings.Contains(stripANSI(row), "sleep 5") {
+			t.Errorf("statusStrip repeats the script body: %q", stripANSI(row))
+		}
+	}
+	if detail != 1 {
+		t.Errorf("statusStrip detail rows = %d, want 1 (rows %q)", detail, rows)
+	}
+}
+
 // --- loop-level live events -------------------------------------------------
 
 // --- live diff preview (phase 1) ------------------------------------------

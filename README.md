@@ -34,8 +34,9 @@ keymap, verified cell by cell against the real ocd capture.
   (`$ <cmd>`, blank, output), a `Build · <model>` footer after each
   assistant message, one blank line before every entry, a blank
   status strip above the composer (`⠹ Waiting for <model>… (Ns · esc
-  to interrupt)` while a turn runs), and no placeholder in the
-  session composer.
+  to interrupt)` while a turn runs; `Running shell…` with the
+  command's first line under it while a shell call runs), and no
+  placeholder in the session composer.
 - Dark theme: background `#080808`, composer/tab panels `#202020`,
   message blocks `#141414`, muted `#808080`, single blue accent
   `#7699FE`.

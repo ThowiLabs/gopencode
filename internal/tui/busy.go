@@ -209,7 +209,7 @@ func (s Session) busyWarning() bool {
 // the shell command's first line, or "".
 func (s Session) busyDetail() string {
 	if s.busyPhase == "shell" {
-		return s.busyCmd
+		return firstLine(s.busyCmd)
 	}
 	return ""
 }

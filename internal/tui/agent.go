@@ -1605,7 +1605,10 @@ func setToolBusyPhase(s *Session, call openai.ToolCall, summary string) {
 	case "shell", "bash":
 		s.busyPhase = "shell"
 		s.busyTitle = ""
-		s.busyCmd = summary
+		// The detail row is one line (ocd Phase::detail): the
+		// summary is the whole command for the transcript
+		// block, but the strip shows only its first line.
+		s.busyCmd = firstLine(summary)
 	default:
 		s.busyPhase = "preparing"
 		s.busyTitle = call.Function.Name

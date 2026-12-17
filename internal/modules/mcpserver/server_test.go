@@ -312,7 +312,7 @@ func (h *fakeHost) listSessionsLocked() []module.SessionInfo {
 	return out
 }
 
-func (h *fakeHost) ListSessions() []module.SessionInfo {
+func (h *fakeHost) ListSessions(client module.ClientInfo) []module.SessionInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.listSessionsLocked()
@@ -1042,7 +1042,7 @@ func toolErrorText(t *testing.T, result map[string]any) string {
 // start_task. Closing the default tab recreates it on the next
 // task.
 func TestMCPServerSessionControls(t *testing.T) {
-	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	a := &rpcClient{t: t, base: info.URL, token: token}
 	b := &rpcClient{t: t, base: info.URL, token: token}
 	initA := a.initialize("ChatGPT", "2025-11-25")
@@ -1073,6 +1073,16 @@ func TestMCPServerSessionControls(t *testing.T) {
 		}
 		return yours
 	}
+
+	// Connecting alone opened no tab for either client; the
+	// first task creates each default tab.
+	if got := len(yoursOf(a)) + len(yoursOf(b)); got != 0 {
+		t.Fatalf("yours after connect-only = %d, want 0 (no tab until an action)", got)
+	}
+	startA := toolJSON(t, a.tool("start_task", map[string]any{"prompt": "a first"}))
+	startB := toolJSON(t, b.tool("start_task", map[string]any{"prompt": "b first"}))
+	host.complete(startA["task_id"].(string), "done a")
+	host.complete(startB["task_id"].(string), "done b")
 
 	// yours marks only the caller's tab: local and B's are false.
 	aYours := yoursOf(a)
@@ -1484,5 +1494,173 @@ func TestMCPServerAuthRateLimit(t *testing.T) {
 	resp, _ = good.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("good token while blocked: HTTP %d, want 429", resp.StatusCode)
+	}
+}
+
+// sessionCount is the fake host's open-tab count (local included).
+func (h *fakeHost) sessionCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.order)
+}
+
+// implicitTool calls one tool session-less (no initialize, no
+// Mcp-Session-Id) with the given User-Agent, as a client that
+// never handshakes would.
+func implicitTool(t *testing.T, base, token, userAgent, name string, args map[string]any) map[string]any {
+	t.Helper()
+	cl := &rpcClient{t: t, base: base, token: token}
+	cl.nextID++
+	payload := map[string]any{"jsonrpc": "2.0", "id": cl.nextID, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}}
+	body, _ := json.Marshal(payload)
+	resp, data := cl.post(string(body), true, map[string]string{"User-Agent": userAgent})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("implicit %s: HTTP %d: %s", name, resp.StatusCode, data)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("implicit %s: bad JSON %q: %v", name, data, err)
+	}
+	result, ok := out["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("implicit %s: no result in %v", name, out)
+	}
+	return result
+}
+
+// TestMCPServerReconnectReusesTab is the tab pile-up regression:
+// web clients reconnect constantly (a fresh initialize per
+// message), so identity must be stable across connections —
+// same client name + same credential reuses its default tab and
+// its tasks, initialize/tools-list/status alone open no tab, and
+// a different name stays a different client with its own tab.
+func TestMCPServerReconnectReusesTab(t *testing.T) {
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+
+	// Connect + list + status, no task: no tab may appear.
+	first := &rpcClient{t: t, base: info.URL, token: token}
+	first.initialize("ChatGPT", "2025-11-25")
+	first.call("tools/list", nil)
+	toolJSON(t, first.tool("get_status", map[string]any{}))
+	sessions := toolJSON(t, first.tool("list_sessions", map[string]any{}))
+	if got := len(sessions["sessions"].([]any)); got != 1 {
+		t.Fatalf("list_sessions after connect-only = %d, want local only", got)
+	}
+	if got := host.sessionCount(); got != 1 {
+		t.Fatalf("tabs after initialize/tools-list/status = %d, want 1 (local only)", got)
+	}
+
+	// First task creates the default tab.
+	start1 := toolJSON(t, first.tool("start_task", map[string]any{"prompt": "one"}))
+	tab := start1["session_id"].(string)
+	task1 := start1["task_id"].(string)
+	if got := host.sessionCount(); got != 2 {
+		t.Fatalf("tabs after first task = %d, want local + ChatGPT", got)
+	}
+	host.complete(task1, "done one")
+
+	// Reconnect: new initialize, name variant in case/spacing,
+	// credential via ?token= instead of the header. Same client:
+	// same tab, and it still owns the earlier task.
+	second := &rpcClient{t: t, base: info.URL + "?token=" + token}
+	second.initialize("  chatgpt ", "2025-11-25")
+	if second.sessionID == first.sessionID {
+		t.Fatal("reconnect reused the Mcp-Session-Id, want a fresh transport session")
+	}
+	second.call("tools/list", nil)
+	if got := host.sessionCount(); got != 2 {
+		t.Fatalf("tabs after reconnect+list = %d, want still 2", got)
+	}
+	poll := toolJSON(t, second.tool("get_task", map[string]any{"task_id": task1, "wait_seconds": 0}))
+	if poll["state"] != "done" {
+		t.Fatalf("reconnected client polling its earlier task = %v, want done", poll)
+	}
+	start2 := toolJSON(t, second.tool("start_task", map[string]any{"prompt": "two"}))
+	if start2["session_id"] != tab {
+		t.Fatalf("reconnect task session = %v, want the same tab %q", start2["session_id"], tab)
+	}
+	if got := host.sessionCount(); got != 2 {
+		t.Fatalf("tabs after reconnect task = %d, want still 2", got)
+	}
+	host.complete(start2["task_id"].(string), "done two")
+
+	// A different name is a different client with its own tab,
+	// and cannot see ChatGPT's task.
+	other := &rpcClient{t: t, base: info.URL, token: token}
+	other.initialize("Claude", "2025-11-25")
+	start3 := toolJSON(t, other.tool("start_task", map[string]any{"prompt": "three"}))
+	if start3["session_id"] == tab {
+		t.Fatal("Claude landed in ChatGPT's tab, want its own")
+	}
+	if got := host.sessionCount(); got != 3 {
+		t.Fatalf("tabs after Claude task = %d, want local + 2 clients", got)
+	}
+	if res := other.tool("get_task", map[string]any{"task_id": task1, "wait_seconds": 0}); res["isError"] != true {
+		t.Fatalf("Claude polling ChatGPT's task = %v, want tool error", res)
+	}
+	host.complete(start3["task_id"].(string), "done three")
+
+	// Several more reconnects, a message each: still one tab.
+	for i := 0; i < 3; i++ {
+		again := &rpcClient{t: t, base: info.URL, token: token}
+		again.initialize("ChatGPT", "2025-11-25")
+		start := toolJSON(t, again.tool("start_task", map[string]any{"prompt": fmt.Sprintf("again %d", i)}))
+		if start["session_id"] != tab {
+			t.Fatalf("reconnect %d session = %v, want %q", i, start["session_id"], tab)
+		}
+		host.complete(start["task_id"].(string), "done")
+	}
+	if got := host.sessionCount(); got != 3 {
+		t.Fatalf("tabs after repeated reconnects = %d, want 3 (no pile-up)", got)
+	}
+
+	// open_session still adds an explicit extra tab, and the
+	// default stays the reused one.
+	extra := toolJSON(t, second.tool("open_session", map[string]any{"title": "Extra"}))
+	if extra["session_id"] == tab {
+		t.Fatal("open_session returned the default tab, want a new one")
+	}
+	if got := host.sessionCount(); got != 4 {
+		t.Fatalf("tabs after open_session = %d, want 4", got)
+	}
+	start4 := toolJSON(t, second.tool("start_task", map[string]any{"prompt": "four"}))
+	if start4["session_id"] != tab {
+		t.Fatalf("default after open_session = %v, want %q", start4["session_id"], tab)
+	}
+	host.complete(start4["task_id"].(string), "done four")
+
+	// get_status counts distinct clients, not connections: many
+	// ChatGPT reconnects plus Claude = 2.
+	status := toolJSON(t, second.tool("get_status", map[string]any{}))
+	if got := len(status["clients"].([]any)); got != 2 {
+		t.Fatalf("get_status clients = %d, want 2 distinct (ChatGPT + Claude)", got)
+	}
+}
+
+// TestMCPServerImplicitIdentityStable: session-less callers get
+// the same treatment — no tab for status/list, one stable tab
+// per User-Agent identity across calls, distinct agents apart.
+func TestMCPServerImplicitIdentityStable(t *testing.T) {
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+
+	toolJSON(t, implicitTool(t, info.URL, token, "AgentOne/1.0", "get_status", map[string]any{}))
+	toolJSON(t, implicitTool(t, info.URL, token, "AgentOne/1.0", "list_sessions", map[string]any{}))
+	if got := host.sessionCount(); got != 1 {
+		t.Fatalf("tabs after implicit status/list = %d, want 1 (local only)", got)
+	}
+	start1 := toolJSON(t, implicitTool(t, info.URL, token, "AgentOne/1.0", "start_task", map[string]any{"prompt": "one"}))
+	host.complete(start1["task_id"].(string), "done")
+	start2 := toolJSON(t, implicitTool(t, info.URL, token, "AgentOne/1.0", "start_task", map[string]any{"prompt": "two"}))
+	if start2["session_id"] != start1["session_id"] {
+		t.Fatalf("implicit reconnect session = %v, want %v", start2["session_id"], start1["session_id"])
+	}
+	host.complete(start2["task_id"].(string), "done")
+	start3 := toolJSON(t, implicitTool(t, info.URL, token, "AgentTwo/1.0", "start_task", map[string]any{"prompt": "three"}))
+	if start3["session_id"] == start1["session_id"] {
+		t.Fatal("different User-Agent landed in the same tab, want its own")
+	}
+	if got := host.sessionCount(); got != 3 {
+		t.Fatalf("tabs = %d, want local + 2 implicit clients", got)
 	}
 }

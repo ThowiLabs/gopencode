@@ -39,9 +39,29 @@ in visible tabs, one at a time in FIFO order, under the
 
 Streamable HTTP `POST /mcp`, legacy initialize dialect
 (2025-03-26 / 2025-06-18 / 2025-11-25), loopback bind only.
-Each `initialize` issues an `Mcp-Session-Id`: one connected
-client, one default tab (plus any it opens). Several clients
-connect at once.
+Each `initialize` issues an `Mcp-Session-Id` for that
+connection, but the client identity behind it is stable across
+reconnects: normalized client name (trimmed, lower-cased,
+whitespace collapsed) plus a fingerprint (truncated SHA-256)
+of the credential presented — never the raw token, and the
+same whether it arrived as a header or `?token=`. Session-less
+callers get the same treatment from their User-Agent. So a web
+client that reconnects per message reuses its default tab and
+its tasks instead of piling up a new tab each time, and
+connecting, `tools/list`, `get_status` or `list_sessions`
+alone opens no tab — the first action that needs one
+(`start_task`, `open_session`, a direct call) creates or
+reuses it. After a gopencode relaunch, the reconnecting
+client rebinds its restored tabs by their persisted origin
+(first in tab order becomes the default; extras stay owned),
+so no new tab spawns there either. Several clients connect at
+once; different names (ChatGPT, Claude, ...) are different
+clients with separate tabs, while two simultaneous
+connections reporting the same name with the same credential
+share one client's tabs until OAuth gives each its own
+subject. Rotating the token changes the fingerprint, so the
+next connection is a new client with a fresh default tab (the
+old tabs stay until closed).
 
 Auth is the persistent static token, as
 `Authorization: Bearer <token>` or `?token=<token>`. No or
@@ -66,8 +86,9 @@ its own tasks. `get_status` also reports the tunnel
 
 ## Session controls (own tabs only)
 
-Each client holds a default tab (ensured at connect, recreated
-by the next task after it closes) and may open more with
+Each client holds a default tab (created by the first action
+that needs one, reused across reconnects, recreated by the
+next task after it closes) and may open more with
 `open_session {title?}`. `start_task` takes an explicit
 `session_id` to continue a specific tab of its own; omit it
 for the default. `list_sessions` marks the caller's tabs

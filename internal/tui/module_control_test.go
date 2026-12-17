@@ -420,3 +420,167 @@ func TestModuleSetModelRunningAndQueued(t *testing.T) {
 		t.Fatalf("request models = %v, want [acme-1 acme-2] (running kept, queued applied)", got)
 	}
 }
+
+// TestModuleRestoredClientTabsRebind: after a relaunch the
+// client's tabs are restored from disk with their persisted
+// origin but no live ownership. The reconnecting client (same
+// name, whatever connection id the module minted this run)
+// rebinds them instead of spawning a fresh tab per message:
+// the first restored tab in tab order becomes the default, the
+// rest stay owned extras, a different client cannot claim them,
+// and listing alone creates nothing.
+func TestModuleRestoredClientTabsRebind(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithTwoModels(t, fake.URL)
+	m.sessionStore = openTestPersistStore(t)
+	// Restored tabs, as a relaunch loads them: origin persisted,
+	// no sessionClients entry (that map is in-memory only). Two
+	// ChatGPT tabs (default + an explicitly opened extra, or
+	// pile-up from before stable identity) and one Claude tab.
+	restored := func(id, title, origin string) Session {
+		s := newSession(id, "acme/acme-1", "build")
+		s.title = title
+		s.customTitle = true
+		s.dir = m.cwd
+		s.OriginClient = origin
+		s.OriginKind = "mcp"
+		return s
+	}
+	m.sessions = append(m.sessions,
+		restored("ses_restored_gpt_1", "ChatGPT", "ChatGPT"),
+		restored("ses_restored_gpt_2", "ChatGPT extra", "ChatGPT"),
+		restored("ses_restored_claude", "Claude", "Claude"),
+	)
+	localID := m.sessions[0].id
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	ctx := context.Background()
+	// A fresh connection id, as after relaunch + reconnect; the
+	// name variant differs in case on purpose.
+	gpt := module.ClientInfo{ID: "stable-gpt", Name: "chatgpt", AuthMethod: "token-query", Kind: "mcp"}
+	claude := module.ClientInfo{ID: "stable-claude", Name: "Claude", AuthMethod: "token-query", Kind: "mcp"}
+
+	// Listing models first (a read): restored tabs are already
+	// reported as the client's own, and nothing is created.
+	catalog, err := hostCall(t, pump, &m, "list models after relaunch", func() (module.ModelCatalog, error) {
+		return host.ListModels(ctx, gpt)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Sessions) != 2 {
+		t.Fatalf("catalog sessions = %+v, want the 2 restored ChatGPT tabs", catalog.Sessions)
+	}
+	if len(m.sessions) != 4 {
+		t.Fatalf("sessions = %d after list, want 4 (nothing created)", len(m.sessions))
+	}
+
+	// A task without session_id lands in the first restored tab.
+	handle, err := hostCall(t, pump, &m, "task after relaunch", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: gpt, Prompt: "hello again"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.SessionID != "ses_restored_gpt_1" {
+		t.Fatalf("task session = %q, want first restored tab ses_restored_gpt_1", handle.SessionID)
+	}
+	if len(m.sessions) != 4 {
+		t.Fatalf("sessions = %d after task, want 4 (no new tab)", len(m.sessions))
+	}
+	m = pump.pumpUntil(t, m, "restored task done", func(Model) bool {
+		st, ok := host.TaskStatus(handle.ID)
+		return ok && st.Terminal()
+	})
+	// The green origin survived and the message accumulated in
+	// the restored tab.
+	tab := m.sessionByID("ses_restored_gpt_1")
+	found := false
+	for _, msg := range tab.messages {
+		if msg.Role == "user" && msg.Body == "hello again" && msg.OriginClient != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("restored tab messages = %+v, want the green user message", tab.messages)
+	}
+
+	// The extra restored tab is owned: an explicit-session task
+	// and controls accept it; Claude's restored tab and the
+	// local tab stay unknown to ChatGPT, and Claude cannot
+	// claim ChatGPT's tabs.
+	extra, err := hostCall(t, pump, &m, "task in restored extra", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: gpt, Prompt: "in extra", SessionID: "ses_restored_gpt_2"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extra.SessionID != "ses_restored_gpt_2" {
+		t.Fatalf("extra task session = %q, want ses_restored_gpt_2", extra.SessionID)
+	}
+	m = pump.pumpUntil(t, m, "extra task done", func(Model) bool {
+		st, ok := host.TaskStatus(extra.ID)
+		return ok && st.Terminal()
+	})
+	for _, attempt := range []struct {
+		what   string
+		client module.ClientInfo
+		target string
+	}{
+		{"gpt on claude restored", gpt, "ses_restored_claude"},
+		{"gpt on local", gpt, localID},
+		{"claude on gpt restored", claude, "ses_restored_gpt_1"},
+		{"claude on gpt extra", claude, "ses_restored_gpt_2"},
+	} {
+		if _, err := hostCall(t, pump, &m, attempt.what, func() (module.SessionInfo, error) {
+			return host.RenameSession(ctx, attempt.client, attempt.target, "Hijacked")
+		}); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("%s err = %v, want unknown session", attempt.what, err)
+		}
+	}
+	if len(m.sessions) != 4 {
+		t.Fatalf("sessions = %d after foreign attempts, want 4", len(m.sessions))
+	}
+
+	// Claude reconnecting rebinds its own restored tab as its
+	// default, still without creating anything.
+	claudeHandle, err := hostCall(t, pump, &m, "claude task after relaunch", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: claude, Prompt: "bonjour"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claudeHandle.SessionID != "ses_restored_claude" {
+		t.Fatalf("claude task session = %q, want ses_restored_claude", claudeHandle.SessionID)
+	}
+	if len(m.sessions) != 4 || m.active != 0 {
+		t.Fatalf("sessions=%d active=%d, want 4 tabs, focus unmoved", len(m.sessions), m.active)
+	}
+	m = pump.pumpUntil(t, m, "claude task done", func(Model) bool {
+		st, ok := host.TaskStatus(claudeHandle.ID)
+		return ok && st.Terminal()
+	})
+
+	// Closing the (rebound) default recreates a fresh default on
+	// the next task, even though the extra tab stays open —
+	// phase 2 semantics, unchanged by rebind.
+	if _, err := hostCall(t, pump, &m, "close rebound default", func() (module.SessionInfo, error) {
+		return host.CloseSession(ctx, gpt, "ses_restored_gpt_1")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := hostCall(t, pump, &m, "task after closing default", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: gpt, Prompt: "fresh default"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recreated.SessionID == "ses_restored_gpt_1" || recreated.SessionID == "ses_restored_gpt_2" {
+		t.Fatalf("recreated default = %q, want a brand-new tab", recreated.SessionID)
+	}
+	m = pump.pumpUntil(t, m, "recreated task done", func(Model) bool {
+		st, ok := host.TaskStatus(recreated.ID)
+		return ok && st.Terminal()
+	})
+}

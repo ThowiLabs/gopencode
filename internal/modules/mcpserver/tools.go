@@ -369,6 +369,9 @@ wait:
 	if out.err != nil {
 		return mcpproto.ErrorResult(out.err.Error())
 	}
+	s.mu.Lock()
+	cl.sessionID = out.result.SessionID
+	s.mu.Unlock()
 	structured := map[string]any{
 		"tool":       name,
 		"session_id": out.result.SessionID,
@@ -616,7 +619,7 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 }
 
 func (s *server) toolListSessions(cl *client) mcpproto.ToolResult {
-	sessions := s.host.ListSessions()
+	sessions := s.host.ListSessions(cl.info)
 	out := make([]map[string]any, 0, len(sessions))
 	for _, info := range sessions {
 		out = append(out, map[string]any{

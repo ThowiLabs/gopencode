@@ -155,8 +155,15 @@ Muse, Claude Code) le encarguen tareas:
   sesión para las pestañas propias del cliente: `list_models`,
   `set_model`, `open_session`, `close_session` y
   `rename_session`. Cada cliente tiene una pestaña por defecto
-  (se crea al conectar y se recrea si se cierra y llega otra
-  tarea) y puede abrir más; `start_task` acepta un
+  (se crea con la primera acción que la necesita — conectar o
+  listar herramientas no abre ninguna —, se reusa entre
+  reconexiones porque la identidad es estable por nombre +
+  huella de la credencial, y se recrea si se cierra y llega
+  otra tarea; tras reiniciar gopencode, el cliente recupera
+  sus pestañas restauradas) y puede abrir más; dos conexiones
+  con el mismo nombre y credencial comparten pestañas hasta
+  que haya OAuth, y nombres distintos quedan separados.
+  `start_task` acepta un
   `session_id` explícito para continuar una pestaña concreta
   suya, y `list_sessions` las marca con `yours: true`. Los
   controles solo actúan sobre pestañas propias: las del

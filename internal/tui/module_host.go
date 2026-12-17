@@ -450,10 +450,10 @@ func (h moduleTaskHost) DirectTool(ctx context.Context, req module.DirectToolReq
 
 // ListSessions and Status carry no ctx in the contract; a bounded
 // wait keeps a wedged UI from hanging a module handler forever.
-func (h moduleTaskHost) ListSessions() []module.SessionInfo {
+func (h moduleTaskHost) ListSessions(client module.ClientInfo) []module.SessionInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	reply, err := h.call(ctx, moduleHostRequest{kind: "list-sessions"})
+	reply, err := h.call(ctx, moduleHostRequest{kind: "list-sessions", client: client})
 	if err != nil {
 		return nil
 	}
@@ -537,6 +537,9 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 		cmd = m.cancelDirectTool(req.directRec, "cancelled by the client")
 		reply.ok = true
 	case "list-sessions":
+		// Rebind restored tabs so they report as the caller's
+		// own after a relaunch; listing creates nothing.
+		m.rebindClientSessions(req.client)
 		reply.sessions = m.listSessionInfos()
 		reply.ok = true
 	case "status":
@@ -1468,14 +1471,76 @@ func (m *Model) unbindClientSession(sessionID string) {
 	}
 }
 
+// normalizeOriginName is the comparison form of a client name
+// or kind for origin matching: sanitized, lower-cased,
+// whitespace collapsed — the same normalization the module
+// applies to its stable identity, so "ChatGPT" restored from
+// disk matches a reconnect reporting " chatgpt ".
+func normalizeOriginName(name string) string {
+	return strings.Join(strings.Fields(strings.ToLower(sanitizeClientName(name))), " ")
+}
+
+// rebindClientSessions reattaches restored tabs to a
+// reconnecting client. Ownership (sessionClients) is in-memory
+// only, so after a relaunch the client's tabs come back with
+// their persisted origin (name snapshot + kind) but no owner;
+// without this, the first task would spawn yet another tab and
+// the restored ones would be unreachable. Every open tab whose
+// origin matches the client's normalized name (and kind, when
+// the client reports one) and that no live client owns is bound
+// to this client — a tab another live client owns is never
+// stolen, and a local tab (empty origin) never matches. When
+// the client has no default yet, the first rebound tab in tab
+// order becomes it, deterministically; extra restored tabs
+// (explicitly opened, or pile-up from before stable identity)
+// stay owned extras the client can use or close. Rebinding
+// creates nothing, so read paths (list_sessions, list_models)
+// may call it freely.
+func (m *Model) rebindClientSessions(client module.ClientInfo) {
+	if client.ID == "" {
+		return
+	}
+	name := normalizeOriginName(client.Name)
+	if name == "" {
+		return
+	}
+	kind := normalizeOriginName(client.Kind)
+	state := m.ensureModuleHost()
+	client.Name = sanitizeClientName(client.Name)
+	first := ""
+	for i := range m.sessions {
+		s := &m.sessions[i]
+		if normalizeOriginName(s.OriginClient) != name {
+			continue
+		}
+		if kind != "" && normalizeOriginName(s.OriginKind) != kind {
+			continue
+		}
+		if _, owned := state.sessionClients[s.id]; owned {
+			continue
+		}
+		m.bindClientSession(client, s.id)
+		if first == "" {
+			first = s.id
+		}
+	}
+	if first != "" {
+		if _, ok := state.clientDefault[client.ID]; !ok {
+			state.clientDefault[client.ID] = first
+		}
+	}
+}
+
 // ownedClientSession resolves a session the client claims as
 // its own: the tab must be open and sessionClients must name
 // this client as its owner. Anything else — the local user's
 // tab, another client's tab, a closed or invented id — is the
 // same nil, so callers refuse them all as "unknown session"
-// and ids leak nothing across clients. On success the stored
-// client identity is refreshed (name/auth may have been
-// re-reported on reconnect).
+// and ids leak nothing across clients. A restored tab of this
+// client (origin persisted, owner lost in a relaunch) rebinds
+// first, so explicit-session calls keep working after a
+// restart. On success the stored client identity is refreshed
+// (name/auth may have been re-reported on reconnect).
 func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *Session {
 	if client.ID == "" || sessionID == "" {
 		return nil
@@ -1483,7 +1548,11 @@ func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *
 	state := m.ensureModuleHost()
 	owner, ok := state.sessionClients[sessionID]
 	if !ok || owner.ID != client.ID {
-		return nil
+		m.rebindClientSessions(client)
+		owner, ok = state.sessionClients[sessionID]
+		if !ok || owner.ID != client.ID {
+			return nil
+		}
 	}
 	s := m.sessionByID(sessionID)
 	if s == nil {
@@ -1552,16 +1621,28 @@ func (m *Model) createClientSession(client module.ClientInfo, title string) *Ses
 }
 
 // ensureClientSession creates or reuses the client's default
-// tab, without stealing focus. Closing the default tab (by the
-// client or the local user) does not end the client: the next
-// ensure recreates a default, even while extra tabs the client
-// opened stay open.
+// tab, without stealing focus: the live default first, then a
+// restored tab rebound by origin (relaunch + reconnect reuses
+// the same tab), and only then a new tab. Closing the default
+// tab (by the client or the local user) does not end the
+// client: the next ensure recreates a default, even while
+// extra tabs the client opened stay open — rebind only claims
+// unowned restored tabs, so it never promotes an extra over a
+// closed default.
 func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) {
 	if client.ID == "" {
 		return nil, fmt.Errorf("client id is required")
 	}
 	client.Name = sanitizeClientName(client.Name)
 	state := m.ensureModuleHost()
+	if id, ok := state.clientDefault[client.ID]; ok {
+		if s := m.ownedClientSession(client, id); s != nil {
+			m.markClientActivity(s)
+			return s, nil
+		}
+		delete(state.clientDefault, client.ID)
+	}
+	m.rebindClientSessions(client)
 	if id, ok := state.clientDefault[client.ID]; ok {
 		if s := m.ownedClientSession(client, id); s != nil {
 			m.markClientActivity(s)
@@ -1614,6 +1695,9 @@ func (m *Model) openClientSession(client module.ClientInfo, title string) (*Sess
 		return nil, fmt.Errorf("client id is required")
 	}
 	client.Name = sanitizeClientName(client.Name)
+	// Restored tabs rebind first, so opening an extra after a
+	// relaunch does not orphan them or lose the default.
+	m.rebindClientSessions(client)
 	s := m.createClientSession(client, title)
 	name := client.Name
 	if name == "" {
@@ -1746,6 +1830,7 @@ func (m *Model) listClientModels(client module.ClientInfo) (module.ModelCatalog,
 	if client.ID == "" {
 		return module.ModelCatalog{}, fmt.Errorf("client id is required")
 	}
+	m.rebindClientSessions(client)
 	catalog := module.ModelCatalog{}
 	for _, k := range m.knownModels() {
 		catalog.Models = append(catalog.Models, module.SelectableModel{ID: k.sessionID, Provider: k.key.Provider})

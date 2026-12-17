@@ -159,15 +159,15 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 			"clientInfo":      map[string]any{"name": "ChatGPT", "version": "1.0"},
 		})}
 	}()
-	m = pump.pumpUntil(t, m, "client tab created", func(m Model) bool {
-		return len(m.sessions) == 2
-	})
 	<-initCh
-	if m.sessions[1].title != "ChatGPT" {
-		t.Fatalf("client tab title = %q, want ChatGPT", m.sessions[1].title)
-	}
+	// Connecting alone opens no tab: the default tab appears
+	// with the first action that needs one (start_task below),
+	// so a client reconnecting per message piles up nothing.
+	m = pump.pumpUntil(t, m, "initialize settled", func(m Model) bool {
+		return len(m.sessions) == 1
+	})
 	if m.active != 0 {
-		t.Fatal("client tab stole focus")
+		t.Fatal("initialize stole focus")
 	}
 
 	startCh := make(chan map[string]any, 1)
@@ -182,6 +182,12 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 		}
 	})
 	taskID := started["task_id"].(string)
+	if len(m.sessions) != 2 || m.sessions[1].title != "ChatGPT" {
+		t.Fatalf("sessions after first task = %d, want local + ChatGPT tab", len(m.sessions))
+	}
+	if m.active != 0 {
+		t.Fatal("client tab stole focus")
+	}
 	// The turn is visible in the client's tab while it runs.
 	m = pump.pumpUntil(t, m, "task running in tab", func(m Model) bool {
 		s := m.sessionByID(started["session_id"].(string))
@@ -212,6 +218,56 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 	done := tool("get_task", map[string]any{"task_id": taskID, "wait_seconds": 5})
 	if done["state"] != "done" || !strings.Contains(done["result"].(string), "answer: first task") {
 		t.Fatalf("get_task = %v", done)
+	}
+
+	// The web-client pattern that piled up tabs: reconnect
+	// (fresh initialize, new Mcp-Session-Id) and send another
+	// message. Same client identity, so the same tab — exactly
+	// one client tab, green messages accumulating in it.
+	for i, prompt := range []string{"second message", "third message"} {
+		sessionID = ""
+		reinitCh := make(chan rpcResult, 1)
+		go func() {
+			reinitCh <- rpcResult{rpc("initialize", map[string]any{
+				"protocolVersion": "2025-11-25",
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "ChatGPT", "version": "1.0"},
+			})}
+		}()
+		<-reinitCh
+		againCh := make(chan map[string]any, 1)
+		go func() { againCh <- tool("start_task", map[string]any{"prompt": prompt}) }()
+		var again map[string]any
+		m = pump.pumpUntil(t, m, "reconnect task accepted", func(m Model) bool {
+			select {
+			case again = <-againCh:
+				return true
+			default:
+				return false
+			}
+		})
+		if again["session_id"] != started["session_id"] {
+			t.Fatalf("reconnect %d session = %v, want the same tab %v", i, again["session_id"], started["session_id"])
+		}
+		if len(m.sessions) != 2 {
+			t.Fatalf("sessions after reconnect %d = %d, want exactly local + one client tab", i, len(m.sessions))
+		}
+		m = pump.pumpUntil(t, m, "reconnect task done", func(m Model) bool {
+			s := m.sessionByID(started["session_id"].(string))
+			return s != nil && !s.running
+		})
+	}
+	green := 0
+	for _, msg := range m.sessionByID(started["session_id"].(string)).messages {
+		if msg.Role == "user" && msg.OriginClient == "ChatGPT" {
+			green++
+		}
+	}
+	if green != 3 {
+		t.Fatalf("green user messages in the one tab = %d, want 3 accumulated", green)
+	}
+	if m.active != 0 {
+		t.Fatal("reconnects stole focus")
 	}
 
 	// After idleSeconds with no task/request the strip row is

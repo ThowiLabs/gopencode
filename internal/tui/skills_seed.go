@@ -67,8 +67,10 @@ var skillsSeedFS embed.FS
 // only: list_models/set_model/open/close/rename) — same caveat.
 // Version 9 teaches it full control (opt-in direct harness
 // tools, FULL CONTROL declaration, auth rate limit) — same
-// caveat.
-const skillsSeedVersion = 9
+// caveat. Version 10 corrects the client-tab lifecycle (stable
+// identity across reconnects, no tab on connect, restored tabs
+// rebound after a relaunch) — same caveat.
+const skillsSeedVersion = 10
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

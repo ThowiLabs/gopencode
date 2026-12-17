@@ -130,8 +130,10 @@ type ServerModule interface {
 }
 
 // ClientInfo is one connected external client. ID is the module's
-// stable identity for the connection (an MCP session id, an OAuth
-// subject, ...); Name/Version are what the client reported;
+// stable identity for the client across reconnects (derived from
+// its reported name and credential, an OAuth subject, ... —
+// never a per-connection id, or every reconnect would pile up a
+// new tab); Name/Version are what the client reported;
 // AuthMethod names how it authenticated ("token-header",
 // "token-query", "oauth", ...). Kind names the client channel
 // (the MCP server module reports "mcp"): the host stamps it, with
@@ -139,7 +141,11 @@ type ServerModule interface {
 // messages, so the TUI can mark them without knowing which module
 // connected the client. The host keeps dedicated sessions per
 // client ID: one default tab, plus any extra tabs the client
-// opens for itself.
+// opens for itself. Tabs restored from disk carry the persisted
+// origin but no live owner; the host rebinds them to a client
+// whose name and kind match that origin (never stealing a tab a
+// different live client owns), so a relaunch + reconnect reuses
+// the same tabs instead of spawning new ones.
 type ClientInfo struct {
 	ID         string
 	Name       string
@@ -348,10 +354,15 @@ type DirectToolResult struct {
 // /settings permission mode and deny rules as a local turn.
 type TaskHost interface {
 	// EnsureClient creates (or reuses) the client's default
-	// tab without stealing focus, so a connected client is
-	// visible before its first task. Closing the default tab
-	// does not end the client: the next EnsureClient or task
-	// without a session recreates it.
+	// tab without stealing focus: an existing default is
+	// reused, restored origin-matching tabs are rebound (the
+	// first in tab order becomes the default), and only then
+	// is a new tab created. It is for the first action that
+	// needs a tab — merely connecting, listing tools or
+	// reading status must not call it, or reconnecting clients
+	// pile up tabs. Closing the default tab does not end the
+	// client: the next EnsureClient or task without a session
+	// recreates it, even while extra tabs stay open.
 	EnsureClient(ctx context.Context, client ClientInfo) (SessionInfo, error)
 	// OpenSession creates one more tab bound to the client,
 	// titled title (the client's name when empty), without
@@ -421,7 +432,10 @@ type TaskHost interface {
 	// /rewind.
 	DirectTool(ctx context.Context, req DirectToolRequest) (DirectToolResult, error)
 	// ListSessions reports every open tab, local and dedicated.
-	ListSessions() []SessionInfo
+	// The calling client (zero ClientInfo for none) first
+	// rebinds its restored origin-matching tabs, so they report
+	// as its own after a relaunch; listing never creates a tab.
+	ListSessions(client ClientInfo) []SessionInfo
 	// Status reports the host side of a status answer.
 	Status() HostStatus
 	// Consent asks the local user to approve a client.

@@ -223,7 +223,15 @@ the old at once. No or invalid credential answers 401 with a
 source IP and rate-limited (10 failures in 5 minutes block the
 IP for 5 minutes with 429 + `Retry-After`). OAuth is a later
 phase on this same endpoint. Several clients connect at once, each with its
-own MCP session and its own tabs, seeing only its own tasks;
+own MCP session and its own tabs, seeing only its own tasks. Client identity
+is stable across reconnects (normalized client name + a fingerprint of the
+credential, never the raw token): a web client that reconnects per message
+reuses its default tab and its tasks instead of piling up a new tab each
+time, connecting or listing tools alone opens no tab, and after a relaunch
+the reconnecting client rebinds its restored tabs by their persisted origin.
+Two simultaneous connections with the same name and credential share one
+client's tabs until OAuth gives each its own subject; different names
+(ChatGPT, Claude, ...) stay separate.
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,

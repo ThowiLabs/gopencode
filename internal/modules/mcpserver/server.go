@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,10 +22,17 @@ import (
 
 // The MCP endpoint: Streamable HTTP, POST /mcp only, the legacy
 // initialize dialect (mcpproto). Stateless per request except for
-// the client registry: initialize issues an Mcp-Session-Id, and
-// each session is one connected client with its own identity,
-// auth method and dedicated TUI tab. Several clients are
-// connected at once; nothing here assumes a single one.
+// the client registry: initialize issues an Mcp-Session-Id per
+// connection, but the client identity behind it is stable across
+// reconnects (stableClientID: normalized client name + a
+// fingerprint of the credential presented), because web clients
+// reconnect constantly — a fresh initialize per message must land
+// in the same dedicated TUI tab, not pile up a new one each time.
+// Several clients are connected at once; nothing here assumes a
+// single one. Connecting alone opens no tab: the default tab is
+// created by the first action that needs one (start_task,
+// open_session, a direct call), never by initialize, tools/list,
+// get_status or list_sessions.
 //
 // Auth: the persistent static token, as an Authorization:
 // Bearer header or a ?token= query parameter. No or invalid
@@ -47,14 +55,24 @@ const (
 	defaultWaitSecs = 20
 )
 
-// client is one connected MCP client (one Mcp-Session-Id, or the
-// implicit identity of a session-less caller).
+// client is one connection of an MCP client (one
+// Mcp-Session-Id, or the implicit identity of a session-less
+// caller). info.ID is the stable identity across reconnects
+// (stableClientID); transportID is this connection's registry
+// key (the Mcp-Session-Id, or the stable id itself for implicit
+// callers). Several connections of one identity may coexist —
+// they share the identity's tabs and tasks, which is exactly
+// what a reconnecting web client needs. Distinct names stay
+// distinct clients; two simultaneous connections reporting the
+// same name with the same credential are one client until OAuth
+// gives each its own subject.
 type client struct {
-	info      module.ClientInfo
-	sessionID string // gopencode tab id, once ensured
-	protocol  string
-	connected time.Time
-	lastSeen  time.Time
+	info        module.ClientInfo
+	transportID string
+	sessionID   string // gopencode tab id, once an action ensured one
+	protocol    string
+	connected   time.Time
+	lastSeen    time.Time
 }
 
 type server struct {
@@ -72,7 +90,7 @@ type server struct {
 	cancel context.CancelFunc
 
 	mu           sync.Mutex
-	clients      map[string]*client // by MCP session id / implicit id
+	clients      map[string]*client // by transport id (Mcp-Session-Id / implicit stable id)
 	taskOwner    map[string]string  // task id -> client id
 	lastActivity time.Time
 	tunnel       *tunnelClient
@@ -377,8 +395,9 @@ func (s *server) startDialog() *module.CommandDialog {
 		"",
 		"Authenticate with that token as an Authorization: "+
 			"Bearer header or the ?token= above. Each client "+
-			"gets its own tabs; tasks run one at a time, in "+
-			"order, under your /settings permission mode.",
+			"gets its own tabs — reconnecting reuses them, and "+
+			"connecting alone opens none; tasks run one at a "+
+			"time, in order, under your /settings permission mode.",
 	)
 	if st.FullControl {
 		lines = append(lines,
@@ -421,7 +440,13 @@ func (s *server) startDialog() *module.CommandDialog {
 // started, which are plain mutex reads.
 func (s *server) status() module.ServerStatus {
 	s.mu.Lock()
-	clients := len(s.clients)
+	// Distinct client identities, not connections: a web client
+	// reconnecting per message is still one client.
+	identities := map[string]bool{}
+	for _, cl := range s.clients {
+		identities[cl.info.ID] = true
+	}
+	clients := len(identities)
 	last := s.lastActivity
 	taskIDs := make([]string, 0, len(s.taskOwner))
 	for id := range s.taskOwner {
@@ -477,18 +502,45 @@ func (s *server) touch(kind string) {
 }
 
 // authenticate checks the static token: Authorization: Bearer
-// first, then ?token=. It returns the auth method name.
-func (s *server) authenticate(r *http.Request) (string, bool) {
+// first, then ?token=. It returns the auth method name and the
+// credential presented (for the identity fingerprint in
+// stableClientID; the raw value is hashed there and never
+// stored or logged).
+func (s *server) authenticate(r *http.Request) (string, string, bool) {
 	if auth := r.Header.Get("Authorization"); auth != "" {
-		if token, ok := strings.CutPrefix(auth, "Bearer "); ok && s.store.Check(strings.TrimSpace(token)) {
-			return "token-header", true
+		if token, ok := strings.CutPrefix(auth, "Bearer "); ok {
+			token = strings.TrimSpace(token)
+			if s.store.Check(token) {
+				return "token-header", token, true
+			}
 		}
-		return "", false
+		return "", "", false
 	}
 	if token := r.URL.Query().Get("token"); token != "" && s.store.Check(token) {
-		return "token-query", true
+		return "token-query", token, true
 	}
-	return "", false
+	return "", "", false
+}
+
+// normalizeClientName is the identity form of a client-reported
+// name: sanitized like the display name, lower-cased, whitespace
+// collapsed — "ChatGPT", " chatgpt " and "CHATGPT" are one
+// client across reconnects.
+func normalizeClientName(name string) string {
+	return strings.Join(strings.Fields(strings.ToLower(sanitizeClientName(name))), " ")
+}
+
+// stableClientID is the client's identity across reconnects:
+// the normalized name plus a fingerprint (truncated SHA-256) of
+// the credential presented — never the raw credential, and
+// independent of how it was presented (header or ?token=), so
+// the same client reconnecting either way keeps its tabs and
+// tasks. A different name is a different client; the same name
+// with a different credential (after a token rotation, or per
+// OAuth subject later) is too.
+func stableClientID(normalizedName, credential string) string {
+	sum := sha256.Sum256([]byte(credential))
+	return "client:" + normalizedName + ":" + hex.EncodeToString(sum[:8])
 }
 
 func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -515,7 +567,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeAuthRateLimited(w, retry)
 		return
 	}
-	authMethod, ok := s.authenticate(r)
+	authMethod, credential, ok := s.authenticate(r)
 	if !ok {
 		if retry, tripped := s.auth.fail(ip, time.Now()); tripped {
 			writeAuthRateLimited(w, retry)
@@ -577,19 +629,19 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	switch msg.Method {
 	case "initialize":
-		s.handleInitialize(w, r, msg, authMethod)
+		s.handleInitialize(w, r, msg, authMethod, credential)
 	case "ping":
-		if _, ok := s.resolveClient(w, r, authMethod); !ok {
+		if _, ok := s.resolveClient(w, r, authMethod, credential); !ok {
 			return
 		}
 		writeRPC(w, mcpproto.ResultMessage(msg.ID, map[string]any{}))
 	case "tools/list":
-		if _, ok := s.resolveClient(w, r, authMethod); !ok {
+		if _, ok := s.resolveClient(w, r, authMethod, credential); !ok {
 			return
 		}
 		writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.ToolsListResult{Tools: s.toolDefinitions()}))
 	case "tools/call":
-		cl, ok := s.resolveClient(w, r, authMethod)
+		cl, ok := s.resolveClient(w, r, authMethod, credential)
 		if !ok {
 			return
 		}
@@ -620,10 +672,13 @@ func writeRPC(w http.ResponseWriter, msg mcpproto.Message) {
 	_ = json.NewEncoder(w).Encode(msg)
 }
 
-// handleInitialize registers a new client, issues its
-// Mcp-Session-Id and ensures its dedicated tab, so a connected
-// client is visible in the TUI before its first task.
-func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mcpproto.Message, authMethod string) {
+// handleInitialize registers one connection of a client and
+// issues its Mcp-Session-Id. The identity behind it is stable
+// (stableClientID), so a reconnecting client keeps its tabs and
+// tasks; no tab is created here — connecting, listing tools or
+// reading status opens nothing, the first action that needs a
+// tab creates or reuses it in the host.
+func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mcpproto.Message, authMethod, credential string) {
 	var params mcpproto.InitializeParams
 	_ = json.Unmarshal(msg.Params, &params)
 	name := sanitizeClientName(params.ClientInfo.Name)
@@ -637,29 +692,26 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	}
 	cl := &client{
 		info: module.ClientInfo{
-			ID:         id,
+			ID:         stableClientID(normalizeClientName(name), credential),
 			Name:       name,
 			Version:    sanitizeClientName(params.ClientInfo.Version),
 			AuthMethod: authMethod,
 			Kind:       "mcp",
 		},
-		protocol:  mcpproto.NegotiateVersion(params.ProtocolVersion),
-		connected: time.Now(),
-		lastSeen:  time.Now(),
+		transportID: id,
+		protocol:    mcpproto.NegotiateVersion(params.ProtocolVersion),
+		connected:   time.Now(),
+		lastSeen:    time.Now(),
 	}
 	s.addClient(cl)
-	if info, err := s.host.EnsureClient(r.Context(), cl.info); err == nil {
-		s.mu.Lock()
-		cl.sessionID = info.ID
-		s.mu.Unlock()
-	}
 	w.Header().Set("Mcp-Session-Id", id)
 	s.touch(module.ActivityClient)
 	instructions := "gopencode runs coding tasks in the user's project, visibly in their terminal. " +
 		"Use start_task to queue a task (it returns a task_id at once), then poll get_task until it is done; " +
 		"tasks from several clients run one at a time in FIFO order. " +
 		"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
-		"(created on first use, recreated if closed); pass session_id to continue a specific tab of yours " +
+		"(created on first use, recreated if closed; reconnecting with the same client name reuses your tabs); " +
+		"pass session_id to continue a specific tab of yours " +
 		"(open_session opens another, list_sessions marks yours with yours:true). " +
 		"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
 		"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
@@ -684,9 +736,13 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 
 // resolveClient finds the calling client: by Mcp-Session-Id when
 // sent (unknown id -> 404, so the client re-initializes), else
-// an implicit identity from the auth method and User-Agent for
-// session-less callers.
-func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMethod string) (*client, bool) {
+// an implicit identity from the User-Agent and the credential
+// for session-less callers — stable across calls like an
+// initialized client's, and just as tab-less until an action
+// needs one. The identity uses the full User-Agent (bounded),
+// not the truncated display name, so agents sharing a long
+// prefix stay distinct.
+func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMethod, credential string) (*client, bool) {
 	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
 		s.mu.Lock()
 		cl, ok := s.clients[sid]
@@ -700,11 +756,19 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMetho
 		}
 		return cl, true
 	}
-	id := "implicit:" + authMethod + ":" + sanitizeClientName(r.UserAgent())
+	identityName := strings.Join(strings.Fields(strings.ToLower(r.UserAgent())), " ")
+	if runes := []rune(identityName); len(runes) > 256 {
+		identityName = string(runes[:256])
+	}
+	if identityName == "" {
+		identityName = "mcp client"
+	}
+	id := stableClientID(identityName, credential)
 	s.mu.Lock()
 	cl, ok := s.clients[id]
 	if ok {
 		cl.lastSeen = time.Now()
+		cl.info.AuthMethod = authMethod
 	}
 	s.mu.Unlock()
 	if ok {
@@ -715,16 +779,12 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMetho
 		name = "MCP client"
 	}
 	cl = &client{
-		info:      module.ClientInfo{ID: id, Name: name, AuthMethod: authMethod, Kind: "mcp"},
-		connected: time.Now(),
-		lastSeen:  time.Now(),
+		info:        module.ClientInfo{ID: id, Name: name, AuthMethod: authMethod, Kind: "mcp"},
+		transportID: id,
+		connected:   time.Now(),
+		lastSeen:    time.Now(),
 	}
 	s.addClient(cl)
-	if info, err := s.host.EnsureClient(r.Context(), cl.info); err == nil {
-		s.mu.Lock()
-		cl.sessionID = info.ID
-		s.mu.Unlock()
-	}
 	return cl, true
 }
 
@@ -745,10 +805,10 @@ func (s *server) addClient(cl *client) {
 			}
 		}
 		if oldest != nil {
-			delete(s.clients, oldest.info.ID)
+			delete(s.clients, oldest.transportID)
 		}
 	}
-	s.clients[cl.info.ID] = cl
+	s.clients[cl.transportID] = cl
 }
 
 func (s *server) clientHasTasksLocked(clientID string) bool {
@@ -770,11 +830,33 @@ func (s *server) noteSeen(sessionID string) {
 
 // clientList snapshots the connected clients, oldest first,
 // without MCP session ids (those are credentials of a sort).
+// Connections of one stable identity collapse into one entry —
+// a client reconnecting per message is one client, with its
+// earliest connect time, latest sighting and known tab.
 func (s *server) clientList() []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	clients := make([]*client, 0, len(s.clients))
+	byIdentity := map[string]*client{}
 	for _, cl := range s.clients {
+		merged, ok := byIdentity[cl.info.ID]
+		if !ok {
+			copy := *cl
+			byIdentity[cl.info.ID] = &copy
+			continue
+		}
+		if cl.connected.Before(merged.connected) {
+			merged.connected = cl.connected
+		}
+		if cl.lastSeen.After(merged.lastSeen) {
+			merged.lastSeen = cl.lastSeen
+			merged.info = cl.info
+		}
+		if merged.sessionID == "" {
+			merged.sessionID = cl.sessionID
+		}
+	}
+	clients := make([]*client, 0, len(byIdentity))
+	for _, cl := range byIdentity {
 		clients = append(clients, cl)
 	}
 	sort.Slice(clients, func(i, j int) bool { return clients[i].connected.Before(clients[j].connected) })

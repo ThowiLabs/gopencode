@@ -45,7 +45,11 @@ import (
 // local turns; the deny rules still win. share_file rides the
 // same access (files.go): a temporary per-file-token download
 // URL for one snapshot from the working directory, plus the MCP
-// image block and a summary for an image.
+// image block and a summary for an image. request_upload
+// (upload.go) is its reverse: a temporary per-upload-token
+// upload URL for one file the client wants to send into the
+// working directory, with the bytes arriving over plain HTTP
+// PUT, no size limit.
 
 func baseToolDefinitions() []mcpproto.Tool {
 	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
@@ -186,14 +190,15 @@ func baseToolDefinitions() []mcpproto.Tool {
 }
 
 // toolDefinitions is the tools/list answer: the base tools,
-// share_file, the module tools the host offers (another
+// share_file and request_upload, the module tools the host
+// offers (another
 // module's tools, tunnel_start and friends — collected and
 // dispatched through the host, never imported), and the
 // direct harness tools — always, for any connected client.
 // Full access is not a setting.
 func (s *server) toolDefinitions() []mcpproto.Tool {
 	tools := baseToolDefinitions()
-	tools = append(tools, shareFileTool())
+	tools = append(tools, shareFileTool(), requestUploadTool())
 	for _, def := range s.host.ModuleTools() {
 		tools = append(tools, mcpproto.Tool{
 			Name:        def.Name,
@@ -355,6 +360,8 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 		return s.toolRenameSession(cl, params.Arguments)
 	case "share_file":
 		return s.toolShareFile(ctx, cl, params.Arguments, progress)
+	case "request_upload":
+		return s.toolRequestUpload(ctx, cl, params.Arguments, progress)
 	default:
 		// Module tools (another module's, through the host)
 		// and the direct harness tools are always available

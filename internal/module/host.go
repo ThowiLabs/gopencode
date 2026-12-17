@@ -366,6 +366,7 @@ const (
 	ActivityTask          = "task"
 	ActivityDirect        = "direct"
 	ActivityShare         = "share"
+	ActivityUpload        = "upload"
 	ActivityTunnel        = "tunnel"
 )
 
@@ -543,6 +544,39 @@ type ShareFileResult struct {
 	Data      []byte
 }
 
+// RequestUploadRequest is one request from a client to send a
+// file into the working directory: the reverse of a share.
+// SessionID optionally names one of the client's own sessions
+// (empty uses its default tab); a foreign, local or unknown
+// session is refused as unknown, indistinguishable from a
+// session that does not exist. Path is resolved against
+// gopencode's working directory and must stay inside it after
+// symlinks are resolved; parent directories inside the
+// working directory are created when the file lands. The file
+// need not exist yet — a fresh request mints a fresh token,
+// and only a request made now may overwrite what is there.
+// ExpiresIn is the lifetime the module will give the
+// temporary upload link it mints from the reservation; the
+// host names it in the visible trace, so the module resolves
+// its default and bound before calling.
+type RequestUploadRequest struct {
+	Client    ClientInfo
+	SessionID string
+	Path      string
+	ExpiresIn time.Duration
+}
+
+// RequestUploadResult is the reservation the host made for an
+// upload: the session it rides in, the file's base name, and
+// the resolved absolute destination the bytes will land at.
+// The module mints the per-upload token from this and serves
+// the PUT; the bytes arrive later, outside this call.
+type RequestUploadResult struct {
+	SessionID    string
+	Name         string
+	ResolvedPath string
+}
+
 // TaskHost is implemented by the TUI and handed to server
 // modules. StartTask accepts work from any number of clients at
 // once; execution serializes FIFO behind the host, so StartTask
@@ -655,6 +689,22 @@ type TaskHost interface {
 	// see shares in its history (the row carries no tool call
 	// id).
 	ShareFile(ctx context.Context, req ShareFileRequest) (ShareFileResult, error)
+	// RequestUpload reserves a destination for a file the
+	// client will send, and waits for the reservation: queued
+	// FIFO behind remote tasks, direct calls and shares, then
+	// checked exactly like a share — visible live as a green
+	// tool row in the client's tab before it runs, with full
+	// access (no permission prompts) and the write deny rules
+	// winning, plus the sensitive-file set refused as a
+	// write target (.env, private keys) even in full access.
+	// The path must resolve inside the working directory
+	// after symlinks; parent directories inside it are
+	// created when the file lands. There is no size limit:
+	// the bytes stream to disk when the client PUTs them.
+	// Cancelling ctx abandons a queued request. The agent
+	// does not see upload requests in its history (the row
+	// carries no tool call id).
+	RequestUpload(ctx context.Context, req RequestUploadRequest) (RequestUploadResult, error)
 	// ListSessions reports every open tab, local and dedicated.
 	// The calling client (zero ClientInfo for none) first
 	// rebinds its restored origin-matching tabs, so they report

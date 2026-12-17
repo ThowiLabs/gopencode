@@ -210,6 +210,25 @@ Muse, Claude Code) le encarguen tareas:
   a máx. 1568 px y 1 MiB), URL con el original y resumen en
   texto; qué ve realmente cada cliente web no está verificado
   hasta probarlo por cliente.
+- `request_upload` (el reverso de `share_file`, mismo full
+  access): el cliente pide una URL temporal de subida
+  `PUT /files/upload/{id}?token=<redacted> del mismo servidor
+  (funciona por el túnel público y en localhost), con token
+  propio por subida — nunca el token del servidor — y envía
+  los bytes por HTTP plano, no por MCP. Destino confinado al
+  directorio de trabajo tras symlinks (traversal y
+  symlink-afuera rechazados; padres dentro se crean al
+  aterrizar); `.env` y claves privadas siempre rechazados
+  como destino. Expira por defecto a los 15 min (argumento
+  hasta 1 h), un solo uso (un PUT fallido o interrumpido no
+  lo consume). Sin límite de tamaño de subida: el body se
+  streamea directo a disco — un cliente puede llenar el
+  disco. Desconocido/vencido/consumido/token malo = el mismo
+  404 pelado. Corre visible en la pestaña del cliente con
+  full access (sin avisos; deny sigue ganando), FIFO con
+  tareas, llamadas directas y shares, con rastro verde; la
+  tira nombra la subida mientras está en vuelo y al aterrizar
+  el rastro nombra archivo, tamaño y destino.
 - Configuración no secreta en `~/.gopencode/settings.json`,
   clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
   "tunnel": true}`. Puerto 0 = efímero; si el puerto está

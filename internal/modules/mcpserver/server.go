@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -101,6 +102,18 @@ type server struct {
 	// files is the share_file link registry (files.go): it
 	// lives and dies with this server run.
 	files *fileRegistry
+	// uploads is the request_upload registry (upload.go):
+	// id -> reserved destination + per-upload token. It
+	// lives and dies with this server run.
+	uploads *uploadRegistry
+	// inFlight tracks PUTs streaming right now, for the
+	// strip ("ChatGPT · Uploading foo.png…"); uploadStripMu
+	// guards the map, not the strip itself.
+	uploadStripMu  sync.Mutex
+	uploadInFlight map[string]string // upload id -> strip text
+	// resolvedCwd is the working directory with symlinks
+	// resolved, for the PUT-time containment re-check.
+	resolvedCwd string
 }
 
 // authLimiter counts failed-auth attempts per source IP and
@@ -194,18 +207,27 @@ func sourceIP(r *http.Request) string {
 
 func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig, store *secretStore) *server {
 	ctx, cancel := context.WithCancel(context.Background())
+	resolvedCwd, err := filepath.Abs(opts.WorkingDir)
+	if err != nil {
+		resolvedCwd = opts.WorkingDir
+	} else if resolved, err := filepath.EvalSymlinks(resolvedCwd); err == nil {
+		resolvedCwd = resolved
+	}
 	return &server{
-		host:         host,
-		opts:         opts,
-		cfg:          cfg,
-		store:        store,
-		ctx:          ctx,
-		cancel:       cancel,
-		clients:      map[string]*client{},
-		taskOwner:    map[string]string{},
-		lastActivity: time.Now(),
-		auth:         newAuthLimiter(),
-		files:        newFileRegistry(),
+		host:           host,
+		opts:           opts,
+		cfg:            cfg,
+		store:          store,
+		ctx:            ctx,
+		cancel:         cancel,
+		clients:        map[string]*client{},
+		taskOwner:      map[string]string{},
+		lastActivity:   time.Now(),
+		auth:           newAuthLimiter(),
+		files:          newFileRegistry(),
+		uploads:        newUploadRegistry(),
+		uploadInFlight: map[string]string{},
+		resolvedCwd:    resolvedCwd,
 	}
 }
 
@@ -229,6 +251,7 @@ func (s *server) listen() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/files/", s.handleFile)
+	mux.HandleFunc("/files/upload/", s.handleUpload)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,

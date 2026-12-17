@@ -218,6 +218,76 @@ and fetched URLs, so what a given client actually shows its
 model is unverified until tested per client on the user's
 machine; the URL always serves the file for download.
 
+## request_upload: temporary upload links
+
+`tools/list` always carries `request_upload`
+(`{path, session_id?, expires_seconds?}`): the reverse of
+`share_file`, it rides the same full access as the direct
+tools. A client that wants to send a file asks for a
+temporary upload URL; the bytes go over plain HTTP to that
+URL (`PUT`), never through MCP JSON-RPC.
+
+The host reserves the destination first: path resolved
+against gopencode's working directory and confined to it
+after symlinks (absolute paths, `..` escapes and
+symlink-outside refused), parent directories inside it
+created when the file lands, an existing file overwritten
+only by an explicit re-request (each request mints a fresh
+token). The destination is refused when it is a sensitive
+file (`.env`, private keys, user write-deny rules): the
+upload guard is deliberately stricter than the `write` tool,
+which the default policy does not deny those paths — an
+upload is an unattended byte stream from a remote client,
+and overwriting credential material is irreversible. The
+parity gap is explicit: a connected client can still
+overwrite `.env` through the direct `write` tool; this guard
+closes the upload vector only, and extending the deny to
+`write` generally is a separate policy decision. The
+reservation queues FIFO with tasks, direct calls and
+shares, is visible live as a green tool row in the client's
+tab (the strip names `ChatGPT · Requesting upload foo.png…`,
+queued requests included), and leaves a persisted green
+trace (`ChatGPT requested an upload to foo.png (link expires
+in 15m).`). Only the client's own session is accepted (omit
+`session_id` for its default tab); foreign/local/unknown is
+`unknown session`. The agent does not see upload requests in
+its history.
+
+The link is `PUT /files/upload/{id}?token=<redacted> on the same
+server and mux, under the same Host guard (loopback or the
+tunnel host), so it works through the public tunnel URL and
+on localhost; the answer carries both URLs when the tunnel
+is up. The token is per upload (32 random bytes), never the
+server token: leaking an upload URL gives that one
+destination, not the server. The registry is in memory only
+(id → resolved destination, owner, expiry; at most 64 live
+links), the PUT carries no path at all, and only explicitly
+requested uploads exist — no listing, unpredictable ids.
+Defaults: 15 minutes (argument 1 s–1 h), single use. There
+is **no upload size limit**: the body streams straight to a
+temp file in the destination directory (`io.Copy`, never
+buffered in memory) and is atomically renamed into place,
+so a client can fill the disk — that is the honest risk of
+the requirement, not a cap. Unknown id, bad token, expired
+and consumed are the same bare 404 with no body. A failed
+or interrupted PUT does not consume the token (the temp
+file is removed; an interrupted upload leaves a
+`.gopencode-upload-*` temp file in the destination
+directory only if the server itself dies mid-upload) and
+the client may retry the same URL until it expires. The
+destination directory is re-validated at PUT time (a
+symlink swapped into the parent chain after the
+reservation is refused before anything is created out
+there); renaming over a symlink replaces the link, never
+its target. While a PUT streams, the strip names it
+(`ChatGPT · Uploading foo.png…`, a count when several run
+at once); when it lands, a green trace names the file, its
+size and its destination
+(`ChatGPT uploaded foo.png (1.2 MB) to uploads/foo.png.`),
+in the client's tab even when the user is looking
+elsewhere. A failed PUT leaves a green trace naming the
+failure instead.
+
 ## Public tunnel (phase 2)
 
 Alongside the loopback server, `/start-mcp` opens a public

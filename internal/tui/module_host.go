@@ -165,6 +165,11 @@ type moduleDirectRecord struct {
 	// shareReply instead of reply.
 	share      *module.ShareFileRequest
 	shareReply chan moduleShareOutcome
+	// upload is non-nil for a RequestUpload action riding
+	// this queue (name is "request_upload"); its outcome
+	// goes to uploadReply instead of reply.
+	upload      *module.RequestUploadRequest
+	uploadReply chan moduleUploadOutcome
 	// finished is set on the update loop when the outcome is
 	// delivered, so a late executor result or a second cancel
 	// never replies twice.
@@ -181,6 +186,11 @@ type moduleShareOutcome struct {
 	err    error
 }
 
+type moduleUploadOutcome struct {
+	result module.RequestUploadResult
+	err    error
+}
+
 // moduleDirectDoneMsg carries a finished direct call's executor
 // result back onto the update loop, which completes its green
 // tool row, persists the session and starts the next queued
@@ -191,7 +201,10 @@ type moduleDirectDoneMsg struct {
 	// share is the snapshot of a finished ShareFile action
 	// (nil for a direct call, and on a share error).
 	share *module.ShareFileResult
-	err   error
+	// upload is the reservation of a finished RequestUpload
+	// action (nil for a direct call, and on an upload error).
+	upload *module.RequestUploadResult
+	err    error
 }
 
 func (r *moduleTaskRecord) snapshot() module.TaskStatus {
@@ -435,7 +448,7 @@ func (h moduleTaskHost) CallModuleTool(ctx context.Context, req module.ModuleToo
 // moduleHostRequest is one host call marshalled onto the update
 // loop. reply is buffered so the loop never blocks answering.
 type moduleHostRequest struct {
-	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "direct-tool", "share-file", "cancel-direct", "list-sessions", "status"
+	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "direct-tool", "share-file", "request-upload", "cancel-direct", "list-sessions", "status"
 	// client is the acting client for ensure/control kinds;
 	// sessionID/title/modelID carry the control's target.
 	client    module.ClientInfo
@@ -453,7 +466,11 @@ type moduleHostRequest struct {
 	// caller's context, like direct/directCtx.
 	share    module.ShareFileRequest
 	shareCtx context.Context
-	reply    chan moduleHostReply
+	// upload/uploadCtx carry a RequestUpload action and its
+	// caller's context, like share/shareCtx.
+	upload    module.RequestUploadRequest
+	uploadCtx context.Context
+	reply     chan moduleHostReply
 }
 
 type moduleHostReply struct {
@@ -649,6 +666,31 @@ func (h moduleTaskHost) ShareFile(ctx context.Context, req module.ShareFileReque
 	}
 }
 
+// RequestUpload accepts one upload reservation on the update
+// loop (which validates the session ownership and queues it
+// FIFO with tasks and direct calls) and waits for the
+// reservation off the loop, exactly like ShareFile:
+// cancelling ctx drops a queued request.
+func (h moduleTaskHost) RequestUpload(ctx context.Context, req module.RequestUploadRequest) (module.RequestUploadResult, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "request-upload", upload: req, uploadCtx: ctx})
+	if err != nil {
+		return module.RequestUploadResult{}, err
+	}
+	rec := reply.directRec
+	if rec == nil {
+		return module.RequestUploadResult{}, fmt.Errorf("upload was not accepted")
+	}
+	select {
+	case outcome := <-rec.uploadReply:
+		return outcome.result, outcome.err
+	case <-ctx.Done():
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = h.call(cancelCtx, moduleHostRequest{kind: "cancel-direct", directRec: rec})
+		cancel()
+		return module.RequestUploadResult{}, ctx.Err()
+	}
+}
+
 // ListSessions and Status carry no ctx in the contract; a bounded
 // wait keeps a wedged UI from hanging a module handler forever.
 func (h moduleTaskHost) ListSessions(client module.ClientInfo) []module.SessionInfo {
@@ -737,6 +779,9 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 	case "share-file":
 		reply.directRec, cmd, reply.err = m.acceptShareFile(req.shareCtx, req.share)
 		reply.ok = reply.err == nil
+	case "request-upload":
+		reply.directRec, cmd, reply.err = m.acceptRequestUpload(req.uploadCtx, req.upload)
+		reply.ok = reply.err == nil
 	case "cancel-direct":
 		cmd = m.cancelDirectTool(req.directRec, "cancelled by the client")
 		reply.ok = true
@@ -769,20 +814,29 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	}
 	if ev.Trace != "" && len(m.sessions) > 0 {
 		// The green trace row: a module action the user must
-		// see (a tunnel started/stopped, by a client or by
-		// the user) lands in the active tab, naming its
-		// actor, and persists with that session.
+		// see (a tunnel started/stopped, an upload landed,
+		// by a client or by the user) lands in the named
+		// tab when the event names one — an upload lands in
+		// its client's tab even when the user is looking
+		// elsewhere — and in the active tab otherwise,
+		// naming its actor, and persists with that session.
 		actor := sanitizeClientName(ev.TraceActor.Name)
 		if actor == "" {
 			actor = "user"
 		}
-		m.append(Message{
+		target := m.cur()
+		if ev.SessionID != "" {
+			if s := m.sessionByID(ev.SessionID); s != nil {
+				target = s
+			}
+		}
+		m.appendToSession(target, Message{
 			Role:         "system",
 			Body:         ev.Trace,
 			OriginClient: actor,
 			OriginKind:   sanitizeClientName(ev.TraceActor.Kind),
 		})
-		m.persistSession(m.cur())
+		m.persistSession(target)
 	}
 	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID {
 		m.openModuleCommandDialog(ev.ModuleID, *ev.Dialog)
@@ -2796,6 +2850,69 @@ func (m *Model) acceptShareFile(ctx context.Context, req module.ShareFileRequest
 	return rec, tea.Batch(cmd, m.armModuleServerTick()), nil
 }
 
+// acceptRequestUpload validates and queues one upload
+// reservation: the session must be the client's own (or its
+// default, ensured), the path non-empty, and the link
+// lifetime the module resolved inside the bounds the trace
+// will claim (expiry at most 1 h). The destination itself is
+// checked when the reservation reaches the head of the FIFO
+// (module_share.go), under the permission policy, so a queued
+// request reserves the path as it is when it runs.
+func (m *Model) acceptRequestUpload(ctx context.Context, req module.RequestUploadRequest) (*moduleDirectRecord, tea.Cmd, error) {
+	if req.Client.ID == "" {
+		return nil, nil, fmt.Errorf("client id is required")
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		return nil, nil, fmt.Errorf("path is required")
+	}
+	if req.ExpiresIn <= 0 || req.ExpiresIn > time.Hour {
+		return nil, nil, fmt.Errorf("expires_seconds must be between 1 and 3600")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	state := m.ensureModuleHost()
+	var sess *Session
+	if req.SessionID != "" {
+		sess = m.ownedClientSession(req.Client, req.SessionID)
+		if sess == nil {
+			return nil, nil, fmt.Errorf("unknown session")
+		}
+	} else {
+		var err error
+		sess, err = m.ensureClientSession(req.Client)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	client := req.Client
+	client.Name = sanitizeClientName(client.Name)
+	upload := req
+	upload.Client = client
+	state.nextSeq++
+	rec := &moduleDirectRecord{
+		seq:         state.nextSeq,
+		client:      client,
+		sessionID:   sess.id,
+		name:        "request_upload",
+		summary:     firstLine(strings.TrimSpace(req.Path)),
+		ctx:         ctx,
+		reply:       make(chan moduleDirectOutcome, 1),
+		upload:      &upload,
+		uploadReply: make(chan moduleUploadOutcome, 1),
+	}
+	state.directQueue = append(state.directQueue, rec)
+	m.updateModuleQueuePositions()
+	m.markClientActivity(sess)
+	m.touchServerActivity()
+	m.resize()
+	cmd := m.tryStartNextModuleAction()
+	return rec, tea.Batch(cmd, m.armModuleServerTick()), nil
+}
+
 // tryStartDirectHead starts the queued direct head when it is
 // the FIFO head. It reports blocked when a local turn (or its
 // inbox) owns the tab — the terminal hook retries — and a nil
@@ -2850,6 +2967,12 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 		s.busyPhase = "running"
 		s.busyTitle = "Sharing " + firstPromptLine(rec.summary)
 		s.busyCmd = ""
+	} else if rec.upload != nil {
+		// The strip names the upload request itself
+		// ("ChatGPT · Requesting upload foo.png…").
+		s.busyPhase = "running"
+		s.busyTitle = "Requesting upload " + firstPromptLine(rec.summary)
+		s.busyCmd = ""
 	} else {
 		setToolBusyPhase(s, call, rec.summary)
 	}
@@ -2884,6 +3007,25 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 				msg.share = &snapshot
 				msg.result = ToolResult{Text: fmt.Sprintf("shared %s (%d bytes, link expires in %s, max %d uses)",
 					result.Name, len(result.Data), shareExpiryText(shareReq.ExpiresIn), shareReq.MaxUses)}
+			}
+			state.directDone <- msg
+		}()
+	} else if rec.upload != nil {
+		// The upload executor: reserve the destination
+		// under full access (module_share.go), with this
+		// call's gate armed below like a direct call's.
+		// The bytes arrive later, through the module's PUT
+		// endpoint — this step only validates and reserves.
+		cwd, permMode, sessionID, uploadReq := m.cwd, permFull, s.id, *rec.upload
+		rules := loadPermissionRuleset()
+		go func() {
+			result, err := uploadReserve(ctx, cwd, permMode, gate, sessionID, rules, uploadReq)
+			msg := moduleDirectDoneMsg{rec: rec, err: err}
+			if err == nil {
+				reservation := result
+				msg.upload = &reservation
+				msg.result = ToolResult{Text: fmt.Sprintf("upload URL ready for %s (expires in %s, single use)",
+					result.Name, shareExpiryText(uploadReq.ExpiresIn))}
 			}
 			state.directDone <- msg
 		}()
@@ -2927,10 +3069,14 @@ func directRowID(rec *moduleDirectRecord) string {
 }
 
 // directActionNoun names a queued remote action in error
-// text: a share is a share, everything else a direct call.
+// text: a share is a share, an upload request is an upload
+// request, everything else a direct call.
 func directActionNoun(rec *moduleDirectRecord) string {
 	if rec.share != nil {
 		return "share"
+	}
+	if rec.upload != nil {
+		return "upload request"
 	}
 	return "direct call"
 }
@@ -2944,6 +3090,10 @@ func (m *Model) finishDirectOutcome(rec *moduleDirectRecord, result module.Direc
 	rec.finished = true
 	if rec.share != nil {
 		rec.shareReply <- moduleShareOutcome{err: err}
+		return
+	}
+	if rec.upload != nil {
+		rec.uploadReply <- moduleUploadOutcome{err: err}
 		return
 	}
 	rec.reply <- moduleDirectOutcome{result: result, err: err}
@@ -3024,6 +3174,19 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 			m.appendClientTrace(s, rec.client, fmt.Sprintf("%s shared %s (link expires in %s).",
 				name, msg.share.Name, shareExpiryText(rec.share.ExpiresIn)))
 		}
+		if rec.upload != nil && msg.upload != nil {
+			// The persisted green trace of the upload
+			// request, next to its tool row: who asked for an
+			// upload URL, to where, and how long the link
+			// lives. The URL itself (with its per-upload
+			// token) never lands in the transcript.
+			name := rec.client.Name
+			if name == "" {
+				name = m.clientDisplayName(s.id)
+			}
+			m.appendClientTrace(s, rec.client, fmt.Sprintf("%s requested an upload to %s (link expires in %s).",
+				name, msg.upload.Name, shareExpiryText(rec.upload.ExpiresIn)))
+		}
 		m.markClientActivity(s)
 		m.persistSession(s)
 		if m.sessionByID(rec.sessionID) != nil {
@@ -3041,6 +3204,19 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 				outcome.result = *msg.share
 			}
 			rec.shareReply <- outcome
+		}
+	} else if rec.upload != nil {
+		// An upload request's outcome is the reservation
+		// or the honest error (unknown session, sensitive
+		// file, denied, outside the working directory),
+		// never a DirectToolResult.
+		if !rec.finished {
+			rec.finished = true
+			outcome := moduleUploadOutcome{err: msg.err}
+			if msg.upload != nil {
+				outcome.result = *msg.upload
+			}
+			rec.uploadReply <- outcome
 		}
 	} else {
 		m.finishDirectOutcome(rec, module.DirectToolResult{

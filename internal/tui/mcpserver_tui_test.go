@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -403,4 +404,251 @@ func TestStartMCPDialogRefreshAndCopy(t *testing.T) {
 	if string(payload) != publicTokenURL {
 		t.Fatalf("OSC52 payload = %q, want %q", payload, publicTokenURL)
 	}
+}
+
+// TestRequestUploadEndToEnd: /start-mcp, a fake MCP client
+// requests an upload URL, PUTs a file to it over plain HTTP,
+// and the upload lands in the working directory with green
+// rows in the client's tab and the strip naming the upload
+// while it streams. No real model, key or account.
+func TestRequestUploadEndToEnd(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	cfg := isolateConfigDir(t)
+	prev := pluginCommandRegistry
+	t.Cleanup(func() { pluginCommandRegistry = prev })
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	m := New(workDir)
+	requireMCPServerModule(t, m)
+	m.providers = []customProvider{{
+		ID: "acme", Name: "Acme", BaseURL: fake.URL + "/v1",
+		Models: []string{"acme-1"}, ModelCtx: map[string]int{"acme-1": 32768},
+	}}
+	m.sessions[0].model = "acme/acme-1"
+	m.width, m.height, m.ready = 120, 32, true
+	m.resize()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	defer m.CloseModules()
+
+	ok, cmd := m.runSlashCommandArgs("start-mcp", nil)
+	if !ok {
+		t.Fatal("/start-mcp not handled")
+	}
+	pump.run(cmd)
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil {
+		t.Fatalf("dialog = %v, want the MCP server dialog", m.dialog.kind)
+	}
+	tokenURL := m.moduleDialog.copyText
+	parts := strings.Split(tokenURL, "?token=")
+	if len(parts) != 2 || !strings.Contains(parts[0], "http://127.0.0.1:") {
+		t.Fatalf("dialog copy text = %q, want the loopback token URL", tokenURL)
+	}
+	base, token := parts[0], parts[1]
+
+	// Esc closes only the dialog; the server keeps listening.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.dialog.kind != dialogNone {
+		t.Fatal("Esc did not close the dialog")
+	}
+
+	sessionID := ""
+	rpc := func(method string, params map[string]any) map[string]any {
+		t.Helper()
+		payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+		body, _ := json.Marshal(payload)
+		req, err := http.NewRequest("POST", base, strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: HTTP %d: %s", method, resp.StatusCode, data)
+		}
+		if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+			sessionID = sid
+		}
+		var out map[string]any
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatalf("%s: bad JSON: %v", method, err)
+		}
+		return out
+	}
+	tool := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		out := rpc("tools/call", map[string]any{"name": name, "arguments": args})
+		result := out["result"].(map[string]any)
+		if result["isError"] == true {
+			t.Fatalf("tool %s error: %v", name, result["content"])
+		}
+		return result["structuredContent"].(map[string]any)
+	}
+
+	initCh := make(chan struct{}, 1)
+	go func() {
+		rpc("initialize", map[string]any{
+			"protocolVersion": "2025-11-25",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "ChatGPT", "version": "1.0"},
+		})
+		initCh <- struct{}{}
+	}()
+	<-initCh
+
+	// The upload request runs on a goroutine (the host call
+	// marshals onto the update loop the pump drives) and
+	// opens the client's default tab.
+	type uploadResult struct {
+		out map[string]any
+	}
+	upCh := make(chan uploadResult, 1)
+	go func() {
+		upCh <- uploadResult{tool("request_upload", map[string]any{"path": "uploads/shot.txt"})}
+	}()
+	var uploaded map[string]any
+	m = pump.pumpUntil(t, m, "upload URL issued", func(m Model) bool {
+		select {
+		case res := <-upCh:
+			uploaded = res.out
+			return true
+		default:
+			return false
+		}
+	})
+	uploadURL, _ := uploaded["url"].(string)
+	if !strings.HasPrefix(uploadURL, "http://127.0.0.1:") || !strings.Contains(uploadURL, "/files/upload/") {
+		t.Fatalf("upload url = %q, want the loopback upload URL", uploadURL)
+	}
+	if uploaded["single_use"] != true || uploaded["method"] != "PUT" {
+		t.Fatalf("upload structured = %v, want single_use + PUT", uploaded)
+	}
+	clientSession := uploaded["session_id"].(string)
+	tab := m.sessionByID(clientSession)
+	if tab == nil || tab.title != "ChatGPT" {
+		t.Fatalf("client tab = %+v, want the ChatGPT tab", tab)
+	}
+	var row, trace *Message
+	for i := range tab.messages {
+		msg := &tab.messages[i]
+		if msg.Role == "tool" && msg.Title == "request_upload" {
+			row = msg
+		}
+		if msg.Role == "system" && strings.Contains(msg.Body, "requested an upload to shot.txt") {
+			trace = msg
+		}
+	}
+	if row == nil || row.executing || row.OriginClient != "ChatGPT" {
+		t.Fatalf("upload row = %+v, want completed green request_upload row", row)
+	}
+	if trace == nil || trace.OriginClient != "ChatGPT" {
+		t.Fatalf("upload trace = %+v, want green system trace", trace)
+	}
+	if m.active != 0 {
+		t.Fatal("upload request stole focus")
+	}
+
+	// The PUT streams slowly (1 KiB per 150 ms) so the strip
+	// can be caught naming the upload while it is in flight.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 512) // 8 KiB
+	putCh := make(chan int, 1)
+	go func() {
+		req, err := http.NewRequest("PUT", uploadURL, &slowReader{data: payload, chunk: 1024, delay: 150 * time.Millisecond})
+		if err != nil {
+			putCh <- -1
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			putCh <- -1
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.ReadAll(resp.Body)
+		putCh <- resp.StatusCode
+	}()
+	m = pump.pumpUntil(t, m, "strip names the upload", func(m Model) bool {
+		return strings.Contains(stripANSI(strings.Join(m.serverStatusRows(), "\n")), "Uploading shot.txt")
+	})
+	var status int
+	m = pump.pumpUntil(t, m, "PUT done", func(Model) bool {
+		select {
+		case status = <-putCh:
+			return true
+		default:
+			return false
+		}
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PUT = %d, want 200", status)
+	}
+	got, err := os.ReadFile(filepath.Join(workDir, "uploads", "shot.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("landed file = %d bytes, differs from the %d uploaded", len(got), len(payload))
+	}
+	// The landing left a green trace in the client's tab,
+	// naming file, size and destination — and the strip no
+	// longer names the upload.
+	m = pump.pumpUntil(t, m, "landed trace", func(m Model) bool {
+		tab := m.sessionByID(clientSession)
+		if tab == nil {
+			return false
+		}
+		for _, msg := range tab.messages {
+			if msg.Role == "system" && strings.Contains(msg.Body, "uploaded shot.txt (8.0 KB) to uploads/shot.txt") {
+				return true
+			}
+		}
+		return false
+	})
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); strings.Contains(strip, "Uploading") {
+		t.Fatalf("strip still names the upload after it landed:\n%s", strip)
+	}
+	if m.active != 0 {
+		t.Fatal("landing stole focus")
+	}
+}
+
+// slowReader streams data in chunk-sized pieces with a delay
+// between them: a PUT slow enough to catch in flight.
+type slowReader struct {
+	data  []byte
+	chunk int
+	delay time.Duration
+	off   int
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.chunk)
+	if n > len(r.data)-r.off {
+		n = len(r.data) - r.off
+	}
+	copy(p, r.data[r.off:r.off+n])
+	r.off += n
+	if r.off < len(r.data) {
+		time.Sleep(r.delay)
+	}
+	return n, nil
 }

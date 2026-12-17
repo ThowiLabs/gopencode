@@ -292,7 +292,32 @@ an MCP image block (normalized to at most 1568 px per side and
 (name, dimensions, mime, size, expiry) — because web clients
 disagree on what they render; what a given web client actually
 shows its model is unverified until tested per client, while
-the URL always serves the file. Token plus full access is remote
+the URL always serves the file. `request_upload` is the reverse
+of `share_file`: the client asks for a temporary upload URL
+(`PUT /files/upload/{id}?token=<redacted> on the same server, so it
+works through the public tunnel and on localhost) with its own
+per-upload token — never the server token — and sends the file
+bytes over plain HTTP, not through MCP. The destination is a
+path inside the working directory, confined after symlinks
+(traversal and symlink-outside refused; parent directories
+inside it are created when the file lands); sensitive files
+such as `.env` and private keys are always refused as upload
+targets (a stricter guard than the `write` tool, which the
+default policy does not deny those paths — an upload is an
+unattended byte stream from a remote client). The link expires
+by default after 15 minutes (argument bounded to 1 hour) and
+is single-use (a failed or interrupted PUT does not consume
+it, and the client may retry the same URL); unknown, expired,
+consumed and bad-token uploads are the same bare 404. There is
+no upload size limit: the body streams straight to disk and is
+atomically renamed into place, so a client can fill the disk —
+that is the honest risk of the requirement, not a cap. The
+request runs visibly in the client's tab with full access (no
+permission prompts; deny rules still win), serialized FIFO
+with tasks, direct calls and shares, and leaves a green trace
+naming the file and the link's expiry; while a PUT streams the
+strip names it, and when it lands a green trace names the file,
+its size and its destination. Token plus full access is remote
 shell as the machine's user: the gates are the token, the deny
 rules, total visibility and `/stop-mcp` — there is no sandbox.
 Each task is a normal turn in the client's tab, in gopencode's

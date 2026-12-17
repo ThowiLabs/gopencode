@@ -82,7 +82,7 @@ var skillsSeedFS embed.FS
 // tools (tunnel_start/list/stop/status through the host seam:
 // shared ownership, cap 8, deny list, green traces, no health
 // checks yet) — same caveat.
-const skillsSeedVersion = 14
+const skillsSeedVersion = 15
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

@@ -833,6 +833,8 @@ func denyReasonText(reason string) string {
 	switch {
 	case reason == "default:read:*.env":
 		return "sensitive file (.env / private key)"
+	case reason == "default:write:sensitive":
+		return "sensitive file (.env / private key)"
 	case strings.HasPrefix(reason, "default:shell:"):
 		return "destructive shell command"
 	case strings.HasPrefix(reason, "user:"):

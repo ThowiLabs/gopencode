@@ -45,6 +45,13 @@ type fakeHost struct {
 	// test temp dir); shareCalls records every share.
 	shareDir   string
 	shareCalls []module.ShareFileRequest
+	// uploadDir is where RequestUpload resolves
+	// destinations (a test temp dir); uploadCalls records
+	// every request. The temp dir stands in for the real
+	// host's cwd: the fake resolves the path under it with
+	// the same basic confinement (no traversal out).
+	uploadDir   string
+	uploadCalls []module.RequestUploadRequest
 	// moduleTools are the module tools the host offers (the
 	// tunnels module's, in the real host); moduleCalls
 	// records every dispatch through CallModuleTool.
@@ -448,6 +455,54 @@ func (h *fakeHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (
 	return module.ShareFileResult{SessionID: info.ID, Name: base, Data: data}, nil
 }
 
+// RequestUpload mirrors the real host's contract at the level
+// the module can observe: ownership (foreign/local/unknown
+// is "unknown session"), sensitive names refused, the
+// destination resolved under uploadDir. Path confinement,
+// symlink resolution and the permission panel are the real
+// host's, tested in the TUI package.
+func (h *fakeHost) RequestUpload(ctx context.Context, req module.RequestUploadRequest) (module.RequestUploadResult, error) {
+	var info module.SessionInfo
+	if req.SessionID != "" {
+		h.mu.Lock()
+		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		h.mu.Unlock()
+		if !ok {
+			return module.RequestUploadResult{}, fmt.Errorf("unknown session")
+		}
+		info = owned
+	} else {
+		var err error
+		info, err = h.EnsureClient(ctx, req.Client)
+		if err != nil {
+			return module.RequestUploadResult{}, err
+		}
+	}
+	h.mu.Lock()
+	h.uploadCalls = append(h.uploadCalls, req)
+	dir := h.uploadDir
+	h.mu.Unlock()
+	base := filepath.Base(req.Path)
+	if strings.HasPrefix(base, ".env") || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
+		return module.RequestUploadResult{}, fmt.Errorf("permission denied by rule default:write:sensitive: request_upload %s", req.Path)
+	}
+	clean := filepath.Clean(req.Path)
+	if filepath.IsAbs(clean) {
+		clean = clean[1:]
+	}
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return module.RequestUploadResult{}, fmt.Errorf("path is outside the working directory: %s", req.Path)
+	}
+	if dir == "" {
+		return module.RequestUploadResult{SessionID: info.ID, Name: base, ResolvedPath: filepath.Join("/work", clean)}, nil
+	}
+	resolved, err := filepath.Abs(filepath.Join(dir, clean))
+	if err != nil {
+		return module.RequestUploadResult{}, err
+	}
+	return module.RequestUploadResult{SessionID: info.ID, Name: base, ResolvedPath: resolved}, nil
+}
+
 // ModuleTools mirrors the host seam: whatever module tools
 // the test installed (none by default — the provider module
 // disabled or deleted).
@@ -702,13 +757,14 @@ func TestMCPServerMultiClientTools(t *testing.T) {
 		t.Fatalf("session ids %q / %q, want two distinct", a.sessionID, b.sessionID)
 	}
 
-	// tools/list: the ten control tools plus share_file and the
+	// tools/list: the ten control tools plus share_file,
+	// request_upload and the
 	// ten direct tools — any connected client has full access,
 	// no flag or setting gates them.
 	out := a.call("tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 21 {
-		t.Fatalf("tools/list = %d tools, want 21", len(tools))
+	if len(tools) != 22 {
+		t.Fatalf("tools/list = %d tools, want 22", len(tools))
 	}
 	byName := map[string]map[string]any{}
 	for _, raw := range tools {
@@ -1377,11 +1433,14 @@ func TestMCPServerAlwaysFullAccess(t *testing.T) {
 		t.Fatalf("instructions lack full access: %q", instructions)
 	}
 	names := toolNames(t, a)
-	if len(names) != 21 {
-		t.Fatalf("tools/list = %d tools, want 10 base + share_file + 10 direct: %v", len(names), names)
+	if len(names) != 22 {
+		t.Fatalf("tools/list = %d tools, want 10 base + share_file + request_upload + 10 direct: %v", len(names), names)
 	}
 	if !names["share_file"] {
 		t.Fatalf("share_file missing: %v", names)
+	}
+	if !names["request_upload"] {
+		t.Fatalf("request_upload missing: %v", names)
 	}
 	for _, name := range directNames {
 		if !names[name] {
@@ -1444,8 +1503,8 @@ func TestMCPServerLegacyFullControlKeyIgnored(t *testing.T) {
 		_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":`+key+`}}`)
 		a := &rpcClient{t: t, base: info.URL, token: token}
 		a.initialize("ChatGPT", "2025-06-18")
-		if names := toolNames(t, a); len(names) != 21 || !names["shell"] || !names["share_file"] {
-			t.Fatalf("tools/list with legacy fullControl:%s = %v, want direct tools + share_file", key, names)
+		if names := toolNames(t, a); len(names) != 22 || !names["shell"] || !names["share_file"] || !names["request_upload"] {
+			t.Fatalf("tools/list with legacy fullControl:%s = %v, want direct tools + share_file + request_upload", key, names)
 		}
 	}
 }

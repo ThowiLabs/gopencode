@@ -88,13 +88,12 @@ type ServerInfo struct {
 // listening but no task is queued or running and no authenticated
 // request has arrived for IdleAfter; the strip row goes static
 // then and no tick stays armed. LastActivity is the last
-// authenticated request or task event. FullControl declares that
-// connected clients may call the harness tools directly
-// (DirectTool): it is shown permanently in the strip and the
-// status dialog, also while idle, never silently.
+// authenticated request or task event. Full access is not a
+// field: anyone with the URL and token has it, always — the
+// strip and the status dialog declare it permanently, also
+// while idle, never silently.
 type ServerStatus struct {
 	Running        bool
-	FullControl    bool
 	Address        string
 	URL            string
 	TokenURL       string
@@ -245,8 +244,9 @@ type ModelCatalog struct {
 
 // HostStatus is the application's side of a status report: where
 // tasks run, which model/provider a new client session gets,
-// the configured permission mode (remote tasks use exactly the
-// /settings mode, like local turns), and the task queue depth.
+// the configured permission mode (remote work runs with full
+// access regardless of it; the mode governs local turns only),
+// and the task queue depth.
 type HostStatus struct {
 	WorkingDir     string
 	Model          string
@@ -298,12 +298,14 @@ type ActivityEvent struct {
 	Dialog    *CommandDialog
 }
 
-// DirectToolDef is one harness tool a client may call directly
-// in full-control mode: the same name, description and input
-// schema the agent sees (derived from the agent's own tool
-// declarations, so they never diverge), plus an optional
-// session_id property naming one of the client's own tabs.
-// ReadOnly/Destructive/OpenWorld are the MCP annotation hints.
+// DirectToolDef is one harness tool a client may call directly:
+// the same name, description and input schema the agent sees
+// (derived from the agent's own tool declarations, so they
+// never diverge), plus an optional session_id property naming
+// one of the client's own tabs. ReadOnly/Destructive/OpenWorld
+// are the MCP annotation hints. Any connected client may call
+// them: the token is the only gate, and remote work runs with
+// full access.
 type DirectToolDef struct {
 	Name        string
 	Description string
@@ -321,9 +323,9 @@ type DirectToolDef struct {
 // session that does not exist. Args is the tool's arguments
 // object, without session_id (the module strips it). The call
 // runs in gopencode's working directory, through the same
-// executor and /settings permission policy as a turn's tool
-// call, serialized FIFO with remote tasks: one remote action
-// at a time.
+// executor as a turn's tool call but with full access (no
+// permission prompts), serialized FIFO with remote tasks: one
+// remote action at a time.
 type DirectToolRequest struct {
 	Client    ClientInfo
 	SessionID string
@@ -347,8 +349,7 @@ type DirectToolResult struct {
 }
 
 // ShareFileRequest is one request from a client to share a
-// file out of the working directory (full control only; the
-// module gates it like the direct tools). SessionID optionally
+// file out of the working directory. SessionID optionally
 // names one of the client's own sessions (empty uses its
 // default tab); a foreign, local or unknown session is refused
 // as unknown, indistinguishable from a session that does not
@@ -385,8 +386,9 @@ type ShareFileResult struct {
 // once; execution serializes FIFO behind the host, so StartTask
 // returns a queued handle instead of a busy error. Each task is a
 // normal turn in one of the client's tabs: visible live,
-// persisted like any session, and governed by the same
-// /settings permission mode and deny rules as a local turn.
+// persisted like any session, run with full access (no
+// permission prompts, whatever /settings says for local turns)
+// and governed by the same deny rules as a local turn.
 type TaskHost interface {
 	// EnsureClient creates (or reuses) the client's default
 	// tab without stealing focus: an existing default is
@@ -449,17 +451,17 @@ type TaskHost interface {
 	// terminal task reports its state unchanged.
 	CancelTask(ctx context.Context, id string) (TaskStatus, bool, error)
 	// DirectTools lists the harness tools a client may call
-	// directly in full-control mode, derived from the agent's
-	// own declarations. Whether full control is on is the
-	// module's policy (its config and flags): the module only
-	// advertises and accepts these tools while it is on.
+	// directly, derived from the agent's own declarations.
+	// Any connected client may call them: the token is the
+	// only gate, and remote work runs with full access.
 	DirectTools() []DirectToolDef
 	// DirectTool runs one direct harness call for the client
 	// and waits for it: queued FIFO behind remote tasks and
 	// other direct calls, then executed exactly like a turn's
 	// tool call — visible live as a green tool row in the
-	// client's tab before it runs, under the /settings
-	// permission mode with deny rules winning, in gopencode's
+	// client's tab before it runs, with full access (no
+	// permission prompts, whatever /settings says for local
+	// turns) and deny rules winning, in gopencode's
 	// working directory. Cancelling ctx abandons a queued
 	// call and interrupts a running one. The agent does not
 	// see direct calls in its history (the row carries no
@@ -470,9 +472,8 @@ type TaskHost interface {
 	// for the client and waits for it: queued FIFO behind
 	// remote tasks and direct calls, then checked exactly
 	// like a direct call — visible live as a green tool row
-	// in the client's tab before it runs, under the /settings
-	// permission mode (its own "share_file" action, so ask
-	// mode opens the panel) with the read deny rules winning
+	// in the client's tab before it runs, with full access
+	// (no permission prompts) and the read deny rules winning
 	// for sensitive files (.env, private keys) even in full
 	// access. The path must resolve inside the working
 	// directory after symlinks, be a regular file, and fit

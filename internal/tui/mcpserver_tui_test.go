@@ -200,7 +200,7 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 		len(s.messages) == 0 || s.messages[0].OriginClient != "ChatGPT" || s.messages[0].OriginKind != "mcp" {
 		t.Fatalf("client tab/message origin not stamped: tab %q/%q messages %+v", s.OriginClient, s.OriginKind, s.messages)
 	}
-	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "MCP server · ChatGPT ·") || strings.Contains(strip, "task running") {
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "MCP server · FULL ACCESS · ChatGPT ·") || strings.Contains(strip, "task running") {
 		t.Fatalf("strip does not name the client action:\n%s", strip)
 	}
 	fake.releaseFirst()

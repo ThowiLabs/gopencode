@@ -96,7 +96,7 @@ func agentToolsForMode(mode string) []openai.Tool {
 
 // staticAgentToolsForMode is agentToolsForMode without the
 // dynamic MCP tools: read, shell (build only) and every
-// registered tool. The direct full-control tools derive from
+// registered tool. The direct tools derive from
 // this same list (module_host.go), so their names, descriptions
 // and schemas can never diverge from the agent's, and listing
 // them never triggers MCP discovery.

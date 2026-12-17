@@ -1261,14 +1261,18 @@ func (m *Model) sessionByID(id string) *Session {
 // The returned command waits for the first event; Update re-arms
 // it after every event until the turn ends.
 func (m *Model) startAgentLoop() tea.Cmd {
-	return m.startAgentLoopFor(m.cur())
+	return m.startAgentLoopFor(m.cur(), m.permMode)
 }
 
 // startAgentLoopFor starts a turn for the given session, which is
 // not necessarily the active one: a steered inbox turn
 // (deliverInbox in inbox.go) starts on the session that queued
 // it, even when the user switched tabs while its turn ran.
-func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
+// permMode is the turn's permission mode: the /settings mode
+// for a local turn, full access for a remote (module) turn —
+// the token, not a panel, is the remote gate, and the deny
+// rules win either way.
+func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	p, ok := m.providerForModel(s.model)
 	if !ok {
 		return nil
@@ -1321,12 +1325,13 @@ func (m *Model) startAgentLoopFor(s *Session) tea.Cmd {
 	// full policy (permission_policy.go): read-only tools never
 	// prompt, sensitive files and destructive shell are denied
 	// outright (even in full access), and anything else asks
-	// through the gate.
+	// through the gate — unless the turn runs full access, in
+	// which case nothing prompts.
 	gate := newPermissionGate()
 	m.agentPermGate[s.id] = gate
 	exec := m.agentTools
 	if exec == nil {
-		exec = newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
+		exec = newRealToolExecutor(m.cwd, makePolicyAsk(permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
 	}
 	client := m.clientForProvider(p, s.id)
 	// Rewind: this turn's checkpoint tracker (rewind.go). It is

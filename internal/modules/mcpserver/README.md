@@ -106,40 +106,31 @@ tab, another client's tab, or an invented id is refused as
 `unknown session`, indistinguishable from a tab that does not
 exist.
 
-## Full control (direct harness tools, opt-in)
+## Full access (direct harness tools)
 
-Off by default. Enable it permanently with
-`"fullControl": true` in `mcpServer`, or for one run with
-`/start-mcp --full-control` (the flag wins over the config;
-`--no-full-control` turns it off for the run). While on, the
-dialog and the status strip declare `FULL CONTROL`
+Not a setting: anyone with the URL and token has full access,
+always. The dialog and the status strip declare `FULL ACCESS`
 permanently, also in idle, and `get_status` reports
-`full_control`. Changing the mode requires clients to
-reconnect: `listChanged` is false, so a connected client
-keeps the tool list it fetched.
+`full_control: true`.
 
-With full control on, `tools/list` also carries the direct
-harness tools — `shell`, `read`, `write`, `edit`,
-`apply_patch`, `glob`, `grep`, `list`, `webfetch`,
-`websearch` — derived from the agent's own declarations (same
-names and schemas, plus an optional `session_id` naming one
-of the client's own tabs; omit it for the default tab). No
-`task`/`question`/`todowrite`/`skill`, no LSP, no dynamic MCP
-tools. With full control off they do not exist in the list
-and calling one is an `unknown tool` error.
+`tools/list` always carries the direct harness tools —
+`shell`, `read`, `write`, `edit`, `apply_patch`, `glob`,
+`grep`, `list`, `webfetch`, `websearch` — derived from the
+agent's own declarations (same names and schemas, plus an
+optional `session_id` naming one of the client's own tabs;
+omit it for the default tab). No `task`/`question`/`todowrite`/
+`skill`, no LSP, no dynamic MCP tools.
 
 A direct call is synchronous and runs in gopencode's working
-directory through exactly the executor and `/settings`
-permission policy of a turn's call: deny rules (`.env`,
-private keys, destructive shell) always win, ask mode opens
-the permission panel on screen and the call waits, full
-access never prompts, and a collision with another open
-prompt rejects honestly instead of hanging. Calls serialize
+directory through exactly the executor of a turn's call, with
+full access: no permission panel ever appears for remote work,
+whatever `/settings` says for local turns. Deny rules (`.env`,
+private keys, destructive shell) always win. Calls serialize
 FIFO with tasks — one remote action at a time — and are
 visible live: a green tool row in the client's tab before
 executing (spinner, then Detail/Patch/Files, persisted), the
 tab's green spinner, and the strip naming client and action
-(`MCP server · FULL CONTROL · ChatGPT · Running shell… ·
+(`MCP server · FULL ACCESS · ChatGPT · Running shell… ·
 <host>`), queued calls included. The session never fakes
 turn-running; idle after the call is static with no tick
 armed. A local message typed in that tab while a call runs
@@ -151,38 +142,31 @@ seconds, so long commands use `background: true`. The agent
 does not see direct calls in its history (the row has no tool
 call id), and direct edits are not covered by `/rewind`.
 
-Token plus full control is remote shell as the machine's
-user. The gates are exactly: the token, the explicit opt-in
-declared in dialog and strip, the `/settings` permission
-mode, the deny rules, total live visibility, the failed-auth
-rate limit and `/stop-mcp`. There is no sandbox and no
-directory allowlist.
+Token plus full access is remote shell as the machine's
+user. The gates are exactly: the token, the deny rules,
+total live visibility, the failed-auth rate limit and
+`/stop-mcp`. There is no sandbox and no directory allowlist.
 
-## share_file: temporary file/image links (full control)
+## share_file: temporary file/image links
 
-With full control on, `tools/list` also carries `share_file`
-(`{path, session_id?, expires_seconds?, max_uses?}`); with it
-off the tool does not exist and calling it is an unknown-tool
-error, like the direct tools. Reading a file out to the web
-is exfiltration, so it rides the same opt-in.
+`tools/list` always carries `share_file`
+(`{path, session_id?, expires_seconds?, max_uses?}`): it rides
+the same full access as the direct tools.
 
 The host takes the snapshot: path resolved against
 gopencode's working directory and confined to it after
 symlinks (traversal and symlink-outside refused), regular
 file, at most 25 MiB, sensitive files (`.env`, private keys,
 user read-deny rules) always refused by the same deny policy
-as the `read` tool. Then the `/settings` permission mode
-decides through its own `share_file` action — in ask mode
-the user approves the share on screen (the panel names the
-file; no "always" pattern is saved), in full access nobody
-is asked but deny still wins. The share queues FIFO with
-tasks and direct calls, is visible live as a green tool row
-in the client's tab (the strip names `ChatGPT · Sharing
-shot.png…`, queued shares included), and leaves a persisted
-green trace (`ChatGPT shared shot.png (link expires in
-15m).`). Only the client's own session is accepted (omit
-`session_id` for its default tab); foreign/local/unknown is
-`unknown session`. The agent does not see shares in its
+as the `read` tool. Then full access auto-accepts the share
+— remote work never prompts — with deny still winning. The
+share queues FIFO with tasks and direct calls, is visible
+live as a green tool row in the client's tab (the strip names
+`ChatGPT · Sharing shot.png…`, queued shares included), and
+leaves a persisted green trace (`ChatGPT shared shot.png (link
+expires in 15m).`). Only the client's own session is accepted
+(omit `session_id` for its default tab); foreign/local/unknown
+is `unknown session`. The agent does not see shares in its
 history.
 
 The link is `GET /files/{id}?token=…` on the same server and
@@ -205,9 +189,8 @@ without image magic is served as what it is),
 `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
 and `Content-Disposition: inline` for images, `attachment`
 otherwise. The URL serves the exact snapshot even if the
-file changes afterwards, and dies with the server, with the
-tunnel URL, or when full control is turned off (turning it
-back on does not resurrect links).
+file changes afterwards, and dies with the server or with
+the tunnel URL.
 
 For an image, the result carries all three forms at once: an
 MCP image block (`type: "image"`, base64 + mimeType,
@@ -253,10 +236,10 @@ dependency the tunnel needs.
 ## Files
 
 - `~/.gopencode/settings.json`, key `mcpServer` (non-secret):
-  `{"port": 8765, "idleSeconds": 60, "tunnel": true,
-  "fullControl": false}`. Port
+  `{"port": 8765, "idleSeconds": 60, "tunnel": true}`. Port
   `0` is ephemeral; a taken port falls back to ephemeral.
-  Absent file/key loads the defaults.
+  Absent file/key loads the defaults. An old `"fullControl"`
+  key is ignored.
 - `~/.gopencode/mcpserver.json` (mode 0600): the token and,
   later, OAuth state. Never paste this file.
 

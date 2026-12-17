@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -629,4 +631,73 @@ func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
 		t.Fatalf("running cancel trace = %+v, want the green system row last", last)
 	}
 	fake.releaseFirst()
+}
+
+func TestModuleRemoteTurnAskModeNeverPrompts(t *testing.T) {
+	// A remote turn runs with full access even when /settings
+	// says ask: the model calls read, shell and write, and the
+	// turn completes with no permission panel ever opening.
+	// (The local-turn half is TestStartAgentLoopUsesPolicyAsk:
+	// a local turn in ask mode still prompts for shell/write.)
+	srv := newFakeChatServer(t, turnScript(t)...)
+	m := testModelWithFakeProvider(t, srv.URL)
+	m.sessionStore = openTestPersistStore(t)
+	m.permMode = permAsk
+	if err := os.WriteFile(filepath.Join(m.cwd, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	ctx := context.Background()
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+	handle, err := hostCall(t, pump, &m, "remote task", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "Read a.txt, run echo hi, write out.txt"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPanel := false
+	m = pump.pumpUntil(t, m, "remote task done without a panel", func(m Model) bool {
+		if m.permission != nil {
+			sawPanel = true
+			return true
+		}
+		st, _ := host.TaskStatus(handle.ID)
+		return st.Terminal()
+	})
+	if sawPanel {
+		t.Fatal("a permission panel opened for a remote turn in ask mode; remote work never prompts")
+	}
+	st, _ := host.TaskStatus(handle.ID)
+	if st.State != module.TaskDone || !strings.Contains(st.Result, "Done — all three tools ran.") {
+		t.Fatalf("remote task = %+v, want done with the final text", st)
+	}
+	if data, err := os.ReadFile(filepath.Join(m.cwd, "out.txt")); err != nil || string(data) != "made by the model\n" {
+		t.Fatalf("out.txt = %q, %v, want the model's content", data, err)
+	}
+	// The turn's tool rows landed in the client's tab: three
+	// completed rows (the agent's own rows carry no origin —
+	// only the prompt and direct rows are origin-stamped),
+	// and the prompt itself is stamped ChatGPT.
+	tab := m.sessionByID(handle.SessionID)
+	tools := 0
+	promptOrigin := ""
+	for _, msg := range tab.messages {
+		if msg.Role == "user" {
+			promptOrigin = msg.OriginClient
+		}
+		if msg.Role == "tool" {
+			tools++
+			if msg.executing {
+				t.Fatalf("remote tool row = %+v, want completed row", msg)
+			}
+		}
+	}
+	if promptOrigin != "ChatGPT" {
+		t.Fatalf("remote prompt origin = %q, want ChatGPT", promptOrigin)
+	}
+	if tools != 3 {
+		t.Fatalf("remote tool rows = %d, want 3 (read/shell/write)", tools)
+	}
 }

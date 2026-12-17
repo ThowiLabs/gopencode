@@ -250,59 +250,52 @@ session. `set_model` validates against the known models
 (unknown id = error with the valid list) and changes only
 that session — never the user's selected/recent preferences;
 a running turn keeps its model, a queued task applies the
-new one when it starts. Full control is opt-in
-(`"fullControl": true` in `mcpServer`, or
-`/start-mcp --full-control` for one run; `--no-full-control`
-turns it off for the run): clients may then call
+new one when it starts. Full access is not a setting: anyone
+with the URL and token has it — clients may call
 `shell`/`read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/
 `list`/`webfetch`/`websearch` directly — the agent's own tool
 names and schemas, plus an optional `session_id` naming one
-of the client's tabs — instead of only queueing tasks. With
-full control off those tools do not appear in `tools/list`
-and calling one is an unknown-tool error; changing the mode
-requires clients to reconnect. While it is on, the dialog and
-the strip declare `FULL CONTROL` permanently, also in idle.
-A direct call runs in gopencode's working directory through
-the same executor and `/settings` permission policy as a
-turn's call (deny rules always win; in ask mode the user
-approves on screen, and a collision with another open prompt
-rejects honestly instead of hanging), serialized FIFO with
-tasks, visible live as a green tool row in the client's tab
-before it executes, with the strip naming client and action.
-Output and diffs carry the agent tools' truncation limits;
-long shell commands should use `background: true` because
-web clients cut a single call off. The agent does not see
-direct calls in its history, and direct edits are not covered
-by `/rewind`. Full control also adds `share_file`: the client
-shares one file from the working directory through a temporary
-download URL (`GET /files/{id}?token=…` on the same server, so
-it works through the public tunnel and on localhost) with its
-own per-file token — never the server token, so leaking a file
-URL gives only that snapshot. The URL serves a byte snapshot
-taken at share time (at most 25 MiB, regular file, path confined
-to the working directory after symlinks; sensitive files such
-as `.env` and private keys are always refused), expires by
-default after 15 minutes (argument bounded to 1 hour) and 5
-downloads (bounded to 100; every GET counts, ranges included),
-and dies with the server, the tunnel, or full control being
-turned off. Unknown, expired, exhausted and bad-token downloads
-are the same bare 404. Sharing runs visibly in the client's tab
-under the `/settings` permission mode (its own `share_file`
-action: in ask mode the user approves the share on screen),
-serialized FIFO with tasks and direct calls, and leaves a green
-trace naming the file and the link's expiry. For an image the
-client gets all three forms at once — an MCP image block
-(normalized to at most 1568 px per side and 1 MiB), the URL
-with the original bytes, and a text summary (name, dimensions,
-mime, size, expiry) — because web clients disagree on what they
-render; what a given web client actually shows its model is
-unverified until tested per client, while the URL always serves
-the file. Token plus full control is remote shell as the
-machine's user: the gates are the token, the opt-in, the
-permission mode, the deny rules, total visibility and
-`/stop-mcp` — there is no sandbox. Each task is a normal turn in the
-client's tab, in gopencode's working directory, under the
-`/settings` permission mode exactly like a local turn. Client activity is
+of the client's tabs — instead of only queueing tasks. The
+dialog and the strip declare `FULL ACCESS` permanently, also
+in idle. A direct call runs in gopencode's working directory
+through the same executor as a turn's call, with full access
+(no permission prompts, whatever `/settings` says for local
+turns; deny rules always win), serialized FIFO with tasks,
+visible live as a green tool row in the client's tab before it
+executes, with the strip naming client and action. Output and
+diffs carry the agent tools' truncation limits; long shell
+commands should use `background: true` because web clients cut
+a single call off. The agent does not see direct calls in its
+history, and direct edits are not covered by `/rewind`.
+`share_file` is part of the same access: the client shares one
+file from the working directory through a temporary download
+URL (`GET /files/{id}?token=…` on the same server, so it works
+through the public tunnel and on localhost) with its own
+per-file token — never the server token, so leaking a file URL
+gives only that snapshot. The URL serves a byte snapshot taken
+at share time (at most 25 MiB, regular file, path confined to
+the working directory after symlinks; sensitive files such as
+`.env` and private keys are always refused), expires by default
+after 15 minutes (argument bounded to 1 hour) and 5 downloads
+(bounded to 100; every GET counts, ranges included), and dies
+with the server or the tunnel. Unknown, expired, exhausted and
+bad-token downloads are the same bare 404. Sharing runs visibly
+in the client's tab with full access (no permission prompts;
+deny rules still win), serialized FIFO with tasks and direct
+calls, and leaves a green trace naming the file and the link's
+expiry. For an image the client gets all three forms at once —
+an MCP image block (normalized to at most 1568 px per side and
+1 MiB), the URL with the original bytes, and a text summary
+(name, dimensions, mime, size, expiry) — because web clients
+disagree on what they render; what a given web client actually
+shows its model is unverified until tested per client, while
+the URL always serves the file. Token plus full access is remote
+shell as the machine's user: the gates are the token, the deny
+rules, total visibility and `/stop-mcp` — there is no sandbox.
+Each task is a normal turn in the client's tab, in gopencode's
+working directory, with full access (no permission prompts,
+whatever `/settings` says for local turns; deny rules still
+apply). Client activity is
 fully visible, never a generic "task running": the client's
 messages render in its tab with a green bar and a
 `ChatGPT · MCP` label (white body; a local message typed in
@@ -327,7 +320,7 @@ marking and tab dot survive a relaunch; exports name it
 strip row goes static and no tick stays armed; the server
 keeps listening until stopped. Non-secret config lives in
 `settings.json` under `mcpServer` (`{"port": 8765,
-"idleSeconds": 60, "tunnel": true, "fullControl": false}`;
+"idleSeconds": 60, "tunnel": true}`;
 port 0 is ephemeral, a
 taken port falls back to ephemeral, `"tunnel": false` leaves
 the server reachable from this machine only); the token lives

@@ -1,9 +1,8 @@
 package tui
 
-// Tests for direct full-control calls (module_host.go): the
-// bounded tool surface derived from the agent declarations,
-// visible green rows, /settings permissions (deny wins, ask
-// opens the panel, collision rejects honestly), FIFO
+// Tests for direct calls (module_host.go): the bounded tool
+// surface derived from the agent declarations, visible green
+// rows, full access (deny wins, ask mode never prompts), FIFO
 // serialization with tasks, ownership, and idle rest. Real
 // executor in a temp working directory; fake model server only.
 
@@ -15,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
@@ -60,7 +57,7 @@ func TestDirectToolDefinitions(t *testing.T) {
 		if !strings.HasPrefix(def.Description, agent[def.Name].desc) {
 			t.Fatalf("%s description diverged from the agent's", def.Name)
 		}
-		if !strings.Contains(def.Description, "Direct call (full control)") {
+		if !strings.Contains(def.Description, "Direct call:") {
 			t.Fatalf("%s description lacks the direct note", def.Name)
 		}
 		var schema map[string]any
@@ -106,7 +103,7 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 	m.permMode = permFull
 	m.serverStatuses = map[string]module.ServerStatus{
 		"testserver": {
-			Running: true, FullControl: true, Address: "127.0.0.1:9999", Clients: 1,
+			Running: true, Address: "127.0.0.1:9999", Clients: 1,
 			IdleAfter: time.Minute, LastActivity: time.Now(),
 		},
 	}
@@ -160,11 +157,20 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 		t.Fatalf("shell result = %+v", shelled)
 	}
 
-	// Deny wins even in full access: .env never leaks.
+	// Deny wins even in full access: .env never leaks, and a
+	// destructive shell command is refused outright. (The
+	// built-in deny covers reads of sensitive files and
+	// destructive shell — exactly as for a local full-access
+	// turn; a write to .env is not denied by the default
+	// policy for local turns either.)
 	denied := call("direct read .env", "read", map[string]any{"path": ".env"})
 	if !denied.IsError || strings.Contains(denied.Text, "hunter2") ||
 		!strings.Contains(denied.Text, "permission denied") {
 		t.Fatalf(".env result = %+v, want a denial without the secret", denied)
+	}
+	deniedShell := call("direct rm -rf /", "shell", map[string]any{"command": "rm -rf /"})
+	if !deniedShell.IsError || !strings.Contains(deniedShell.Text, "permission denied") {
+		t.Fatalf("rm -rf / result = %+v, want a denial", deniedShell)
 	}
 
 	// Rows: green origin, completed, no toolCallID (the agent
@@ -189,8 +195,8 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 			t.Fatalf("direct row %s executing=%v detail=%q, want completed", msg.Title, msg.executing, msg.Detail)
 		}
 	}
-	if toolRows != 5 {
-		t.Fatalf("tool rows = %d, want 5 (write/read/list/shell/denied read)", toolRows)
+	if toolRows != 6 {
+		t.Fatalf("tool rows = %d, want 6 (write/read/list/shell/denied read/denied shell)", toolRows)
 	}
 	for _, msg := range m.agentHistory(tab) {
 		if msg.Role == "tool" {
@@ -207,8 +213,8 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 			storedTools++
 		}
 	}
-	if storedTools != 5 {
-		t.Fatalf("stored direct rows = %d, want 5 persisted", storedTools)
+	if storedTools != 6 {
+		t.Fatalf("stored direct rows = %d, want 6 persisted", storedTools)
 	}
 	// The rendered tab shows the green label over the rows.
 	m.active = indexOfSession(m, aDefault.ID)
@@ -265,15 +271,15 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 		}
 	}
 
-	// Idle rest: FULL CONTROL stays declared, no tick armed.
+	// Idle rest: FULL ACCESS stays declared, no tick armed.
 	status := m.serverStatuses["testserver"]
 	status.LastActivity = time.Now().Add(-2 * time.Minute)
 	m.serverStatuses["testserver"] = status
 	m.moduleHost.lastControlAt = time.Now().Add(-time.Minute)
 	rows := m.serverStatusRows()
-	if len(rows) != 1 || !strings.Contains(stripANSI(rows[0]), "FULL CONTROL") ||
+	if len(rows) != 1 || !strings.Contains(stripANSI(rows[0]), "FULL ACCESS") ||
 		!strings.Contains(stripANSI(rows[0]), "idle") {
-		t.Fatalf("idle row = %v, want FULL CONTROL declared while idle", rows)
+		t.Fatalf("idle row = %v, want FULL ACCESS declared while idle", rows)
 	}
 	if m.anyRunning() || m.serverNeedsTick() {
 		t.Fatal("idle after direct calls still arms a tick")
@@ -289,13 +295,13 @@ func indexOfSession(m Model, id string) int {
 	return 0
 }
 
-func TestModuleDirectAskApproveDenyCollide(t *testing.T) {
+func TestModuleDirectAskModeRunsWithoutPanel(t *testing.T) {
 	fake := newBlockingChatServer(t)
 	m := testModelWithFakeProvider(t, fake.URL)
 	m.permMode = permAsk
 	m.serverStatuses = map[string]module.ServerStatus{
 		"testserver": {
-			Running: true, FullControl: true, Address: "127.0.0.1:9999", Clients: 1,
+			Running: true, Address: "127.0.0.1:9999", Clients: 1,
 			IdleAfter: time.Minute, LastActivity: time.Now(),
 		},
 	}
@@ -311,84 +317,55 @@ func TestModuleDirectAskApproveDenyCollide(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A direct shell call in ask mode runs straight through:
+	// no permission panel ever appears, the row is executing
+	// and green before it finishes, the strip names client +
+	// action, and the command's output comes back.
 	type outcome struct {
 		result module.DirectToolResult
 		err    error
 	}
-	start := func(command string) chan outcome {
-		ch := make(chan outcome, 1)
-		go func() {
-			result, err := host.DirectTool(ctx, module.DirectToolRequest{
-				Client: clientA, Name: "shell",
-				Args: directArgs(t, map[string]any{"command": command}),
-			})
-			ch <- outcome{result, err}
-		}()
-		return ch
+	ch := make(chan outcome, 1)
+	go func() {
+		result, err := host.DirectTool(ctx, module.DirectToolRequest{
+			Client: clientA, Name: "shell",
+			Args: directArgs(t, map[string]any{"command": "echo approved-direct"}),
+		})
+		ch <- outcome{result, err}
+	}()
+	sawPanel := false
+	var out outcome
+	m = pump.pumpUntil(t, m, "direct done without a panel", func(m Model) bool {
+		if m.permission != nil {
+			sawPanel = true
+			return true
+		}
+		select {
+		case out = <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	if sawPanel {
+		t.Fatal("a permission panel opened for a direct call in ask mode; remote work never prompts")
 	}
-
-	// Approve: the panel opens, the row is executing and green
-	// before approval, the strip names client + action.
-	ch := start("echo approved-direct")
-	m = pump.pumpUntil(t, m, "permission panel", func(m Model) bool { return m.permission != nil })
+	if out.err != nil || out.result.IsError || !strings.Contains(out.result.Text, "approved-direct") {
+		t.Fatalf("direct in ask mode = %+v, %v", out.result, out.err)
+	}
 	tab := m.sessionByID(aDefault.ID)
 	row := lastTrace(tab)
-	if row.Role != "tool" || !row.executing || row.OriginClient != "ChatGPT" {
-		t.Fatalf("row while asking = %+v, want executing green tool row", row)
+	if row.Role != "tool" || row.executing || row.OriginClient != "ChatGPT" {
+		t.Fatalf("row after call = %+v, want completed green tool row", row)
 	}
-	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL CONTROL") ||
-		!strings.Contains(strip, "ChatGPT") || !strings.Contains(strip, "Running shell") {
-		t.Fatalf("strip while asking = %q, want FULL CONTROL + client + action", strip)
-	}
-	if glyph, green, show := m.tabIndicator(*tab); !show || !green || glyph == "●" {
-		t.Fatalf("tab indicator while asking = %q green=%v show=%v, want green spinner", glyph, green, show)
-	}
-	var out outcome
-	m = pump.pumpUntil(t, press(t, m, tea.KeyEnter), "approved direct done", func(Model) bool {
-		select {
-		case out = <-ch:
-			return true
-		default:
-			return false
-		}
-	})
-	if out.err != nil || out.result.IsError || !strings.Contains(out.result.Text, "approved-direct") {
-		t.Fatalf("approved direct = %+v, %v", out.result, out.err)
+	// The strip still declares FULL ACCESS after the call (the
+	// client is only named while an action runs; the FIFO
+	// test covers the queued naming).
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL ACCESS") {
+		t.Fatalf("strip = %q, want FULL ACCESS", strip)
 	}
 	if m.permission != nil || m.anyRunning() {
-		t.Fatal("panel or ticks left armed after approval")
-	}
-
-	// Deny: Esc rejects, the command never runs.
-	ch = start("echo denied-direct > denied.txt")
-	m = pump.pumpUntil(t, m, "permission panel again", func(m Model) bool { return m.permission != nil })
-	m = pump.pumpUntil(t, press(t, m, tea.KeyEscape), "denied direct done", func(Model) bool {
-		select {
-		case out = <-ch:
-			return true
-		default:
-			return false
-		}
-	})
-	if out.err != nil || !out.result.IsError || !strings.Contains(out.result.Text, "declined") {
-		t.Fatalf("denied direct = %+v, %v, want declined error result", out.result, out.err)
-	}
-	if _, err := os.Stat(filepath.Join(m.cwd, "denied.txt")); !os.IsNotExist(err) {
-		t.Fatal("denied direct command ran anyway")
-	}
-
-	// Collision: a panel already open rejects the direct ask
-	// honestly instead of hanging.
-	m.permission = newPermissionRequest("shell", "local command", nil)
-	result, err := hostCall(t, pump, &m, "colliding direct", func() (module.DirectToolResult, error) {
-		return host.DirectTool(ctx, module.DirectToolRequest{
-			Client: clientA, Name: "shell",
-			Args: directArgs(t, map[string]any{"command": "echo collide"}),
-		})
-	})
-	m.permission = nil
-	if err != nil || !result.IsError || !strings.Contains(result.Text, "another permission prompt is already open") {
-		t.Fatalf("colliding direct = %+v, %v, want honest rejection", result, err)
+		t.Fatal("panel or ticks left armed after the direct call")
 	}
 }
 
@@ -398,7 +375,7 @@ func TestModuleDirectFIFOWithTasks(t *testing.T) {
 	m.permMode = permFull
 	m.serverStatuses = map[string]module.ServerStatus{
 		"testserver": {
-			Running: true, FullControl: true, Address: "127.0.0.1:9999", Clients: 1,
+			Running: true, Address: "127.0.0.1:9999", Clients: 1,
 			IdleAfter: time.Minute, LastActivity: time.Now(),
 		},
 	}
@@ -453,7 +430,7 @@ func TestModuleDirectFIFOWithTasks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.cwd, "fifo.txt")); !os.IsNotExist(err) {
 		t.Fatal("queued direct call ran before the blocking task finished")
 	}
-	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL CONTROL") ||
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL ACCESS") ||
 		!strings.Contains(strip, "queued: write: fifo.txt") {
 		t.Fatalf("strip does not name the queued direct call: %q", strip)
 	}

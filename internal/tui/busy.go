@@ -87,7 +87,7 @@ func (m Model) liveActivityRow() bool {
 
 // anyRunning reports whether any session is running (a tab spinner
 // or a status strip is showing somewhere), or a direct
-// full-control call is executing (its remote-activity state arms
+// call is executing (its remote-activity state arms
 // the same spinner/second ticks, only while the call lives; the
 // session itself never fakes turn-running).
 func (m Model) anyRunning() bool {

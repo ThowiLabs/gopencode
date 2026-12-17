@@ -108,7 +108,7 @@ type Message struct {
 	// model — the prompt arrives as a plain user message.
 	OriginClient string
 	OriginKind   string
-	// directID marks a tool row a client's direct full-control
+	// directID marks a tool row a client's direct
 	// call created (module_host.go): it finds the row again
 	// when the call finishes, wherever the transcript moved
 	// meanwhile. The row deliberately has no toolCallID, so
@@ -974,7 +974,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// it stops re-arming once the row is idle.
 		return m, m.handleModuleServerTick(msg.gen)
 	case moduleDirectDoneMsg:
-		// A direct full-control call finished (module_host.go):
+		// A direct call finished (module_host.go):
 		// complete its green tool row, persist, answer the
 		// client and start the next queued remote action.
 		return m, m.handleModuleDirectDone(msg)
@@ -1050,11 +1050,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// wait timed out: the command exits, nothing to do.
 		return m, nil
 	case permissionAskMsg:
-		// One tool call of a running turn (or a direct
-		// full-control call) is waiting for the user's
-		// permission (stage 2 step 2): open the permission dock
-		// panel for it and keep listening for the next ask. A
-		// panel is already open (a local ask and a remote one
+		// One tool call of a running turn is waiting for the
+		// user's permission (stage 2 step 2): open the
+		// permission dock panel for it and keep listening for
+		// the next ask. (Remote calls never ask: they run full
+		// access.) A panel is already open (two local asks
 		// colliding): reject this one with the honest reason so
 		// the tool does not hang and the caller can retry, and
 		// keep listening.
@@ -2174,7 +2174,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// sent: it goes to the session's inbox (opencode's steer
 	// queue, inbox.go) and is delivered as a new turn when the
 	// running one ends — the text leaves the composer instead of
-	// sitting in it. A direct full-control call executing in
+	// sitting in it. A direct call executing in
 	// this tab queues the same way (the session does not fake
 	// turn-running, but a local turn must not run concurrently
 	// with the call in the same tab). Slash commands still
@@ -2634,7 +2634,7 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		}
 		return m.renderThinkingGroup([]Message{msg}, width)
 	case "tool":
-		// A direct full-control call's row carries the client's
+		// A direct call's row carries the client's
 		// green origin label above the tool row itself, like its
 		// messages: the same row the agent's call would show,
 		// visibly not the agent's.
@@ -3180,7 +3180,7 @@ func (m Model) statusStrip() []string {
 	// static once idle. With no server running the strip is
 	// byte-identical to ocd's.
 	serverRows := m.serverStatusRows()
-	// A direct full-control call executing in the shown tab
+	// A direct call executing in the shown tab
 	// gets the busy strip too (phase phrase, shell detail,
 	// elapsed), without an interrupt hint — there is no turn
 	// for esc to interrupt; the server row below names the

@@ -1,22 +1,23 @@
 package mcpserver
 
-// Tests for share_file and GET /files/{id}: the tool exists
-// only in full control, the link serves the exact snapshot
-// bytes with the declared headers, bad/expired/exhausted
-// tokens are the same bare 404, uses decrement, an image
-// returns block + URL + summary, a non-image URL + summary,
-// and another client's session is unknown. The host is the
-// fake (ownership + snapshot read); path confinement, deny
-// rules and the permission panel are tested against the real
+// Tests for share_file and GET /files/{id}: the link serves the
+// exact snapshot bytes with the declared headers, bad/expired/
+// exhausted tokens are the same bare 404, uses decrement, an
+// image returns block + URL + summary, a non-image URL +
+// summary, and another client's session is unknown. The host is
+// the fake (ownership + snapshot read); path confinement, deny
+// rules and the full-access policy are tested against the real
 // host in the TUI package.
 
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,7 +58,7 @@ func getFile(t *testing.T, url string) (*http.Response, []byte) {
 }
 
 func TestShareFileImageTripleAndDownload(t *testing.T) {
-	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":true}}`)
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	dir := t.TempDir()
 	host.shareDir = dir
 	pngBytes := testPNG(t, 64, 48)
@@ -147,7 +148,7 @@ func TestShareFileImageTripleAndDownload(t *testing.T) {
 }
 
 func TestShareFileNonImageAndBadTokens(t *testing.T) {
-	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":true}}`)
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	dir := t.TempDir()
 	host.shareDir = dir
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hello share\n"), 0o644); err != nil {
@@ -234,8 +235,8 @@ func TestShareFileNonImageAndBadTokens(t *testing.T) {
 	}
 }
 
-func TestShareFileExpiryAndFullControlOffRevokes(t *testing.T) {
-	mod, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":true}}`)
+func TestShareFileExpiryAndServerStopRevokes(t *testing.T) {
+	mod, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	dir := t.TempDir()
 	host.shareDir = dir
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644); err != nil {
@@ -259,26 +260,35 @@ func TestShareFileExpiryAndFullControlOffRevokes(t *testing.T) {
 		t.Fatalf("expired GET = %d %q, want bare 404", resp.StatusCode, data)
 	}
 
-	// A fresh link dies when full control is turned off, and
-	// stays dead when it comes back on.
+	// A fresh link dies when the server stops, and stays dead
+	// when it starts again on the same port (the registry
+	// lives and dies with the run; a restart does not
+	// resurrect links).
 	url = toolJSON(t, a.tool("share_file", map[string]any{"path": "a.txt"}))["url"].(string)
 	if resp, _ := getFile(t, url); resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET before off = %d", resp.StatusCode)
+		t.Fatalf("GET before stop = %d", resp.StatusCode)
+	}
+	if err := mod.Stop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	mod.mu.Lock()
 	opts := mod.opts
 	mod.mu.Unlock()
-	if _, err := mod.RunCommand(t.Context(), host, opts, "start-mcp", []string{"--no-full-control"}); err != nil {
+	// Restart on the same loopback port, so the old link can
+	// be re-requested: it must 404 against the fresh registry.
+	_, port, err := net.SplitHostPort(info.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.ConfigDir, "settings.json"),
+		[]byte(fmt.Sprintf(`{"mcpServer":{"port":%s,"idleSeconds":60,"tunnel":false}}`, port)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.RunCommand(t.Context(), host, opts, "start-mcp", nil); err != nil {
 		t.Fatal(err)
 	}
 	if resp, _ := getFile(t, url); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET after --no-full-control = %d, want 404", resp.StatusCode)
-	}
-	if _, err := mod.RunCommand(t.Context(), host, opts, "start-mcp", []string{"--full-control"}); err != nil {
-		t.Fatal(err)
-	}
-	if resp, _ := getFile(t, url); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET after full control back on = %d, want 404 (revoked, not suspended)", resp.StatusCode)
+		t.Fatalf("GET after restart = %d, want 404 (revoked, not suspended)", resp.StatusCode)
 	}
 }
 

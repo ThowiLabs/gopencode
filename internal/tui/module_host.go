@@ -43,9 +43,11 @@ import (
 // turns at once could steal each other's prompt — but start_task
 // never fails busy: it queues. A remote turn is an ordinary turn
 // in that tab (startAgentLoopFor), so it is visible live,
-// persists like any session, and obeys the /settings permission
-// mode and deny rules exactly like a local turn. Nothing here
-// invents a server permission mode.
+// persists like any session, and runs with full access — no
+// permission panel ever appears for remote work, whatever
+// /settings says for local turns; the token is the only gate.
+// The deny rules still win, exactly like a local full-access
+// turn. Nothing here invents a server permission mode.
 //
 // Visibility is total, never a generic "task running": the
 // client's tab and messages carry its origin (name snapshot +
@@ -62,31 +64,31 @@ import (
 // origin is display-only and persists with the session; deleting a server
 // module leaves it inert (no client ever stamps it again).
 //
-// Full control (a server module's opt-in, declared in its dialog
-// and strip) lets a client call a bounded set of harness tools
-// directly. The host machinery stays generic: a direct call is
-// queued FIFO with remote tasks (one remote action at a time),
-// then run through exactly the executor construction a turn
-// uses — newRealToolExecutor with makePolicyAsk over the
-// /settings mode, the call's own permission gate armed with
-// waitPermAskCmd — so deny rules win and an ask opens the panel
-// on screen. Its green tool row is in the client's tab before
-// it executes, the strip names client and action while it runs,
-// and the session never fakes turn-running: a remote-activity
-// state arms the spinner/second ticks only while the call
-// lives. The row has no toolCallID, so the agent never sees
-// direct calls in its history, and direct edits are not
-// covered by /rewind (no turn, no checkpoint).
+// Full access is not a setting: anyone with the URL and token
+// may call a bounded set of harness tools directly. The host
+// machinery stays generic: a direct call is queued FIFO with
+// remote tasks (one remote action at a time), then run through
+// exactly the executor construction a turn uses —
+// newRealToolExecutor with makePolicyAsk over full access, the
+// call's own permission gate armed with waitPermAskCmd (never
+// consulted: deny rules win, nothing else prompts) — so deny
+// rules win and no panel ever opens. Its green tool row is in
+// the client's tab before it executes, the strip names client
+// and action while it runs, and the session never fakes
+// turn-running: a remote-activity state arms the spinner/second
+// ticks only while the call lives. The row has no toolCallID, so
+// the agent never sees direct calls in its history, and direct
+// edits are not covered by /rewind (no turn, no checkpoint).
 //
 // Sharing a file out (ShareFile) rides the same FIFO and the
 // same green-row machinery as a direct call — it is one more
 // remote action, named on the strip while it runs — but its
 // executor is the snapshot in module_share.go: path confined
 // to the working directory after symlinks, the read deny
-// rules for sensitive files, then the /settings mode through
-// its own "share_file" permission action. The temporary link
-// itself (registry, per-file token, expiry) is the module's;
-// the host only hands it the snapshot bytes.
+// rules for sensitive files, then full access through its own
+// "share_file" action (deny wins, nothing prompts). The
+// temporary link itself (registry, per-file token, expiry) is
+// the module's; the host only hands it the snapshot bytes.
 
 // dialogModuleCommand is the module-command result dialog (the
 // /start-mcp URL dialog and the /modules status view): a
@@ -124,7 +126,7 @@ type moduleTaskRecord struct {
 	seq int64
 }
 
-// moduleDirectRecord is one direct full-control call. It is
+// moduleDirectRecord is one direct call. It is
 // created on the update loop when the host accepts the call,
 // queued FIFO with remote tasks, and executed on its own
 // goroutine once it reaches the head; reply (buffered) carries
@@ -219,7 +221,7 @@ type moduleHostState struct {
 
 	queue    []string // task ids, FIFO; head may wait on a local turn
 	activeID string   // the running remote task, "" when none
-	// Direct full-control calls queue beside tasks in the same
+	// Direct calls queue beside tasks in the same
 	// FIFO (seq orders the two heads; one remote action runs
 	// at a time, so activeID and activeDirect are never both
 	// set). nextSeq mints the arrival order.
@@ -1001,10 +1003,10 @@ func (m *Model) appendCancelTrace(s *Session, st module.TaskStatus, queued bool)
 // and no tick is armed. While clients act, the row names the
 // client and its current action ("MCP server · ChatGPT ·
 // Running shell… · <host>", queued actions included) instead of
-// a generic task count. Full control is declared permanently
-// ("MCP server · FULL CONTROL · …"), in activity and in idle
-// alike: it is never a silent state. The token URL is never
-// shown here.
+// a generic task count. Full access is declared permanently
+// ("MCP server · FULL ACCESS · …"), in activity and in idle
+// alike: anyone with the URL has it, and it is never a silent
+// state. The token URL is never shown here.
 func (m Model) serverStatusRows() []string {
 	if len(m.serverStatuses) == 0 {
 		return nil
@@ -1037,9 +1039,7 @@ func (m Model) serverStatusRows() []string {
 		var parts []string
 		if activity := m.moduleActivityParts(); len(activity) > 0 {
 			parts = append(parts, name)
-			if st.FullControl {
-				parts = append(parts, "FULL CONTROL")
-			}
+			parts = append(parts, "FULL ACCESS")
 			parts = append(parts, activity...)
 			if addr != "" {
 				parts = append(parts, addr)
@@ -1049,9 +1049,7 @@ func (m Model) serverStatusRows() []string {
 			continue
 		}
 		parts = append(parts, name+" running")
-		if st.FullControl {
-			parts = append(parts, "FULL CONTROL")
-		}
+		parts = append(parts, "FULL ACCESS")
 		switch {
 		case st.Idle:
 			parts = append(parts, "idle")
@@ -1228,8 +1226,8 @@ func (m *Model) openModuleStatusDialog(id string) {
 	default:
 		lines = append(lines, "State: running")
 	}
-	if st.Running && st.FullControl {
-		lines = append(lines, "FULL CONTROL: connected clients can call harness tools directly.")
+	if st.Running {
+		lines = append(lines, "FULL ACCESS: anyone with the URL and token can call harness tools directly and queue tasks — no permission prompts; deny rules still apply.")
 	}
 	if st.Running {
 		showURL, showTokenURL := st.URL, st.TokenURL
@@ -2145,7 +2143,7 @@ func (m *Model) tryStartNextModuleAction() tea.Cmd {
 		m.markClientActivity(s)
 		m.persistSession(s)
 		m.persistOpenTabs()
-		cmd := m.startAgentLoopFor(s)
+		cmd := m.startAgentLoopFor(s, permFull)
 		if cmd == nil {
 			// The provider vanished between the check and the
 			// start: fail the task, do not echo like submit.
@@ -2164,7 +2162,7 @@ func (m *Model) tryStartNextModuleAction() tea.Cmd {
 	return nil
 }
 
-// --- direct full-control calls ----------------------------------------------
+// --- direct calls ---------------------------------------------------------
 
 // directToolHints is the bounded direct-call surface: exactly
 // these harness tools, no task/question/todowrite/skill, no LSP
@@ -2206,10 +2204,9 @@ func directToolDefinitions() []module.DirectToolDef {
 			continue
 		}
 		desc := tool.Function.Description +
-			"\n\nDirect call (full control): runs at once in gopencode's working directory, " +
-			"visibly in your tab in the user's terminal, under their /settings permission mode " +
-			"exactly like the agent's own call (deny rules always win; in ask mode the user may " +
-			"have to approve it on screen). Direct calls queue FIFO with tasks, one remote action " +
+			"\n\nDirect call: runs at once in gopencode's working directory, " +
+			"visibly in your tab in the user's terminal, with full access " +
+			"(no permission prompts; deny rules always win). Direct calls queue FIFO with tasks, one remote action " +
 			"at a time. Pass session_id to run it in a specific tab of yours (list_sessions marks " +
 			"yours:true); omit it for your default tab. The agent does not see direct calls in its " +
 			"history, and direct edits are not covered by /rewind."
@@ -2464,9 +2461,10 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	m.persistOpenTabs()
 	m.touchServerActivity()
 	// The executor is built exactly as startAgentLoopFor builds
-	// a turn's: the /settings permission mode through
-	// makePolicyAsk with this call's own gate, deny rules
-	// winning, the shared background registry so a background
+	// a turn's, but with full access: remote work never
+	// prompts, whatever /settings says for local turns — the
+	// call's own gate is armed below (never consulted; deny
+	// rules win), the shared background registry so a background
 	// shell job's notice lands in this tab. No rewind tracker:
 	// direct edits are not covered by /rewind. No client/model:
 	// the bounded set has no tool that calls the model back.
@@ -2475,10 +2473,10 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	ctx, cancel := context.WithCancel(rec.ctx)
 	rec.cancel = cancel
 	if rec.share != nil {
-		// The share executor: snapshot under the same
-		// /settings policy (module_share.go), with this
-		// call's gate armed below like a direct call's.
-		cwd, permMode, sessionID, shareReq := m.cwd, m.permMode, s.id, *rec.share
+		// The share executor: snapshot under full access
+		// (module_share.go), with this call's gate armed
+		// below like a direct call's.
+		cwd, permMode, sessionID, shareReq := m.cwd, permFull, s.id, *rec.share
 		rules := loadPermissionRuleset()
 		go func() {
 			result, err := shareSnapshot(ctx, cwd, permMode, gate, sessionID, rules, shareReq)
@@ -2492,7 +2490,7 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 			state.directDone <- msg
 		}()
 	} else {
-		exec := newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
+		exec := newRealToolExecutor(m.cwd, makePolicyAsk(permFull, m.cwd, gate, s.id, loadPermissionRuleset()))
 		exec.setSession(s.id)
 		if m.bgJobs == nil {
 			m.bgJobs = newBackgroundRegistry()
@@ -2508,9 +2506,11 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 		}()
 	}
 	m.resize()
-	// waitPermAskCmd arms the gate watcher: without it an ask
-	// would hang, since only startAgentLoopFor arms one for a
-	// turn. The spinner/second ticks animate the row, tab and
+	// waitPermAskCmd arms the gate watcher: without it a turn's
+	// ask would hang, since only startAgentLoopFor arms one for
+	// a turn. Remote calls never ask (full access), but the
+	// gate still closes with the call, so the watcher exits
+	// with it. The spinner/second ticks animate the row, tab and
 	// strip while the call lives and stop re-arming after it
 	// (anyRunning reads the remote-activity state).
 	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitPermAskCmd(gate), waitDirectDoneCmd(state.directDone)), false

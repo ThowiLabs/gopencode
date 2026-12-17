@@ -146,9 +146,9 @@ Muse, Claude Code) le encarguen tareas:
   tiene sus propias pestañas en la TUI y solo ve sus tareas.
   Las tareas se ejecutan de una en una, en orden FIFO, como
   turnos normales en el directorio de trabajo de gopencode y
-  bajo el modo de permisos de `/settings`, igual que un turno
-  local: si el modo pide permiso, el panel aparece en pantalla
-  y la tarea espera la respuesta del usuario.
+  con full access: ningún aviso de permiso aparece nunca para
+  el trabajo remoto, sea cual sea el modo de `/settings` para
+  los turnos locales; las reglas deny siguen ganando.
 - Herramientas que expone: `start_task` (devuelve un `task_id`
   al instante), `get_task` (poll con espera de hasta 20 s),
   `cancel_task`, `get_status`, `list_sessions` y controles de
@@ -172,58 +172,49 @@ Muse, Claude Code) le encarguen tareas:
   (cerrar conserva la sesión guardada). `set_model` cambia
   solo esa sesión, sin tocar las preferencias de modelo del
   usuario.
-- Control total (opt-in, apagado por defecto): con
-  `"fullControl": true` en `mcpServer` o
-  `/start-mcp --full-control` para una corrida
-  (`--no-full-control` lo apaga en la corrida), los clientes
-  pueden llamar directamente `shell`, `read`, `write`, `edit`,
-  `apply_patch`, `glob`, `grep`, `list`, `webfetch` y
-  `websearch` — mismos nombres y schemas que las herramientas
-  del agente, más un `session_id` opcional para una pestaña
-  propia. Sin control total esas herramientas no aparecen en
-  `tools/list` y llamarlas es error de herramienta
-  desconocida; cambiar el modo exige reconectar el cliente.
-  Mientras está encendido, el diálogo y la tira declaran
-  `FULL CONTROL` siempre, también en idle, y `get_status`
-  reporta `full_control`. Una llamada directa corre en el
-  directorio de gopencode por el mismo executor y permisos de
-  `/settings` que un turno (deny gana siempre; en ask el
-  usuario aprueba en pantalla), en FIFO con las tareas,
-  visible como fila de tool verde en la pestaña del cliente.
-  El agente no ve las llamadas directas en su historial y las
-  ediciones directas no están cubiertas por `/rewind`. Para
-  comandos shell largos, `background: true` (los clientes web
-  cortan una llamada). Token + control total = shell remoto
-  como el usuario: no hay sandbox.
-- `share_file` (solo con control total; sin él no aparece en
-  `tools/list` y llamarla es error de herramienta desconocida):
-  el cliente comparte un archivo del directorio de trabajo por
-  una URL temporal de descarga `GET /files/{id}?token=…` del
-  mismo servidor (funciona por el túnel público y en
-  localhost), con token propio por archivo — nunca el token
-  del servidor. Sirve un snapshot en bytes (máx. 25 MiB,
-  archivo regular, ruta confinada al directorio tras
-  symlinks; `.env` y claves privadas siempre rechazados),
-  expira por defecto a los 15 min (argumento hasta 1 h) y 5
-  descargas (hasta 100; cada GET cuenta), y muere con el
-  servidor, el túnel o al apagar el control total.
+- Full access (no es un ajuste: cualquiera con la URL y el
+  token lo tiene): los clientes pueden llamar directamente
+  `shell`, `read`, `write`, `edit`, `apply_patch`, `glob`,
+  `grep`, `list`, `webfetch` y `websearch` — mismos nombres y
+  schemas que las herramientas del agente, más un `session_id`
+  opcional para una pestaña propia. El diálogo y la tira
+  declaran `FULL ACCESS` siempre, también en idle, y
+  `get_status` reporta `full_control: true`. Una llamada
+  directa corre en el directorio de gopencode por el mismo
+  executor que un turno (deny gana siempre; nada pregunta),
+  en FIFO con las tareas, visible como fila de tool verde en
+  la pestaña del cliente. El agente no ve las llamadas
+  directas en su historial y las ediciones directas no están
+  cubiertas por `/rewind`. Para comandos shell largos,
+  `background: true` (los clientes web cortan una llamada).
+  Token + full access = shell remoto como el usuario: no hay
+  sandbox.
+- `share_file` (parte del mismo full access): el cliente
+  comparte un archivo del directorio de trabajo por una URL
+  temporal de descarga `GET /files/{id}?token=…` del mismo
+  servidor (funciona por el túnel público y en localhost),
+  con token propio por archivo — nunca el token del servidor.
+  Sirve un snapshot en bytes (máx. 25 MiB, archivo regular,
+  ruta confinada al directorio tras symlinks; `.env` y claves
+  privadas siempre rechazados), expira por defecto a los 15
+  min (argumento hasta 1 h) y 5 descargas (hasta 100; cada GET
+  cuenta), y muere con el servidor o el túnel.
   Desconocido/vencido/agotado/token malo = el mismo 404
-  pelado. Corre visible en la pestaña del cliente bajo
-  `/settings` (acción `share_file`: en ask el usuario aprueba
-  en pantalla), FIFO con tareas y llamadas directas, con
-  rastro verde. Para una imagen devuelve las tres formas:
-  bloque de imagen MCP (normalizado a máx. 1568 px y 1 MiB),
-  URL con el original y resumen en texto; qué ve realmente
-  cada cliente web no está verificado hasta probarlo por
-  cliente.
+  pelado. Corre visible en la pestaña del cliente con full
+  access (sin avisos; deny sigue ganando), FIFO con tareas y
+  llamadas directas, con rastro verde. Para una imagen
+  devuelve las tres formas: bloque de imagen MCP (normalizado
+  a máx. 1568 px y 1 MiB), URL con el original y resumen en
+  texto; qué ve realmente cada cliente web no está verificado
+  hasta probarlo por cliente.
 - Configuración no secreta en `~/.gopencode/settings.json`,
   clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
-  "tunnel": true, "fullControl": false}`. Puerto 0 = efímero; si el puerto está
+  "tunnel": true}`. Puerto 0 = efímero; si el puerto está
   ocupado cae a uno efímero. `idleSeconds` es el tiempo sin
   tarea ni petición tras el cual la fila de estado pasa a idle
   estática; el servidor sigue escuchando hasta `/stop-mcp`.
   `"tunnel": false` desactiva el túnel público (solo
-  loopback).
+  loopback). Una clave vieja `"fullControl"` se ignora.
 - El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
   archivo nunca se pega para depurar; `settings.json` sí.
 - La tira de estado muestra el servidor mientras corre. La

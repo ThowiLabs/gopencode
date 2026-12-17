@@ -25,20 +25,18 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
-// share_file and the temporary download endpoint (full
-// control only, like the direct tools: with it off the tool
-// does not exist in tools/list and calling it is an
-// unknown-tool error). Reading a file out to the web is
-// exfiltration, so it rides the same opt-in; the host takes
-// the snapshot under the /settings permission policy (its own
-// "share_file" action, read deny rules for sensitive files,
-// path confined to the working directory), serialized FIFO
-// with tasks and direct calls and visible live in the
-// client's tab. This file owns only the link: an in-memory
-// registry id -> {snapshot bytes, mime, expiry, uses left,
-// owner}, served at GET /files/{id}?token=… on the same mux,
-// so it works through the public tunnel URL and on localhost
-// alike, under the same Host guard.
+// share_file and the temporary download endpoint (part of
+// the same full access as the direct tools). Reading a file
+// out to the web is exfiltration, so the host takes the
+// snapshot under full access (its own "share_file" action,
+// read deny rules for sensitive files, path confined to the
+// working directory), serialized FIFO with tasks and direct
+// calls and visible live in the client's tab. This file owns
+// only the link: an in-memory registry id -> {snapshot bytes,
+// mime, expiry, uses left, owner}, served at GET
+// /files/{id}?token=… on the same mux, so it works through
+// the public tunnel URL and on localhost alike, under the same
+// Host guard.
 //
 // The token is per file (32 random bytes, like the ids),
 // never the server token: leaking a file URL gives that one
@@ -176,27 +174,17 @@ func (r *fileRegistry) take(id, token string) (*sharedFile, bool) {
 	return &out, true
 }
 
-// clear drops every live link (full control turned off: the
-// links it minted die with it).
-func (r *fileRegistry) clear() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.files = map[string]*sharedFile{}
-}
-
 // handleFile serves GET /files/{id}?token=…: the same Host
 // guard as /mcp (loopback or the current tunnel host), then
 // the registry. Every miss is the same bare 404 — no body, no
-// hint which part was wrong. With full control off no link
-// resolves either (turning it off cleared the registry; this
-// is the belt to that braces).
+// hint which part was wrong.
 func (s *server) handleFile(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackHost(r.Host) && r.Host != s.tunnelHost() {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}
 	id := strings.TrimPrefix(r.URL.Path, "/files/")
-	if r.Method != http.MethodGet || id == "" || strings.Contains(id, "/") || !s.isFullControl() {
+	if r.Method != http.MethodGet || id == "" || strings.Contains(id, "/") {
 		writeFileNotFound(w)
 		return
 	}
@@ -279,21 +267,20 @@ func (s *server) fileURLs(id, token string) (url, localURL, publicURL string) {
 	return localURL, localURL, ""
 }
 
-// shareFileTool is the share_file entry of tools/list, present
-// only while full control is on (toolDefinitions).
+// shareFileTool is the share_file entry of tools/list, always
+// present for a connected client (toolDefinitions).
 func shareFileTool() mcpproto.Tool {
 	return mcpproto.Tool{
 		Name:  "share_file",
-		Title: "Share a file (full control)",
+		Title: "Share a file",
 		Description: "Share one file from gopencode's working directory through a temporary download URL " +
 			"with its own token, served by this server (through the public tunnel when it is up, and on " +
 			"localhost). The URL serves a snapshot taken now, even if the file changes later; it expires " +
 			"(default 15 minutes, max 1 hour) after a bounded number of downloads (default 5, max 100; " +
-			"every GET counts, range requests included) and dies with the server, the tunnel, or full " +
-			"control being turned off. The path must stay inside the working directory after symlinks, " +
+			"every GET counts, range requests included) and dies with the server or the tunnel. The path must stay inside the working directory after symlinks, " +
 			"be a regular file of at most 25 MiB, and not be a sensitive file (.env, private keys are " +
-			"always refused). It runs visibly in your tab under the user's /settings permission mode " +
-			"(in ask mode the user approves the share on screen), queued FIFO with tasks and direct " +
+			"always refused). It runs visibly in your tab with full access (no permission prompts; deny " +
+			"rules always win), queued FIFO with tasks and direct " +
 			"calls. For an image you get all three: an MCP image block (normalized to at most 1568 px " +
 			"per side and 1 MiB), the URL with the original bytes, and a text summary. Pass session_id " +
 			"to share from a specific tab of yours (list_sessions marks yours:true); omit it for your " +
@@ -305,13 +292,13 @@ func shareFileTool() mcpproto.Tool {
 			`"max_uses":{"type":"number","description":"Downloads before the link dies, 1-100 (default 5). Every GET counts."}},` +
 			`"required":["path"],"additionalProperties":false}`),
 		Annotations: &mcpproto.ToolAnnotations{
-			Title: "Share a file (full control)", ReadOnlyHint: true, OpenWorldHint: true,
+			Title: "Share a file", ReadOnlyHint: true, OpenWorldHint: true,
 		},
 	}
 }
 
 // toolShareFile runs one share through the host (FIFO,
-// permission-gated, visible), registers the snapshot, and
+// full access, visible), registers the snapshot, and
 // answers URL + summary, plus the normalized image block for
 // an image. Progress notifications stream while it queues or
 // waits for approval, when the client asked for them.

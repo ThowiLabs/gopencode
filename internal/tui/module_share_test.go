@@ -3,10 +3,9 @@ package tui
 // Tests for ShareFile (module_share.go + the FIFO in
 // module_host.go): snapshot bytes, green tool row + system
 // trace, strip naming the share, sensitive/traversal/
-// symlink-outside/oversize refusals, ask-mode panel approve
-// and reject, FIFO behind a direct call, and ownership.
-// Real executor paths in a temp working directory; fake model
-// server only.
+// symlink-outside/oversize refusals, ask mode never prompting,
+// FIFO behind a direct call, and ownership. Real executor
+// paths in a temp working directory; fake model server only.
 
 import (
 	"bytes"
@@ -16,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
@@ -30,7 +27,7 @@ func shareTestModel(t *testing.T, permMode string) (Model, *cmdPump, module.Task
 	m.permMode = permMode
 	m.serverStatuses = map[string]module.ServerStatus{
 		"testserver": {
-			Running: true, FullControl: true, Address: "127.0.0.1:9999", Clients: 1,
+			Running: true, Address: "127.0.0.1:9999", Clients: 1,
 			IdleAfter: time.Minute, LastActivity: time.Now(),
 		},
 	}
@@ -186,7 +183,7 @@ func TestModuleShareFileRefusals(t *testing.T) {
 	}
 }
 
-func TestModuleShareFileAskApproveReject(t *testing.T) {
+func TestModuleShareFileAskModeRunsWithoutPanel(t *testing.T) {
 	m, pump, host, clientA, aDefault := shareTestModel(t, permAsk)
 	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(m.cwd, "shot.png"), []byte("png-ish"), 0o644); err != nil {
@@ -196,63 +193,52 @@ func TestModuleShareFileAskApproveReject(t *testing.T) {
 		result module.ShareFileResult
 		err    error
 	}
-	start := func() chan outcome {
-		ch := make(chan outcome, 1)
-		go func() {
-			result, err := host.ShareFile(ctx, shareReq(clientA, "shot.png"))
-			ch <- outcome{result, err}
-		}()
-		return ch
+	// A share in ask mode runs straight through: no panel
+	// ever appears, the row is executing and green while it
+	// runs, the strip names client + share.
+	ch := make(chan outcome, 1)
+	go func() {
+		result, err := host.ShareFile(ctx, shareReq(clientA, "shot.png"))
+		ch <- outcome{result, err}
+	}()
+	sawPanel := false
+	var out outcome
+	m = pump.pumpUntil(t, m, "share done without a panel", func(m Model) bool {
+		if m.permission != nil {
+			sawPanel = true
+			return true
+		}
+		select {
+		case out = <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	if sawPanel {
+		t.Fatal("a permission panel opened for a share in ask mode; remote work never prompts")
 	}
-
-	// Approve: panel names the file, green row executing, strip
-	// names client + share, tab spinner green.
-	ch := start()
-	m = pump.pumpUntil(t, m, "permission panel", func(m Model) bool { return m.permission != nil })
-	if m.permission.action != "share_file" || !strings.Contains(m.permission.title, "shot.png") {
-		t.Fatalf("panel = %q %q, want share_file naming the file", m.permission.action, m.permission.title)
+	if out.err != nil || string(out.result.Data) != "png-ish" {
+		t.Fatalf("share in ask mode = %+v, %v", out.result, out.err)
 	}
 	tab := m.sessionByID(aDefault.ID)
-	row := lastTrace(tab)
-	if row.Role != "tool" || row.Title != "share_file" || !row.executing || row.OriginClient != "ChatGPT" {
-		t.Fatalf("row while asking = %+v, want executing green share row", row)
-	}
-	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL CONTROL") ||
-		!strings.Contains(strip, "ChatGPT") || !strings.Contains(strip, "Sharing shot.png") {
-		t.Fatalf("strip while asking = %q, want FULL CONTROL + client + Sharing shot.png", strip)
-	}
-	if glyph, green, show := m.tabIndicator(*tab); !show || !green || glyph == "●" {
-		t.Fatalf("tab indicator while asking = %q green=%v show=%v, want green spinner", glyph, green, show)
-	}
-	var out outcome
-	m = pump.pumpUntil(t, press(t, m, tea.KeyEnter), "approved share done", func(Model) bool {
-		select {
-		case out = <-ch:
-			return true
-		default:
-			return false
+	var row *Message
+	for i := range tab.messages {
+		if msg := &tab.messages[i]; msg.Role == "tool" && msg.Title == "share_file" {
+			row = msg
 		}
-	})
-	if out.err != nil || string(out.result.Data) != "png-ish" {
-		t.Fatalf("approved share = %+v, %v", out.result, out.err)
+	}
+	if row == nil || row.executing || row.OriginClient != "ChatGPT" {
+		t.Fatalf("share row = %+v, want completed green share row", row)
+	}
+	// The strip still declares FULL ACCESS after the share (the
+	// client is only named while an action runs; the FIFO
+	// test covers the queued naming).
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "FULL ACCESS") {
+		t.Fatalf("strip = %q, want FULL ACCESS", strip)
 	}
 	if m.permission != nil || m.anyRunning() {
-		t.Fatal("panel or ticks left armed after approval")
-	}
-
-	// Reject: Esc declines, no snapshot, honest error.
-	ch = start()
-	m = pump.pumpUntil(t, m, "permission panel again", func(m Model) bool { return m.permission != nil })
-	m = pump.pumpUntil(t, press(t, m, tea.KeyEscape), "rejected share done", func(Model) bool {
-		select {
-		case out = <-ch:
-			return true
-		default:
-			return false
-		}
-	})
-	if out.err == nil || !strings.Contains(out.err.Error(), "declined") {
-		t.Fatalf("rejected share err = %v, want declined", out.err)
+		t.Fatal("panel or ticks left armed after the share")
 	}
 }
 

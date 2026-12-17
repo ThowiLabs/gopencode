@@ -72,7 +72,10 @@ var skillsSeedFS embed.FS
 // rebound after a relaunch) — same caveat. Version 11
 // teaches it share_file (temporary per-file-token download
 // links and image blocks under full control) — same caveat.
-const skillsSeedVersion = 11
+// Version 12 teaches it that full access is unconditional:
+// no fullControl setting, no --full-control flag, remote work
+// never prompts whatever /settings says — same caveat.
+const skillsSeedVersion = 12
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

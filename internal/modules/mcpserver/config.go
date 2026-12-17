@@ -28,14 +28,9 @@ type serverConfig struct {
 	// server. False leaves the server reachable from this
 	// machine only.
 	Tunnel bool
-	// FullControl lets connected clients call the harness
-	// tools directly (shell/read/write/...), not only queue
-	// tasks for the agent. Off by default; the
-	// /start-mcp --full-control flag overrides it for one run.
-	// It is declared permanently in the dialog and the strip
-	// while on, and changing it requires clients to reconnect
-	// (tools/list is not pushed: listChanged is false).
-	FullControl bool
+	// There is no full-access setting: anyone with the URL and
+	// token has full access, always. An old "fullControl" key
+	// in settings.json is ignored (unknown keys never error).
 }
 
 const (
@@ -66,7 +61,6 @@ func loadConfig(configDir string) (serverConfig, error) {
 			Port        *int  `json:"port"`
 			IdleSeconds *int  `json:"idleSeconds"`
 			Tunnel      *bool `json:"tunnel"`
-			FullControl *bool `json:"fullControl"`
 		} `json:"mcpServer"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -85,9 +79,6 @@ func loadConfig(configDir string) (serverConfig, error) {
 	}
 	if doc.MCPServer.Tunnel != nil {
 		cfg.Tunnel = *doc.MCPServer.Tunnel
-	}
-	if doc.MCPServer.FullControl != nil {
-		cfg.FullControl = *doc.MCPServer.FullControl
 	}
 	if cfg.Port < 0 || cfg.Port > 65535 {
 		return cfg, fmt.Errorf("mcpServer.port %d is not a valid port (0-65535)", cfg.Port)

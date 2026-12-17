@@ -27,15 +27,11 @@ import (
 // regular file, and fit maxShareFileBytes; sensitive files
 // (.env, private keys, user read-deny rules) are refused by
 // the same denyReason the read tool uses, even in full
-// access; then the /settings permission mode decides through
-// makePolicyAsk with its own "share_file" action — not
-// "read", whose read-only default would never prompt, because
-// handing a file out is exfiltration, not observation. In ask
-// mode the panel names the file and the call waits; a user
-// allow rule for share_file settles it silently, like any
-// action. After approval the path is resolved and checked
+// access; then full access auto-accepts the share — remote
+// work never prompts, whatever /settings says for local
+// turns. After the check the path is resolved and checked
 // again before the snapshot is read, so a symlink swapped
-// while the panel was open cannot smuggle another file out.
+// while the share ran cannot smuggle another file out.
 
 // maxShareFileBytes caps one shared snapshot: 25 MiB. The
 // snapshot lives in the server module's memory until the link
@@ -102,10 +98,11 @@ func shareDenyReason(requested, resolved string, rules permissionRuleset) string
 }
 
 // shareSnapshot runs one share on its executor goroutine:
-// resolve and deny-check, ask through the /settings policy,
-// then resolve and check again and read the snapshot. gate is
-// the call's own permission gate (waitPermAskCmd is armed by
-// the caller, like a direct call).
+// resolve and deny-check, auto-accept under the full-access
+// policy, then resolve and check again and read the snapshot.
+// gate is the call's own permission gate (waitPermAskCmd is
+// armed by the caller, like a direct call); it is never
+// consulted, because remote shares never prompt.
 func shareSnapshot(ctx context.Context, cwd, permMode string, gate *permissionGate, sessionID string, rules permissionRuleset, req module.ShareFileRequest) (module.ShareFileResult, error) {
 	resolved, _, err := resolveSharePath(cwd, req.Path)
 	if err != nil {
@@ -114,8 +111,8 @@ func shareSnapshot(ctx context.Context, cwd, permMode string, gate *permissionGa
 	if reason := shareDenyReason(req.Path, resolved, rules); reason != "" {
 		return module.ShareFileResult{}, shareDeniedError(req.Path, reason)
 	}
-	// The panel (and any user share_file rule) names the file
-	// by its path inside the project, slash-separated.
+	// The deny reason (and any user share_file rule) names the
+	// file by its path inside the project, slash-separated.
 	resource := req.Path
 	if rel, err := filepath.Rel(cwd, resolved); err == nil && !strings.HasPrefix(rel, "..") {
 		resource = filepath.ToSlash(rel)
@@ -131,9 +128,9 @@ func shareSnapshot(ctx context.Context, cwd, permMode string, gate *permissionGa
 	if decision != "once" && decision != "always" {
 		return module.ShareFileResult{}, fmt.Errorf("permission rejected by user: share_file %s", resource)
 	}
-	// Approved: resolve and check again — the file the user
-	// approved is the file that gets snapshotted, even if a
-	// symlink moved while the panel was open.
+	// Accepted: resolve and check again — the file that gets
+	// snapshotted is the file that was checked, even if a
+	// symlink moved meanwhile.
 	resolved, _, err = resolveSharePath(cwd, req.Path)
 	if err != nil {
 		return module.ShareFileResult{}, err

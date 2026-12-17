@@ -37,7 +37,7 @@ type fakeHost struct {
 	active   string
 	seq      int
 	activity []module.ActivityEvent
-	// directCalls records every direct full-control call.
+	// directCalls records every direct call.
 	directCalls []module.DirectToolRequest
 	// shareDir is where ShareFile reads snapshots from (a
 	// test temp dir); shareCalls records every share.
@@ -668,11 +668,13 @@ func TestMCPServerMultiClientTools(t *testing.T) {
 		t.Fatalf("session ids %q / %q, want two distinct", a.sessionID, b.sessionID)
 	}
 
-	// tools/list: the five tools with annotations.
+	// tools/list: the ten control tools plus share_file and the
+	// ten direct tools — any connected client has full access,
+	// no flag or setting gates them.
 	out := a.call("tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 10 {
-		t.Fatalf("tools/list = %d tools, want 10", len(tools))
+	if len(tools) != 21 {
+		t.Fatalf("tools/list = %d tools, want 21", len(tools))
 	}
 	byName := map[string]map[string]any{}
 	for _, raw := range tools {
@@ -1307,7 +1309,7 @@ func toolNames(t *testing.T, c *rpcClient) map[string]bool {
 
 var directNames = []string{"shell", "read", "write", "edit", "apply_patch", "glob", "grep", "list", "webfetch", "websearch"}
 
-func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
+func TestMCPServerAlwaysFullAccess(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
 		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
@@ -1318,17 +1320,16 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 	opts := module.StartOptions{ConfigDir: dir, WorkingDir: "/work", AppVersion: "dev-test"}
 	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
 
-	// Off by default: dialog declares it, tools/list has no
-	// direct tools, calling one is unknown, status says false.
+	// Full access is not a setting: the dialog declares it from
+	// the first start, tools/list carries the direct tools and
+	// share_file, calling them runs, status says true.
 	res, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status == nil || res.Status.FullControl {
-		t.Fatalf("start status = %+v, want full control off", res.Status)
-	}
-	if dialog := strings.Join(res.Dialog.Lines, "\n"); !strings.Contains(dialog, "Full control is off") {
-		t.Fatalf("dialog does not declare full control off:\n%s", dialog)
+	if dialog := strings.Join(res.Dialog.Lines, "\n"); !strings.Contains(dialog, "FULL ACCESS") ||
+		!strings.Contains(dialog, "no permission setting and no prompt") {
+		t.Fatalf("dialog does not declare full access:\n%s", dialog)
 	}
 	store, err := openStore(dir)
 	if err != nil {
@@ -1338,63 +1339,19 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 	base := strings.Split(res.Dialog.CopyText, "?")[0]
 	a := &rpcClient{t: t, base: base, token: store.Token()}
 	init := a.initialize("ChatGPT", "2025-06-18")
-	if instructions := init["result"].(map[string]any)["instructions"].(string); strings.Contains(instructions, "FULL CONTROL is on") {
-		t.Fatalf("instructions claim full control while off: %q", instructions)
+	if instructions := init["result"].(map[string]any)["instructions"].(string); !strings.Contains(instructions, "FULL ACCESS") {
+		t.Fatalf("instructions lack full access: %q", instructions)
 	}
 	names := toolNames(t, a)
-	if len(names) != 10 {
-		t.Fatalf("tools/list off = %d tools, want the 10 base tools: %v", len(names), names)
-	}
-	for _, name := range directNames {
-		if names[name] {
-			t.Fatalf("direct tool %q listed while full control is off", name)
-		}
-	}
-	if names["share_file"] {
-		t.Fatal("share_file listed while full control is off")
-	}
-	if got := toolErrorText(t, a.tool("share_file", map[string]any{"path": "hello.txt"})); got != "unknown tool: share_file" {
-		t.Fatalf("share_file while off = %q, want unknown tool", got)
-	}
-	if len(host.shareCalls) != 0 {
-		t.Fatalf("share reached the host while off: %+v", host.shareCalls)
-	}
-	if got := toolErrorText(t, a.tool("shell", map[string]any{"command": "echo hi"})); got != "unknown tool: shell" {
-		t.Fatalf("direct call while off = %q, want unknown tool", got)
-	}
-	if len(host.directCalls) != 0 {
-		t.Fatalf("direct call reached the host while off: %+v", host.directCalls)
-	}
-	if status := toolJSON(t, a.tool("get_status", map[string]any{})); status["full_control"] != false {
-		t.Fatalf("get_status full_control = %v, want false", status["full_control"])
-	}
-
-	// The flag on the running server turns it on for this run:
-	// dialog declares FULL CONTROL + rewind + reconnect, the
-	// list gains exactly the direct set, calls run.
-	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status == nil || !res.Status.FullControl || !strings.Contains(res.Message, "FULL CONTROL") {
-		t.Fatalf("flag start = %+v %q, want FULL CONTROL declared", res.Status, res.Message)
-	}
-	dialog := strings.Join(res.Dialog.Lines, "\n")
-	for _, want := range []string{"FULL CONTROL", "not covered by /rewind", "reconnect"} {
-		if !strings.Contains(dialog, want) {
-			t.Fatalf("dialog lacks %q:\n%s", want, dialog)
-		}
-	}
-	names = toolNames(t, a)
 	if len(names) != 21 {
-		t.Fatalf("tools/list on = %d tools, want 10 base + share_file + 10 direct: %v", len(names), names)
+		t.Fatalf("tools/list = %d tools, want 10 base + share_file + 10 direct: %v", len(names), names)
 	}
 	if !names["share_file"] {
-		t.Fatalf("share_file missing while full control is on: %v", names)
+		t.Fatalf("share_file missing: %v", names)
 	}
 	for _, name := range directNames {
 		if !names[name] {
-			t.Fatalf("direct tool %q missing while full control is on", name)
+			t.Fatalf("direct tool %q missing", name)
 		}
 	}
 	if status := toolJSON(t, a.tool("get_status", map[string]any{})); status["full_control"] != true {
@@ -1433,61 +1390,29 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 		t.Fatalf("direct .env = %v, want denial", denied)
 	}
 
-	// --no-full-control turns it back off for the run.
-	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--no-full-control"})
-	if err != nil {
-		t.Fatal(err)
+	// The old flags are gone: --full-control is an unknown
+	// argument now, and the dialog still declares full access.
+	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"}); err == nil ||
+		!strings.Contains(err.Error(), "unknown /start-mcp argument") {
+		t.Fatalf("--full-control err = %v, want unknown argument", err)
 	}
-	if res.Status.FullControl {
-		t.Fatal("--no-full-control left full control on")
-	}
-	if names := toolNames(t, a); len(names) != 10 || names["shell"] || names["share_file"] {
-		t.Fatalf("tools/list after --no-full-control = %v, want base only", names)
-	}
-	if got := toolErrorText(t, a.tool("read", map[string]any{"path": "hello.txt"})); got != "unknown tool: read" {
-		t.Fatalf("direct call after off = %q, want unknown tool", got)
+	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--no-full-control"}); err == nil ||
+		!strings.Contains(err.Error(), "unknown /start-mcp argument") {
+		t.Fatalf("--no-full-control err = %v, want unknown argument", err)
 	}
 }
 
-func TestMCPServerFullControlConfigAndFlagStart(t *testing.T) {
-	// Config opt-in: on from the first start, instructions say so.
-	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":true}}`)
-	a := &rpcClient{t: t, base: info.URL, token: token}
-	init := a.initialize("ChatGPT", "2025-06-18")
-	if instructions := init["result"].(map[string]any)["instructions"].(string); !strings.Contains(instructions, "FULL CONTROL is on") {
-		t.Fatalf("instructions lack full control: %q", instructions)
-	}
-	if names := toolNames(t, a); len(names) != 21 || !names["shell"] || !names["share_file"] {
-		t.Fatalf("tools/list with config fullControl = %v, want direct tools + share_file", names)
-	}
-
-	// Flag from stopped: wins over the config for that run, and
-	// stopping clears it (the next plain start is off again).
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
-		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	host := newFakeHost()
-	mod := &Module{}
-	opts := module.StartOptions{ConfigDir: dir, WorkingDir: "/work", AppVersion: "dev-test"}
-	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
-	res, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Status.FullControl {
-		t.Fatal("--full-control from stopped did not enable full control")
-	}
-	if _, err := mod.RunCommand(context.Background(), host, opts, "stop-mcp", nil); err != nil {
-		t.Fatal(err)
-	}
-	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status.FullControl {
-		t.Fatal("flag leaked into the next run; config default is off")
+func TestMCPServerLegacyFullControlKeyIgnored(t *testing.T) {
+	// An old settings.json carrying fullControl (true or
+	// false) loads fine and changes nothing: full access is
+	// unconditional either way.
+	for _, key := range []string{"true", "false"} {
+		_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":`+key+`}}`)
+		a := &rpcClient{t: t, base: info.URL, token: token}
+		a.initialize("ChatGPT", "2025-06-18")
+		if names := toolNames(t, a); len(names) != 21 || !names["shell"] || !names["share_file"] {
+			t.Fatalf("tools/list with legacy fullControl:%s = %v, want direct tools + share_file", key, names)
+		}
 	}
 }
 

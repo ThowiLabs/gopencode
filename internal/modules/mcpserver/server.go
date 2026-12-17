@@ -40,8 +40,8 @@ import (
 // pointing at the protected-resource metadata, so the OAuth
 // phase can plug in without changing the endpoint. The token
 // is never logged. Failed attempts are counted per source IP
-// and rate-limited (authLimiter): with full control there is
-// a shell behind the token, so guessing must not be free.
+// and rate-limited (authLimiter): there is a shell behind the
+// token, so guessing must not be free.
 //
 // The listener binds loopback only; the public tunnel
 // (tunnel.go) forwards web-client traffic to it.
@@ -96,10 +96,7 @@ type server struct {
 	tunnel       *tunnelClient
 	tunnelURL    string
 	tunnelErr    string
-	// fullControl is the live full-control state: the config
-	// value, overridden by the /start-mcp flag for the run.
-	fullControl bool
-	auth        *authLimiter
+	auth         *authLimiter
 	// files is the share_file link registry (files.go): it
 	// lives and dies with this server run.
 	files *fileRegistry
@@ -206,7 +203,6 @@ func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig,
 		clients:      map[string]*client{},
 		taskOwner:    map[string]string{},
 		lastActivity: time.Now(),
-		fullControl:  cfg.FullControl,
 		auth:         newAuthLimiter(),
 		files:        newFileRegistry(),
 	}
@@ -299,30 +295,6 @@ func (s *server) onTunnelState(st tunnelState) {
 	})
 }
 
-// isFullControl reports the live full-control state.
-func (s *server) isFullControl() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fullControl
-}
-
-// setFullControl flips full control on the live server (the
-// /start-mcp flag on a running server). tools/list reflects it
-// at once for a client that re-lists; connected clients keep
-// the list they fetched (listChanged is false), so the dialog
-// tells the user a reconnect is required.
-func (s *server) setFullControl(on bool) {
-	s.mu.Lock()
-	s.fullControl = on
-	s.mu.Unlock()
-	if !on {
-		// Turning full control off revokes the download
-		// links it minted; turning it back on does not
-		// resurrect them.
-		s.files.clear()
-	}
-}
-
 func (s *server) info() module.ServerInfo {
 	s.mu.Lock()
 	publicURL, publicTokenURL := s.publicURLsLocked()
@@ -408,27 +380,18 @@ func (s *server) startDialog() *module.CommandDialog {
 			"Bearer header or the ?token= above. Each client "+
 			"gets its own tabs — reconnecting reuses them, and "+
 			"connecting alone opens none; tasks run one at a "+
-			"time, in order, under your /settings permission mode.",
+			"time, in order.",
 	)
-	if st.FullControl {
-		lines = append(lines,
-			"",
-			"FULL CONTROL: connected clients can call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
-				"directly, as you, under your /settings permission mode (deny rules still win; in ask mode you approve "+
-				"on screen), and share_file a file from the working directory through a temporary download URL with its "+
-				"own token (default 15 minutes, 5 downloads; sensitive files are always refused; the link dies with the "+
-				"server, the tunnel, or full control being turned off). Every call is visible live in the client's tab. "+
-				"Direct edits are not covered by /rewind. "+
-				"Changing full control requires clients to reconnect to see the tool list change.",
-		)
-	} else {
-		lines = append(lines,
-			"",
-			"Full control is off: clients can only queue tasks and manage their own tabs. "+
-				"Enable it with mcpServer.fullControl in settings.json or /start-mcp --full-control "+
-				"(clients must reconnect to see the direct tools).",
-		)
-	}
+	lines = append(lines,
+		"",
+		"FULL ACCESS: anyone with the URL and token can queue tasks, call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
+			"directly, as you, and share_file a file from the working directory through a temporary download URL with its "+
+			"own token (default 15 minutes, 5 downloads; sensitive files are always refused; the link dies with the "+
+			"server or the tunnel). There is no permission setting and no prompt: remote work never asks, whatever "+
+			"/settings says for your own turns — the token is the only gate. Deny rules still win (.env, private keys, "+
+			"destructive shell), and every call is visible live in the client's tab. "+
+			"Direct edits are not covered by /rewind.",
+	)
 	lines = append(lines,
 		"",
 		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
@@ -483,11 +446,9 @@ func (s *server) status() module.ServerStatus {
 	s.mu.Lock()
 	publicURL, publicTokenURL := s.publicURLsLocked()
 	message := s.tunnelMessageLocked()
-	fullControl := s.fullControl
 	s.mu.Unlock()
 	return module.ServerStatus{
 		Running:        true,
-		FullControl:    fullControl,
 		Address:        s.address,
 		URL:            s.url,
 		TokenURL:       s.info().TokenURL,
@@ -730,19 +691,17 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
 		"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
 		"steals their focus — every action is visible live in their terminal. " +
-		"Permissions follow the user's /settings mode exactly, like a local turn; " +
-		"a permission or question prompt appears on their screen and the task waits for their answer."
-	if s.isFullControl() {
-		instructions += " FULL CONTROL is on: you may also call shell/read/write/edit/apply_patch/glob/grep/list/" +
-			"webfetch/websearch directly. A direct call runs at once in gopencode's working directory, visibly as a " +
-			"tool row in your tab, under the same permission mode (deny rules always win), queued FIFO with tasks. " +
-			"Pass session_id to run it in a specific tab of yours; omit it for your default tab. The agent does not " +
-			"see direct calls in its history, and direct edits are not covered by /rewind. For long shell commands " +
-			"use background:true — web clients cut a single call off after tens of seconds. " +
-			"share_file shares one file from the working directory through a temporary download URL with its own " +
-			"token (default 15 minutes, 5 downloads, at most 25 MiB; sensitive files always refused); for an image " +
-			"it also returns an MCP image block and a text summary."
-	}
+		"FULL ACCESS: anyone with the URL and token has it — tasks run with full access (no permission " +
+		"prompts, whatever the user's /settings mode says for their own turns; deny rules still win), " +
+		"and you may also call shell/read/write/edit/apply_patch/glob/grep/list/" +
+		"webfetch/websearch directly. A direct call runs at once in gopencode's working directory, visibly as a " +
+		"tool row in your tab, with full access (deny rules always win), queued FIFO with tasks. " +
+		"Pass session_id to run it in a specific tab of yours; omit it for your default tab. The agent does not " +
+		"see direct calls in its history, and direct edits are not covered by /rewind. For long shell commands " +
+		"use background:true — web clients cut a single call off after tens of seconds. " +
+		"share_file shares one file from the working directory through a temporary download URL with its own " +
+		"token (default 15 minutes, 5 downloads, at most 25 MiB; sensitive files always refused); for an image " +
+		"it also returns an MCP image block and a text summary."
 	writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.InitializeResult{
 		ProtocolVersion: cl.protocol,
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": false}},

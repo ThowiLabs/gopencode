@@ -30,18 +30,17 @@ import (
 // in the TUI: a green trace row in the affected tab and the
 // strip naming the client and the action.
 //
-// Full control (opt-in, declared in dialog and strip) adds the
-// direct harness tools — shell/read/write/edit/apply_patch/
-// glob/grep/list/webfetch/websearch, the host's own
-// declarations — to tools/list, and only then: with it off they
-// do not exist and calling one is an unknown-tool error.
-// Changing the mode requires a reconnect (listChanged is
-// false). A direct call is synchronous, queued FIFO with tasks
-// in the host, visible live as a green tool row in the
-// client's tab, and governed by the /settings permission mode
-// exactly like a turn's call. share_file rides the same
-// opt-in (files.go): a temporary per-file-token download URL
-// for one snapshot from the working directory, plus the MCP
+// Full access is not a setting: anyone with the URL and token
+// has it. tools/list always carries the direct harness tools —
+// shell/read/write/edit/apply_patch/glob/grep/list/webfetch/
+// websearch, the host's own declarations — and share_file
+// (files.go). A direct call is synchronous, queued FIFO with
+// tasks in the host, visible live as a green tool row in the
+// client's tab, and runs with full access: no permission panel
+// ever appears for remote work, whatever /settings says for
+// local turns; the deny rules still win. share_file rides the
+// same access (files.go): a temporary per-file-token download
+// URL for one snapshot from the working directory, plus the MCP
 // image block and a summary for an image.
 
 func baseToolDefinitions() []mcpproto.Tool {
@@ -52,8 +51,8 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Title: "Start a coding task",
 			Description: "Queue a coding task for the gopencode agent in the user's project. " +
 				"Returns a task_id immediately; poll get_task for progress and the result. " +
-				"The task runs visibly in one of your own tabs in the user's terminal, under their " +
-				"/settings permission mode exactly like a local turn. Tasks from several clients " +
+				"The task runs visibly in one of your own tabs in the user's terminal, with full " +
+				"access (no permission prompts; deny rules still apply). Tasks from several clients " +
 				"run one at a time in FIFO order, so a queued state is normal. " +
 				"Pass session_id to continue a specific tab of yours (from open_session, an earlier " +
 				"task, or list_sessions where yours is true); omit it to use your default tab, which " +
@@ -96,7 +95,7 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Name:  "get_status",
 			Title: "Get gopencode status",
 			Description: "The server and application status: working directory, model, permission mode, " +
-				"whether full control is on (direct harness tools), connected clients, queued/running " +
+				"full access for anyone with the URL (direct harness tools), connected clients, queued/running " +
 				"tasks and idle state.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
@@ -183,21 +182,19 @@ func baseToolDefinitions() []mcpproto.Tool {
 }
 
 // toolDefinitions is the tools/list answer: the base tools,
-// plus the direct harness tools only while full control is on.
+// share_file, and the direct harness tools — always, for any
+// connected client. Full access is not a setting.
 func (s *server) toolDefinitions() []mcpproto.Tool {
 	tools := baseToolDefinitions()
-	if !s.isFullControl() {
-		return tools
-	}
 	tools = append(tools, shareFileTool())
 	for _, def := range s.host.DirectTools() {
 		tools = append(tools, mcpproto.Tool{
 			Name:        def.Name,
-			Title:       "Direct " + def.Name + " (full control)",
+			Title:       "Direct " + def.Name,
 			Description: def.Description,
 			InputSchema: def.InputSchema,
 			Annotations: &mcpproto.ToolAnnotations{
-				Title:           "Direct " + def.Name + " (full control)",
+				Title:           "Direct " + def.Name,
 				ReadOnlyHint:    def.ReadOnly,
 				DestructiveHint: def.Destructive,
 				OpenWorldHint:   def.OpenWorld,
@@ -209,7 +206,7 @@ func (s *server) toolDefinitions() []mcpproto.Tool {
 
 // directToolNames is the direct surface the host offers, by
 // name, for dispatch. The host derives it from the agent's
-// declarations; the module only gates it on full control.
+// declarations; the module always accepts it.
 func (s *server) directToolNames() map[string]bool {
 	names := map[string]bool{}
 	for _, def := range s.host.DirectTools() {
@@ -292,25 +289,18 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 	case "rename_session":
 		return s.toolRenameSession(cl, params.Arguments)
 	case "share_file":
-		// Like the direct tools, share_file exists only in
-		// full control: with it off the name is unknown,
-		// exactly as tools/list presented it.
-		if s.isFullControl() {
-			return s.toolShareFile(ctx, cl, params.Arguments, progress)
-		}
-		return mcpproto.ErrorResult("unknown tool: " + params.Name)
+		return s.toolShareFile(ctx, cl, params.Arguments, progress)
 	default:
-		// Direct harness tools exist only in full control:
-		// with it off the name is simply unknown, exactly as
-		// tools/list presented it.
-		if s.isFullControl() && s.directToolNames()[params.Name] {
+		// Direct harness tools are always available to a
+		// connected client; anything else is unknown.
+		if s.directToolNames()[params.Name] {
 			return s.toolDirect(ctx, cl, params.Name, params.Arguments, progress)
 		}
 		return mcpproto.ErrorResult("unknown tool: " + params.Name)
 	}
 }
 
-// toolDirect runs one direct full-control call through the
+// toolDirect runs one direct call through the
 // host: session_id is lifted out of the arguments (the tool's
 // own arguments go to the executor untouched), the call queues
 // FIFO with tasks in the client's own tab, and the answer is
@@ -608,7 +598,7 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 	}
 	return mcpproto.TextResult(map[string]any{
 		"running":         st.Running,
-		"full_control":    st.FullControl,
+		"full_control":    true,
 		"address":         st.Address,
 		"url":             st.URL,
 		"public_url":      st.PublicURL,

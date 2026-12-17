@@ -67,7 +67,7 @@ func (m *Model) deliverInbox(s *Session) tea.Cmd {
 		item := s.inbox[0]
 		s.inbox = s.inbox[1:]
 		m.appendToSession(s, Message{Role: "user", Body: item.text, Images: item.images})
-		if cmd := m.startAgentLoopFor(s); cmd != nil {
+		if cmd := m.startAgentLoopFor(s, m.permMode); cmd != nil {
 			return cmd
 		}
 		m.appendToSession(s, Message{Role: "assistant", Body: stage1EchoReply})

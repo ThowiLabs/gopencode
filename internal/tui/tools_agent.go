@@ -31,9 +31,10 @@ package tui
 // channel.
 //
 // todowrite (opencode "todo" + todowrite.txt): keeps the session's
-// todo list. Opencode persists it in session state; gopencode keeps
-// it in a package-level map keyed by session id (e.session), which
-// is all the in-memory sessions have until SQLite lands.
+// todo list. It renders in the transcript as a "# Todos" block
+// after each completed call (tooloutput.go, ocd's TodoWrite) and
+// persists with the session (persist.go); the package-level map
+// keyed by session id (e.session) is the handler's live copy.
 //
 // skill (opencode "skill"): loads a skill's SKILL.md by id, or
 // lists the installed skills (id, description, source) when
@@ -758,9 +759,10 @@ var validTodoStatus = map[string]bool{
 	"cancelled":   true,
 }
 
-// todoStore is the per-session todo lists (opencode keeps them in
-// session state; gopencode keeps them here until sessions persist
-// in SQLite).
+// todoStore is the per-session todo lists, the handler's live
+// copy. The durable copy rides on the session row (persist.go);
+// loading a session seeds this map from it, and each completed
+// todowrite updates both.
 var todoStore = struct {
 	sync.Mutex
 	bySession map[string][]todoItem
@@ -834,12 +836,66 @@ func handleTodoWrite(e *realToolExecutor, ctx context.Context, args json.RawMess
 	return summarizeTodos(in.Todos), nil
 }
 
-// todosForSession returns a copy of a session's todo list (for
-// tests and for later renderers).
+// todosForSession returns a copy of a session's todo list.
 func todosForSession(sessionID string) []todoItem {
 	todoStore.Lock()
 	defer todoStore.Unlock()
 	return append([]todoItem(nil), todoStore.bySession[sessionID]...)
+}
+
+// setTodosForSession replaces a session's live todo list (a
+// session loaded from the store seeds the handler's copy).
+func setTodosForSession(sessionID string, todos []todoItem) {
+	todoStore.Lock()
+	defer todoStore.Unlock()
+	todoStore.bySession[sessionID] = append([]todoItem(nil), todos...)
+}
+
+// todoMarker is opencode's todoMarker (util/todo.ts, ocd
+// util/todo.rs): the status checkbox of one item.
+func todoMarker(status string) string {
+	switch status {
+	case "completed":
+		return "[✓]"
+	case "in_progress":
+		return "[•]"
+	case "cancelled":
+		return "[-]"
+	default:
+		return "[ ]"
+	}
+}
+
+// parseTodoArgs reads the todo list out of a todowrite call's
+// arguments (opencode's parseTodos): items with empty content are
+// dropped and an unknown status reads as pending. ok is false
+// when the arguments carry no todos array at all (a call cut
+// mid-stream), so the caller can leave the list untouched.
+func parseTodoArgs(args string) (todos []todoItem, ok bool) {
+	var in struct {
+		Todos []todoItem `json:"todos"`
+	}
+	if err := json.Unmarshal([]byte(args), &in); err != nil || in.Todos == nil {
+		return nil, false
+	}
+	todos = []todoItem{}
+	for _, t := range in.Todos {
+		if t.Content == "" {
+			continue
+		}
+		if !validTodoStatus[t.Status] {
+			t.Status = "pending"
+		}
+		todos = append(todos, t)
+	}
+	return todos, true
+}
+
+// todoWriteSucceeded reports whether a todowrite result is the
+// handler's success summary (summarizeTodos) rather than an
+// error, a decline or an interruption.
+func todoWriteSucceeded(result string) bool {
+	return result == "Todos cleared" || strings.HasPrefix(result, "Todos updated:")
 }
 
 // --- skill -----------------------------------------------------------------

@@ -1920,6 +1920,28 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 				// so a row that never went through toolCall
 				// cannot keep a stale preview either).
 				s.messages[i].PendingDiff = ""
+				// A completed todowrite refreshes the
+				// session's live list and stamps the
+				// snapshot the "# Todos" block renders
+				// from (tooloutput.go). A failed or
+				// declined update leaves both untouched.
+				if s.messages[i].Title == "todowrite" && todoWriteSucceeded(ev.result) {
+					if todos, ok := parseTodoArgs(ev.toolCall.Function.Arguments); ok {
+						s.messages[i].Todos = todos
+						s.todos = todos
+						// Persist now, not only at turn
+						// end, so an abrupt close keeps
+						// the list — but only under a
+						// durable id (persistSession
+						// would migrate a legacy one
+						// mid-turn and break this turn's
+						// event routing; the done handler
+						// saves those, as for compaction).
+						if isDurableSessionID(s.id) {
+							m.persistSession(s)
+						}
+					}
+				}
 				break
 			}
 		}

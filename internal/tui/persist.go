@@ -109,7 +109,11 @@ func LoadPersistedSession(st *store.Store, id string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return rowsToSession(row, msgs), nil
+	s := rowsToSession(row, msgs)
+	// Seed the handler's live copy, so the next todowrite in
+	// this session starts from the restored list.
+	setTodosForSession(s.id, s.todos)
+	return s, nil
 }
 
 // ListPersistedSessions returns every stored session, newest
@@ -437,6 +441,10 @@ func (m *Model) persistSession(s *Session) {
 			m.bgJobs.renameSession(oldID, s.id)
 		}
 		renameRewindSession(oldID, s.id)
+		// The todo handler's live copy is keyed by session id
+		// too: move it, or the next turn's todowrite would
+		// start from an empty list under the new id.
+		setTodosForSession(s.id, todosForSession(oldID))
 		if s.rewindTurn != nil {
 			s.rewindTurn.setSessionID(s.id)
 		}
@@ -502,6 +510,14 @@ func (m *Model) SaveSessions() {
 
 // sessionToRows maps a TUI Session to a store row + message rows.
 func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
+	// The current todo list rides on the session row. A session
+	// that never had the field set (built by hand, or restored
+	// from a pre-todos row) derives it from the transcript's
+	// latest completed todowrite, so the first save records it.
+	todos := s.todos
+	if todos == nil {
+		todos, _ = sessionTodosFromMessages(s.messages)
+	}
 	row := store.SessionRow{
 		ID:          s.id,
 		Title:       s.title,
@@ -511,6 +527,9 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 		Directory:   s.dir,
 		Created:     s.created,
 		Updated:     time.Now(),
+	}
+	for _, t := range todos {
+		row.Todos = append(row.Todos, store.Todo{Content: t.Content, Status: t.Status})
 	}
 	msgs := make([]store.MessageRow, 0, len(s.messages))
 	for _, m := range s.messages {
@@ -580,7 +599,81 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 	for _, mr := range msgs {
 		s.messages = append(s.messages, rowToMessage(mr))
 	}
+	// Each completed todowrite row gets its list snapshot back
+	// from the call's persisted arguments, so its "# Todos"
+	// block renders after a reload exactly as it did live.
+	restoreTodoSnapshots(s.messages)
+	for _, t := range row.Todos {
+		s.todos = append(s.todos, todoItem{Content: t.Content, Status: t.Status})
+	}
+	if len(s.todos) == 0 {
+		// No list on the row: a session stored before todos
+		// persisted (the field missing or empty) rebuilds its
+		// current list from the transcript's latest completed
+		// todowrite (ocd's sessionTodos). A cleared list
+		// derives empty the same way.
+		if todos, found := sessionTodosFromMessages(s.messages); found {
+			s.todos = todos
+		}
+	}
 	return s
+}
+
+// restoreTodoSnapshots stamps each completed todowrite row with
+// the list its call wrote, parsed from the matching assistant
+// tool call's arguments.
+func restoreTodoSnapshots(messages []Message) {
+	argsByID := map[string]string{}
+	for _, msg := range messages {
+		for _, tc := range msg.toolCalls {
+			if tc.Function.Name == "todowrite" {
+				argsByID[tc.ID] = tc.Function.Arguments
+			}
+		}
+	}
+	for i := range messages {
+		msg := &messages[i]
+		if msg.Role != "tool" || msg.Title != "todowrite" || !todoWriteSucceeded(msg.Detail) {
+			continue
+		}
+		if todos, ok := parseTodoArgs(argsByID[msg.toolCallID]); ok {
+			msg.Todos = todos
+		}
+	}
+}
+
+// sessionTodosFromMessages is the session's current todo list
+// derived from the transcript: the list of the latest completed
+// todowrite call (ocd's sessionTodos). found is false when no
+// todowrite ever completed.
+func sessionTodosFromMessages(messages []Message) (todos []todoItem, found bool) {
+	for _, msg := range messages {
+		if msg.Role == "tool" && msg.Title == "todowrite" && todoWriteSucceeded(msg.Detail) && msg.Todos != nil {
+			todos, found = msg.Todos, true
+		}
+	}
+	if found {
+		return todos, true
+	}
+	// Rows that never went through restoreTodoSnapshots (a live
+	// session built by hand): parse the calls directly.
+	argsByID := map[string]string{}
+	for _, msg := range messages {
+		for _, tc := range msg.toolCalls {
+			if tc.Function.Name == "todowrite" {
+				argsByID[tc.ID] = tc.Function.Arguments
+			}
+		}
+	}
+	for _, msg := range messages {
+		if msg.Role != "tool" || msg.Title != "todowrite" || !todoWriteSucceeded(msg.Detail) {
+			continue
+		}
+		if parsed, ok := parseTodoArgs(argsByID[msg.toolCallID]); ok {
+			todos, found = parsed, true
+		}
+	}
+	return todos, found
 }
 
 // rowToMessage maps one store row back to a TUI Message.

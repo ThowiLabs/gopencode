@@ -34,6 +34,13 @@ type Session struct {
 	// "" means recorded before directories were stored, and
 	// never matches on startup.
 	dir string
+	// todos is the session's current todo list (the latest
+	// completed todowrite call): rendered in the transcript
+	// after that call and persisted with the session
+	// (persist.go), so it survives a reload. Nil means no
+	// todowrite has completed in this session yet; an empty
+	// non-nil list means the model cleared it.
+	todos []todoItem
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting
 	// phase ("Waiting for <model>…"). Permission/Question are

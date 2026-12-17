@@ -90,6 +90,12 @@ type Message struct {
 	// session shows the row without a duration.
 	thinkStarted time.Time
 	thinkEnded   time.Time
+	// Todos is a completed todowrite row's list snapshot: the
+	// "# Todos" block renders from it (tooloutput.go). Set when
+	// the result lands (agent.go) and rebuilt on load from the
+	// call's persisted arguments (persist.go), so each call
+	// keeps showing the list it wrote.
+	Todos []todoItem
 }
 
 // Model is the Bubble Tea model for the gopencode TUI.
@@ -2251,6 +2257,10 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 	}
 	write(msg.Patch)
 	write(msg.PendingDiff)
+	for _, t := range msg.Todos {
+		write(t.Content)
+		write(t.Status)
+	}
 	if msg.pending {
 		write("pending")
 	}
@@ -2385,6 +2395,28 @@ func (m Model) transcriptLines() ([]string, []int) {
 			owners = append(owners, i)
 		}
 	}
+	// The session's live todo list with no todowrite row left to
+	// carry it (compaction dropped the call, or the list was
+	// restored without its row): the block closes the
+	// transcript, so the working plan stays visible.
+	if len(s.todos) > 0 {
+		hasTodoRow := false
+		for _, msg := range s.messages {
+			if msg.Role == "tool" && msg.Title == "todowrite" {
+				hasTodoRow = true
+				break
+			}
+		}
+		if !hasTodoRow {
+			block := renderTodoBlock(s.todos, inner)
+			lines = append(lines, "")
+			owners = append(owners, -1)
+			lines = append(lines, block...)
+			for range block {
+				owners = append(owners, -1)
+			}
+		}
+	}
 	return lines, owners
 }
 
@@ -2480,6 +2512,12 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			if (msg.Title == "edit" || msg.Title == "write") && msg.PendingDiff != "" {
 				return m.renderPendingDiffTool(msg, width)
 			}
+			// A todowrite still streaming in is ocd's
+			// "Updating todos…" row; the "# Todos" block
+			// replaces it once the call completes.
+			if msg.Title == "todowrite" {
+				return wrapToolLine(m.spinnerGlyph()+" Updating todos…"+m.liveToolElapsed(), width)
+			}
 			line := m.spinnerGlyph() + " " + pendingToolVerb(msg.Title) + " "
 			if msg.Body != "" && msg.Body != msg.Title {
 				line += msg.Body + " "
@@ -2530,6 +2568,8 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			return m.renderWriteTool(msg, width)
 		case "patch":
 			return m.renderPatchTool(msg, width)
+		case "todowrite":
+			return m.renderTodoTool(msg, width)
 		default: // other inline tools
 			verb := strings.Title(msg.Title)
 			line := "→ " + verb + " " + msg.Body

@@ -373,3 +373,54 @@ func TestSaveEmptyID(t *testing.T) {
 		t.Fatal("SaveSession with empty id should fail")
 	}
 }
+
+func TestTodosRoundTripAndOldSchemaMigration(t *testing.T) {
+	st := openTestStore(t)
+	row, err := st.CreateSession(SessionRow{
+		Title: "planned", Model: "fake/auto", Mode: "build",
+		Todos: []Todo{
+			{Content: "done thing", Status: "completed"},
+			{Content: "doing thing", Status: "in_progress"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msgs := []MessageRow{{Role: "user", Body: "plan it"}}
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	got, _, err := st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(got.Todos) != 2 || got.Todos[1].Content != "doing thing" || got.Todos[1].Status != "in_progress" {
+		t.Fatalf("loaded todos = %+v, want the 2-item list", got.Todos)
+	}
+	// A database from before the todos column existed (drop it,
+	// reopen): Open must add the column back and old sessions
+	// must keep loading with no list recorded.
+	if _, err := st.db.Exec(`ALTER TABLE sessions DROP COLUMN todos`); err != nil {
+		t.Fatalf("drop todos column: %v", err)
+	}
+	st.Close()
+	st2, err := Open(st.path)
+	if err != nil {
+		t.Fatalf("Open migrated database: %v", err)
+	}
+	defer st2.Close()
+	got, _, err = st2.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after migration: %v", err)
+	}
+	if len(got.Todos) != 0 {
+		t.Fatalf("loaded todos after migration = %+v, want none", got.Todos)
+	}
+	if err := st2.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession after migration: %v", err)
+	}
+	got, _, err = st2.LoadSession(row.ID)
+	if err != nil || len(got.Todos) != 2 {
+		t.Fatalf("loaded = %+v, err = %v, want the list back after re-save", got.Todos, err)
+	}
+}

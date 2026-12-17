@@ -21,8 +21,12 @@ var (
 	bgBlock  = lipgloss.Color("#141414")
 	fgBase   = lipgloss.Color("#FFFFFF")
 	fgMuted  = lipgloss.Color("#808080")
-	tabPlus  = lipgloss.Color("#848484") // "+" indicator of the selected tab on the home strip: ocd tints the formfield colour over the raised background (tabs.rs tab_indicator returns "+" for the None item; observed #848484 on #202020)
-	accent   = lipgloss.Color("#7699FE")
+	// Faint grey (ocd theme text.faint): a cancelled todo item,
+	// struck through. Same tone as the diff tree markers
+	// (diffTreeFaint).
+	fgFaint = lipgloss.Color("#4F4F4F")
+	tabPlus = lipgloss.Color("#848484") // "+" indicator of the selected tab on the home strip: ocd tints the formfield colour over the raised background (tabs.rs tab_indicator returns "+" for the None item; observed #848484 on #202020)
+	accent  = lipgloss.Color("#7699FE")
 	// Warning amber (ocd theme text.warning / background.warning):
 	// the permission triangle and the "Waiting for permission… /
 	// Waiting for your answer…" busy phrases.

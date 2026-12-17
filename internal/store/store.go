@@ -13,7 +13,7 @@
 //
 // gopencode keeps the same shape, trimmed to what the TUI stores
 // today: sessions (id, title, custom title, model, mode,
-// directory, created, updated) and messages (session_id, seq
+// directory, todos JSON, created, updated) and messages (session_id, seq
 // order, role, title, body, detail, tool_call_id, tool_calls
 // JSON, patch, files JSON).
 // Tables the original has for other subsystems (inbox, compaction,
@@ -43,8 +43,17 @@ type SessionRow struct {
 	Model       string
 	Mode        string // "build" or "plan"
 	Directory   string // working directory the session belongs to ("" = recorded before directories were stored)
+	Todos       []Todo // the session's current todo list (the latest completed todowrite)
 	Created     time.Time
 	Updated     time.Time
+}
+
+// Todo is one entry of a session's todo list, in the same JSON
+// shape as the TUI's todoItem (kept here so the store does not
+// depend on the TUI package; the TUI adapter converts).
+type Todo struct {
+	Content string `json:"content"`
+	Status  string `json:"status"` // "pending" | "in_progress" | "completed" | "cancelled"
 }
 
 // DiffFile is one file of an edit/patch tool message's file list
@@ -128,6 +137,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   model        TEXT NOT NULL DEFAULT '',
   mode         TEXT NOT NULL DEFAULT 'build',
   directory    TEXT NOT NULL DEFAULT '',
+  todos        TEXT NOT NULL DEFAULT '[]',
   created      INTEGER NOT NULL,
   updated      INTEGER NOT NULL
 );
@@ -186,6 +196,10 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateAddDirectoryColumn(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateAddTodosColumn(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -254,6 +268,66 @@ func migrateAddDirectoryColumn(db *sql.DB) error {
 		return fmt.Errorf("store: migrate directory column: %w", err)
 	}
 	return nil
+}
+
+// migrateAddTodosColumn adds the todos column to databases
+// created before it existed (CREATE TABLE IF NOT EXISTS never
+// touches an existing table). Old rows keep todos '[]' (no list
+// recorded; the TUI rebuilds it from the transcript's latest
+// completed todowrite call when there is one).
+func migrateAddTodosColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return fmt.Errorf("store: migrate todos column: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return fmt.Errorf("store: migrate todos column: %w", err)
+		}
+		if name == "todos" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: migrate todos column: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN todos TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return fmt.Errorf("store: migrate todos column: %w", err)
+	}
+	return nil
+}
+
+// marshalTodos is a session row's todos as the stored JSON
+// ("[]" for no list, never "null").
+func marshalTodos(todos []Todo) (string, error) {
+	b, err := json.Marshal(todos)
+	if err != nil {
+		return "", err
+	}
+	if b == nil {
+		b = []byte("[]")
+	}
+	return string(b), nil
+}
+
+// unmarshalTodos reads a stored todos JSON back; an empty field
+// (a row written before the column existed, or by hand) reads
+// as no list rather than an error.
+func unmarshalTodos(s string) ([]Todo, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	var todos []Todo
+	if err := json.Unmarshal([]byte(s), &todos); err != nil {
+		return nil, err
+	}
+	return todos, nil
 }
 
 // Close closes the database.
@@ -331,11 +405,15 @@ func (s *Store) CreateSession(row SessionRow) (SessionRow, error) {
 	if row.Mode == "" {
 		row.Mode = "build"
 	}
-	_, err := s.db.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+	todos, err := marshalTodos(row.Todos)
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Directory, row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, todos, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
@@ -363,21 +441,25 @@ func (s *Store) SaveSession(row SessionRow, msgs []MessageRow) error {
 	if row.Mode == "" {
 		row.Mode = "build"
 	}
+	todos, err := marshalTodos(row.Todos)
+	if err != nil {
+		return fmt.Errorf("store: save session: %w", err)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   title=excluded.title, custom_title=excluded.custom_title,
 		   model=excluded.model, mode=excluded.mode,
-		   directory=excluded.directory,
+		   directory=excluded.directory, todos=excluded.todos,
 		   created=excluded.created, updated=excluded.updated`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Directory, row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, todos, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
@@ -469,16 +551,22 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 	var row SessionRow
 	var custom int
 	var created, updated int64
+	var todosJSON string
 	err := s.db.QueryRow(
-		`SELECT id, title, custom_title, model, mode, directory, created, updated
+		`SELECT id, title, custom_title, model, mode, directory, todos, created, updated
 		   FROM sessions WHERE id = ?`, id,
-	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &row.Directory, &created, &updated)
+	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &row.Directory, &todosJSON, &created, &updated)
 	if err == sql.ErrNoRows {
 		return SessionRow{}, ErrNotFound
 	}
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: get session: %w", err)
 	}
+	todos, err := unmarshalTodos(todosJSON)
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("store: get session: bad todos JSON: %w", err)
+	}
+	row.Todos = todos
 	row.CustomTitle = custom != 0
 	row.Created = time.UnixMilli(created)
 	row.Updated = time.UnixMilli(updated)
@@ -491,7 +579,7 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 // session has no user message yet.
 func (s *Store) ListSessions() ([]SessionSummary, error) {
 	rows, err := s.db.Query(
-		`SELECT id, title, custom_title, model, mode, directory, created, updated,
+		`SELECT id, title, custom_title, model, mode, directory, todos, created, updated,
 		        (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = sessions.id),
 		        (SELECT body FROM session_messages m
 		          WHERE m.session_id = sessions.id AND m.role = 'user'
@@ -507,10 +595,16 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 		var custom int
 		var created, updated int64
 		var preview sql.NullString
+		var todosJSON string
 		if err := rows.Scan(&sum.ID, &sum.Title, &custom, &sum.Model, &sum.Mode,
-			&sum.Directory, &created, &updated, &sum.MessageCount, &preview); err != nil {
+			&sum.Directory, &todosJSON, &created, &updated, &sum.MessageCount, &preview); err != nil {
 			return nil, fmt.Errorf("store: list sessions: %w", err)
 		}
+		todos, err := unmarshalTodos(todosJSON)
+		if err != nil {
+			return nil, fmt.Errorf("store: list sessions: bad todos JSON: %w", err)
+		}
+		sum.Todos = todos
 		sum.CustomTitle = custom != 0
 		sum.Created = time.UnixMilli(created)
 		sum.Updated = time.UnixMilli(updated)

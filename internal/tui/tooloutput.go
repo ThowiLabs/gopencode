@@ -739,3 +739,61 @@ func patchCountsLine(f diffFile) string {
 	b.WriteString(lipgloss.NewStyle().Foreground(fgBase).Background(bgBlock).Render(unit))
 	return b.String()
 }
+
+// renderTodoTool renders a todowrite call (ocd transcript.rs
+// "todowrite"): once completed with a non-empty list, the list
+// as a "# Todos" block — one item per row, the marker beside
+// the word-wrapped content (util/todo.rs todo_item: in_progress
+// in warning amber, cancelled faint and struck through, the
+// rest muted). A cleared list and a failed update are the
+// inline ⚙ rows; a call still running shows the spinner row.
+func (m *Model) renderTodoTool(msg Message, width int) []string {
+	if msg.executing {
+		return wrapToolLine(m.liveToolLine("Updating todos…"), width)
+	}
+	if len(msg.Todos) == 0 {
+		label := "Cleared todos"
+		if !todoWriteSucceeded(msg.Detail) {
+			label = "Todo update failed"
+		}
+		return wrapToolLine("⚙ "+label, width)
+	}
+	return renderTodoBlock(msg.Todos, width)
+}
+
+// renderTodoBlock is the "# Todos" block on its own, so the
+// transcript can also show the session's live list when no
+// todowrite row carries it (transcriptLines in model.go).
+func renderTodoBlock(todos []todoItem, width int) []string {
+	inner := width - 5
+	if inner < 5 {
+		inner = 5
+	}
+	out := []string{toolBlockRow(width)}
+	out = append(out, toolBlockLine(width, blockText("# Todos", fgMuted)))
+	out = append(out, toolBlockRow(width))
+	for _, todo := range todos {
+		fg := fgMuted
+		switch todo.Status {
+		case "in_progress":
+			fg = warningFG
+		case "cancelled":
+			fg = fgFaint
+		}
+		marker := todoMarker(todo.Status) + " "
+		for i, line := range wrapPlainText(todo.Content, inner-len([]rune(marker)), wrapWord) {
+			head := marker
+			if i > 0 {
+				head = strings.Repeat(" ", len([]rune(marker)))
+			}
+			content := lipgloss.NewStyle().Foreground(fg).Background(bgBlock)
+			if todo.Status == "cancelled" {
+				content = content.Strikethrough(true)
+			}
+			out = append(out, toolBlockLine(width,
+				blockText(head, fg)+content.Render(line)))
+		}
+	}
+	out = append(out, toolBlockRow(width))
+	return out
+}

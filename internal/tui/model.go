@@ -983,12 +983,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if title == "" {
 			title = "Question"
 		}
-		m.question = &questionForm{
-			title:   title,
-			prompt:  msg.ask.question,
-			options: msg.ask.options,
-			custom:  true,
-		}
+		m.question = newQuestionForm(title, msg.ask.question, msg.ask.options, msg.ask.multiple)
 		m.resize()
 		return m, nil
 	case questionGateDoneMsg:

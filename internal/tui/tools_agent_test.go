@@ -337,7 +337,6 @@ func TestQuestionValidation(t *testing.T) {
 	}{
 		{`{"questions":[]}`, "missing \"questions\""},
 		{`{"questions":[{"question":"Q?","options":[]}]}`, "no \"options\""},
-		{`{"questions":[{"question":"Q?","options":[{"label":"A"}],"multiple":true}]}`, "multiple selection is not supported"},
 		{`{"questions":[{"question":"Q?","options":[{"label":""}]}]}`, "missing its \"label\""},
 	} {
 		_, err := exec.Execute(context.Background(), openai.ToolCall{

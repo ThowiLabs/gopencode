@@ -22,12 +22,13 @@ package tui
 //
 // question (opencode "question"): asks the user with options and
 // waits. Opencode's form supports multiple questions and
-// multi-select; gopencode's dock form (question.go) is
-// single-select, so the handler asks the questions one at a time
-// and rejects multiple:true with a clear error. The bridge to the
-// TUI is a questionGate, modelled on the permissionGate: the
-// handler blocks on it, a tea.Cmd waits for the ask, Update opens
-// the form, and the user's choice comes back on the ask's reply
+// multi-select; gopencode's dock form (question.go) asks the
+// questions one at a time and supports multi-select
+// (multiple: true — checkboxes, space/digits toggle, Enter
+// submits the checked set). The bridge to the TUI is a
+// questionGate, modelled on the permissionGate: the handler
+// blocks on it, a tea.Cmd waits for the ask, Update opens the
+// form, and the user's choice comes back on the ask's reply
 // channel.
 //
 // todowrite (opencode "todo" + todowrite.txt): keeps the session's
@@ -116,6 +117,7 @@ func init() {
 				"4. Offer choices to the user about what direction to take.\n\n" +
 				"Usage notes:\n" +
 				"- A \"Type your own answer\" option is added automatically; don't include a separate option for free form answers\n" +
+				"- Set `multiple: true` to allow selecting more than one option\n" +
 				"- If you recommend a specific option, make that the first option in the list and add \"(Recommended)\" at the end of the label",
 			Parameters: map[string]any{
 				"type": "object",
@@ -154,7 +156,7 @@ func init() {
 								},
 								"multiple": map[string]any{
 									"type":        "boolean",
-									"description": "Allow selecting more than one option. Not supported yet: keep it false.",
+									"description": "Allow selecting more than one option.",
 								},
 							},
 							"required": []string{"question", "options"},
@@ -452,7 +454,9 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 
 // --- question --------------------------------------------------------------
 
-// questionAnswer is one answered (or dismissed) tool question.
+// questionAnswer is one answered (or dismissed) tool question. A
+// multi-select answer carries the selected labels joined with
+// ", " (opencode's format for the picks).
 type questionAnswer struct {
 	answer    string
 	dismissed bool
@@ -465,6 +469,7 @@ type questionAsk struct {
 	header   string
 	question string
 	options  []questionOption
+	multiple bool
 	reply    chan questionAnswer // buffered (1): the answer, or nothing when abandoned
 }
 
@@ -503,7 +508,7 @@ var errQuestionGateClosed = fmt.Errorf("question closed (turn ended)")
 // turn's context is cancelled, or the gate closes. A closed gate
 // fails fast (checked first, so no ask is ever enqueued for a
 // turn that already ended).
-func (g *questionGate) ask(ctx context.Context, header, question string, options []questionOption) (questionAnswer, error) {
+func (g *questionGate) ask(ctx context.Context, header, question string, options []questionOption, multiple bool) (questionAnswer, error) {
 	select {
 	case <-g.done:
 		return questionAnswer{}, errQuestionGateClosed
@@ -513,6 +518,7 @@ func (g *questionGate) ask(ctx context.Context, header, question string, options
 		header:   header,
 		question: question,
 		options:  options,
+		multiple: multiple,
 		reply:    make(chan questionAnswer, 1),
 	}
 	select {
@@ -717,9 +723,6 @@ func handleQuestion(e *realToolExecutor, ctx context.Context, args json.RawMessa
 		if len(q.Options) == 0 {
 			return "", fmt.Errorf("question: %q has no \"options\"", firstLine(q.Question))
 		}
-		if q.Multiple {
-			return "", fmt.Errorf("question: multiple selection is not supported yet (the form is single-select); ask %q again with \"multiple\": false", firstLine(q.Question))
-		}
 		var options []questionOption
 		for _, o := range q.Options {
 			if strings.TrimSpace(o.Label) == "" {
@@ -731,7 +734,7 @@ func handleQuestion(e *realToolExecutor, ctx context.Context, args json.RawMessa
 		if header == "" {
 			header = "Question"
 		}
-		ans, err := gate.ask(ctx, header, q.Question, options)
+		ans, err := gate.ask(ctx, header, q.Question, options, q.Multiple)
 		if err != nil {
 			return "", err
 		}

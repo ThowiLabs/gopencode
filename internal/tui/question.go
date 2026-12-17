@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
@@ -29,6 +30,18 @@ import (
 // once, a digit 1-9 selects and submits an option at once, Enter on
 // the custom row starts editing (text, Enter submits, Esc leaves
 // edit mode), Esc dismisses, ctrl+c cancels.
+//
+// Multi-select (multiple: true) keeps the same movement and adds
+// checkboxes: space toggles the highlighted option (ocd form_key:
+// "space" if multi), a digit moves to that option and toggles it
+// instead of submitting, and Enter submits the checked set. Ocd
+// submits a multiselect from its review tab; this dock form has no
+// tabs (questions are asked one at a time), so Enter is the
+// explicit submit. Enter with nothing checked does nothing. The
+// custom row works as in ocd: Enter (or space, or its digit)
+// starts editing, Enter while editing commits the text into the
+// checked set and returns to the list, and the final Enter sends
+// the checked labels plus the custom text, joined with ", ".
 
 // questionOption is one selectable answer.
 type questionOption struct {
@@ -38,14 +51,68 @@ type questionOption struct {
 
 // questionForm is a pending agent question.
 type questionForm struct {
-	title   string
-	prompt  string
-	options []questionOption
-	custom  bool
-	row     int  // selected row: 0..len(options)-1, then the custom row
-	editing bool // editing a custom answer
-	text    string
-	cursor  int
+	title    string
+	prompt   string
+	options  []questionOption
+	custom   bool
+	multiple bool   // multi-select: checkboxes + explicit Enter submit
+	checked  []bool // per-option checks (multiple only)
+	// customText is the committed custom answer (multiple only):
+	// Enter while editing commits it into the checked set, shown
+	// checked on the custom row; text is the edit buffer.
+	customText string
+	customIn   bool
+	row        int  // selected row: 0..len(options)-1, then the custom row
+	editing    bool // editing a custom answer
+	text       string
+	cursor     int
+}
+
+// newQuestionForm builds the form for one tool question.
+func newQuestionForm(title, prompt string, options []questionOption, multiple bool) *questionForm {
+	q := &questionForm{
+		title:    title,
+		prompt:   prompt,
+		options:  options,
+		custom:   true,
+		multiple: multiple,
+	}
+	if multiple {
+		q.checked = make([]bool, len(options))
+	}
+	return q
+}
+
+// toggle flips one option's check (multiple only).
+func (q *questionForm) toggle(i int) {
+	if i >= 0 && i < len(q.checked) {
+		q.checked[i] = !q.checked[i]
+	}
+}
+
+// multiAnswer is the checked set as one answer string: the checked
+// labels in option order, then the committed custom text (unless it
+// duplicates a checked label, as in ocd's set_answer), joined with
+// ", " — opencode's answer format for a multi-select question.
+func (q *questionForm) multiAnswer() string {
+	var picks []string
+	for i, opt := range q.options {
+		if i < len(q.checked) && q.checked[i] {
+			picks = append(picks, opt.label)
+		}
+	}
+	if q.customIn && q.customText != "" {
+		dup := false
+		for _, p := range picks {
+			if p == q.customText {
+				dup = true
+			}
+		}
+		if !dup {
+			picks = append(picks, q.customText)
+		}
+	}
+	return strings.Join(picks, ", ")
 }
 
 // totalRows is the number of selectable rows (options + custom).
@@ -100,11 +167,25 @@ func (m *Model) questionRows(inner int) []string {
 			num = dlgStyle(accent, false)
 			lbl = dlgStyle(accent, false)
 		}
-		content := num.Render(strconv.Itoa(i+1)+". ") + lbl.Render(opt.label)
-		rows = append(rows, body(content, len(strconv.Itoa(i+1))+2+len([]rune(opt.label))))
+		content := num.Render(strconv.Itoa(i+1) + ". ")
+		used := len(strconv.Itoa(i+1)) + 2
+		if q.multiple {
+			box, boxStyle := "[ ] ", dlgStyle(fgMuted, false)
+			if i < len(q.checked) && q.checked[i] {
+				box, boxStyle = "[✓] ", dlgStyle(accent, false)
+			}
+			content += boxStyle.Render(box)
+			used += 4
+		}
+		content += lbl.Render(opt.label)
+		rows = append(rows, body(content, used+len([]rune(opt.label))))
 		if opt.desc != "" {
-			desc := dialogSpaces(3) + dlgStyle(fgMuted, false).Render(opt.desc)
-			rows = append(rows, body(desc, 3+len([]rune(opt.desc))))
+			indent := 3
+			if q.multiple {
+				indent = 7
+			}
+			desc := dialogSpaces(indent) + dlgStyle(fgMuted, false).Render(opt.desc)
+			rows = append(rows, body(desc, indent+len([]rune(opt.desc))))
 		}
 	}
 	if q.custom {
@@ -115,6 +196,9 @@ func (m *Model) questionRows(inner int) []string {
 			num = dlgStyle(accent, false)
 		}
 		text := q.text
+		if q.multiple && !q.editing {
+			text = q.customText
+		}
 		if text == "" {
 			text = "Type your own answer"
 		}
@@ -122,8 +206,18 @@ func (m *Model) questionRows(inner int) []string {
 		if q.editing {
 			tst = dlgStyle(accent, false)
 		}
-		content := num.Render(strconv.Itoa(i+1)+". ") + tst.Render(text)
-		rows = append(rows, body(content, len(strconv.Itoa(i+1))+2+len([]rune(text))))
+		content := num.Render(strconv.Itoa(i+1) + ". ")
+		used := len(strconv.Itoa(i+1)) + 2
+		if q.multiple {
+			box, boxStyle := "[ ] ", dlgStyle(fgMuted, false)
+			if q.customIn {
+				box, boxStyle = "[✓] ", dlgStyle(accent, false)
+			}
+			content += boxStyle.Render(box)
+			used += 4
+		}
+		content += tst.Render(text)
+		rows = append(rows, body(content, used+len([]rune(text))))
 	}
 	rows = append(rows, bar+dialogSpaces(inner-1))
 	escWord := " dismiss"
@@ -131,9 +225,16 @@ func (m *Model) questionRows(inner int) []string {
 		escWord = " close"
 	}
 	hints := dlgStyle(fgBase, false).Render("↑↓") + dlgStyle(fgMuted, false).Render(" select") +
-		dialogSpaces(2) + dlgStyle(fgBase, false).Render("enter") + dlgStyle(fgMuted, false).Render(" submit") +
+		dialogSpaces(2)
+	hintLen := len("↑↓ select  ")
+	if q.multiple && !q.editing {
+		hints += dlgStyle(fgBase, false).Render("space") + dlgStyle(fgMuted, false).Render(" toggle") +
+			dialogSpaces(2)
+		hintLen += len("space toggle  ")
+	}
+	hints += dlgStyle(fgBase, false).Render("enter") + dlgStyle(fgMuted, false).Render(" submit") +
 		dialogSpaces(2) + dlgStyle(fgBase, false).Render("esc") + dlgStyle(fgMuted, false).Render(escWord)
-	rows = append(rows, body(hints, len("↑↓ select  enter submit  esc")+len(escWord)))
+	rows = append(rows, body(hints, hintLen+len("enter submit  esc")+len(escWord)))
 	rows = append(rows, bar+dialogSpaces(inner-1))
 	return rows
 }
@@ -179,8 +280,8 @@ func (q *questionForm) questionEdit(msg tea.KeyMsg) {
 }
 
 // handleQuestionKey handles one key while the question form is open
-// (ocd app/input.rs form_key, single-select). Returns true when the
-// key was consumed (the form swallows every key while open).
+// (ocd app/input.rs form_key). Returns true when the key was
+// consumed (the form swallows every key while open).
 func (m *Model) handleQuestionKey(msg tea.KeyMsg) bool {
 	q := m.question
 	if q == nil {
@@ -189,9 +290,25 @@ func (m *Model) handleQuestionKey(msg tea.KeyMsg) bool {
 	if q.editing {
 		switch msg.String() {
 		case "enter":
+			if q.multiple {
+				// Commit the custom text into the checked
+				// set and return to the list (ocd's
+				// set_answer appends it); the final Enter
+				// on an option row submits the set. An
+				// empty text commits nothing and clears
+				// any earlier custom answer.
+				q.customText = q.text
+				q.customIn = q.text != ""
+				q.editing = false
+				return true
+			}
 			m.resolveQuestion(q.text, false)
 			return true
 		case "esc":
+			if q.multiple {
+				q.text = q.customText // drop the uncommitted edit
+				q.cursor = len(q.text)
+			}
 			q.editing = false
 			return true
 		case "ctrl+c":
@@ -206,24 +323,61 @@ func (m *Model) handleQuestionKey(msg tea.KeyMsg) bool {
 		q.row = (q.row - 1 + q.totalRows()) % q.totalRows()
 	case "down", "j":
 		q.row = (q.row + 1) % q.totalRows()
+	case " ":
+		// Space toggles in multi-select (ocd form_key); on the
+		// custom row it starts editing, like Enter. In
+		// single-select space does nothing.
+		if q.multiple {
+			if q.row < len(q.options) {
+				q.toggle(q.row)
+			} else {
+				q.startCustomEdit()
+			}
+		}
 	case "enter":
 		if q.row < len(q.options) {
-			m.resolveQuestion(q.options[q.row].label, false)
+			if q.multiple {
+				// Explicit submit of the checked set; with
+				// nothing checked Enter does nothing (the
+				// form stays open, Esc still dismisses).
+				if ans := q.multiAnswer(); ans != "" {
+					m.resolveQuestion(ans, false)
+				}
+			} else {
+				m.resolveQuestion(q.options[q.row].label, false)
+			}
 		} else {
-			q.editing = true
+			q.startCustomEdit()
 		}
 	case "esc", "ctrl+c":
 		m.resolveQuestion("", true)
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		idx := int(msg.String()[0] - '1')
 		if idx < len(q.options) {
-			m.resolveQuestion(q.options[idx].label, false)
+			if q.multiple {
+				q.row = idx
+				q.toggle(idx)
+			} else {
+				m.resolveQuestion(q.options[idx].label, false)
+			}
 		} else if idx == len(q.options) && q.custom {
 			q.row = idx
-			q.editing = true
+			q.startCustomEdit()
 		}
 	}
 	return true // the form swallows every other key (prompt inactive)
+}
+
+// startCustomEdit opens the custom row for editing. In
+// multi-select the buffer starts from the committed custom text,
+// so it can be revised; in single-select it keeps whatever was
+// typed before (today's behaviour).
+func (q *questionForm) startCustomEdit() {
+	if q.multiple {
+		q.text = q.customText
+		q.cursor = len(q.text)
+	}
+	q.editing = true
 }
 
 // resolveQuestion closes the form, stops the busy phase and records

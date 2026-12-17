@@ -97,13 +97,21 @@ Tools (all native Go, matching opencode behaviour): read, write,
 edit, grep, glob, shell (the system's own shell — bash on
 Linux/macOS, PowerShell or cmd on Windows — launched as a child
 process, so `|`, `&&`, `cd` work as the real shell interprets them),
-task (subagents), skill, todowrite, plus web fetch and LSP helpers. The shell
+task (subagents), skill, todowrite, question, plus web fetch and LSP helpers. The shell
 runs with a live spinner and elapsed time on the running-tool row.
 A completed todowrite call shows the session's todo list in the
 transcript as a `# Todos` block (`[✓]` completed, `[•]` in progress
 in warning amber, `[ ]` pending, `[-]` cancelled faint and struck
 through); each call refreshes it, and the list persists with the
 session in `sessions.db`, so it is still there after a reload.
+The question tool lets the model ask you with options in a dock
+panel that replaces the composer: `↑`/`↓` (or `j`/`k`) move, Enter
+or a digit picks an option, and a "Type your own answer" row takes
+free text. With `multiple: true` the options get checkboxes —
+space or a digit toggles, Enter submits the checked set (a typed
+custom answer joins it), and Enter with nothing checked does
+nothing. Esc dismisses the question and the turn continues with
+that refusal; questions are asked one at a time, in order.
 
 Permissions: `full access` (auto accept) or prompt per tool call,
 set in `/settings`; the setting persists in `settings.json`.

@@ -10,6 +10,13 @@
 // public tunnel URL (phase 2) makes the loopback endpoint
 // reachable from web clients. OAuth arrives in a later phase
 // on this same endpoint; see README.md in this package.
+//
+// Full control is opt-in (mcpServer.fullControl in
+// settings.json, or /start-mcp --full-control for one run):
+// connected clients may then call a bounded set of harness
+// tools directly, under the same /settings permission policy
+// as a turn. It is declared permanently in the dialog and the
+// strip while on; changing it requires clients to reconnect.
 package mcpserver
 
 import (
@@ -39,6 +46,10 @@ type Module struct {
 	server *server
 	host   module.TaskHost
 	opts   module.StartOptions
+	// pendingFullControl is a --full-control/--no-full-control
+	// flag for the next start, overriding the config for that
+	// run; cleared when the server starts or stops.
+	pendingFullControl *bool
 }
 
 var _ module.ServerModule = (*Module)(nil)
@@ -65,6 +76,10 @@ func (m *Module) Start(host module.TaskHost, opts module.StartOptions) (module.S
 	cfg, err := loadConfig(opts.ConfigDir)
 	if err != nil {
 		return module.ServerInfo{}, err
+	}
+	if m.pendingFullControl != nil {
+		cfg.FullControl = *m.pendingFullControl
+		m.pendingFullControl = nil
 	}
 	store, err := openStore(opts.ConfigDir)
 	if err != nil {
@@ -94,6 +109,7 @@ func (m *Module) Stop(ctx context.Context) error {
 	srv := m.server
 	host := m.host
 	m.server = nil
+	m.pendingFullControl = nil
 	m.mu.Unlock()
 	if srv == nil {
 		return nil
@@ -143,13 +159,33 @@ func (m *Module) RunCommand(ctx context.Context, host module.TaskHost, opts modu
 
 func (m *Module) runStart(ctx context.Context, host module.TaskHost, opts module.StartOptions, args []string) (module.CommandResult, error) {
 	rotate := false
+	var fullControl *bool
 	for _, arg := range args {
 		switch arg {
 		case "--rotate-token":
 			rotate = true
+		case "--full-control":
+			on := true
+			fullControl = &on
+		case "--no-full-control":
+			off := false
+			fullControl = &off
 		default:
-			return module.CommandResult{}, fmt.Errorf("unknown /start-mcp argument %q (only --rotate-token)", arg)
+			return module.CommandResult{}, fmt.Errorf("unknown /start-mcp argument %q (only --rotate-token, --full-control, --no-full-control)", arg)
 		}
+	}
+	if fullControl != nil {
+		// The flag wins over the config for this run: applied
+		// to the live server when one is running (clients must
+		// reconnect to see the tool list change), else carried
+		// into the start below.
+		m.mu.Lock()
+		if m.server != nil {
+			m.server.setFullControl(*fullControl)
+		} else {
+			m.pendingFullControl = fullControl
+		}
+		m.mu.Unlock()
 	}
 	info, err := m.Start(host, opts)
 	if err != nil {
@@ -191,6 +227,9 @@ func (m *Module) runStart(ctx context.Context, host module.TaskHost, opts module
 		message = "MCP server running at " + info.PublicURL
 	} else if st.Message != "" {
 		message += " (" + st.Message + ")"
+	}
+	if st.FullControl {
+		message += " · FULL CONTROL"
 	}
 	return module.CommandResult{
 		Message: message,

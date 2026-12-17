@@ -65,7 +65,10 @@ var skillsSeedFS embed.FS
 // (label, tab dot, strip naming, cancel trace) — same caveat.
 // Version 8 teaches it the client session controls (own tabs
 // only: list_models/set_model/open/close/rename) — same caveat.
-const skillsSeedVersion = 8
+// Version 9 teaches it full control (opt-in direct harness
+// tools, FULL CONTROL declaration, auth rate limit) — same
+// caveat.
+const skillsSeedVersion = 9
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

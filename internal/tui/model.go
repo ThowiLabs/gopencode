@@ -108,6 +108,13 @@ type Message struct {
 	// model — the prompt arrives as a plain user message.
 	OriginClient string
 	OriginKind   string
+	// directID marks a tool row a client's direct full-control
+	// call created (module_host.go): it finds the row again
+	// when the call finishes, wherever the transcript moved
+	// meanwhile. The row deliberately has no toolCallID, so
+	// agentHistory skips it and the model never sees direct
+	// calls. In memory only, never persisted.
+	directID string
 }
 
 // originLabel is the transcript label of an external client's
@@ -966,6 +973,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The 1 s idle-countdown tick for the server strip row;
 		// it stops re-arming once the row is idle.
 		return m, m.handleModuleServerTick(msg.gen)
+	case moduleDirectDoneMsg:
+		// A direct full-control call finished (module_host.go):
+		// complete its green tool row, persist, answer the
+		// client and start the next queued remote action.
+		return m, m.handleModuleDirectDone(msg)
 	case agentEventMsg:
 		return m.handleAgentEvents([]agentEvent{msg.ev})
 	case agentEventsMsg:
@@ -1038,14 +1050,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// wait timed out: the command exits, nothing to do.
 		return m, nil
 	case permissionAskMsg:
-		// One tool call of a running turn is waiting for the
-		// user's permission (stage 2 step 2): open the permission
-		// dock panel for it and keep listening for the next ask.
-		// A panel is already open (two asks racing): reject this
-		// one so the tool does not hang, and keep listening.
+		// One tool call of a running turn (or a direct
+		// full-control call) is waiting for the user's
+		// permission (stage 2 step 2): open the permission dock
+		// panel for it and keep listening for the next ask. A
+		// panel is already open (a local ask and a remote one
+		// colliding): reject this one with the honest reason so
+		// the tool does not hang and the caller can retry, and
+		// keep listening.
 		if m.permission != nil {
 			select {
-			case msg.ask.reply <- "reject":
+			case msg.ask.reply <- "reject:another permission prompt is already open; retry the call":
 			default:
 			}
 			return m, waitPermAskCmd(msg.gate)
@@ -1083,10 +1098,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case secondTickMsg:
 		// Piece 8: the elapsed-time counter, once a second
-		// per running session (ocd's busy timer).
+		// per running session (ocd's busy timer) — and for the
+		// session a direct call is executing in, so its row
+		// and strip elapsed agree.
 		if m.anyRunning() {
 			for i := range m.sessions {
-				if m.sessions[i].running {
+				if m.sessions[i].running || m.directActiveIn(m.sessions[i].id) {
 					m.sessions[i].busySecs++
 				}
 			}
@@ -2157,9 +2174,12 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// sent: it goes to the session's inbox (opencode's steer
 	// queue, inbox.go) and is delivered as a new turn when the
 	// running one ends — the text leaves the composer instead of
-	// sitting in it. Slash commands still work — /quit, /demo
-	// and friends must stay available.
-	if !strings.HasPrefix(text, "/") && m.cur().running {
+	// sitting in it. A direct full-control call executing in
+	// this tab queues the same way (the session does not fake
+	// turn-running, but a local turn must not run concurrently
+	// with the call in the same tab). Slash commands still
+	// work — /quit, /demo and friends must stay available.
+	if !strings.HasPrefix(text, "/") && (m.cur().running || m.directActiveIn(m.cur().id)) {
 		m.enqueueInbox(m.cur(), text, imgs)
 		m.textarea.Reset()
 		m.slashSel = 0
@@ -2614,103 +2634,15 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		}
 		return m.renderThinkingGroup([]Message{msg}, width)
 	case "tool":
-		// A tool call the stream named but never completed:
-		// never executed — one muted line with the reason,
-		// not the tool's block (there is no result to show,
-		// and a "# Wrote <path>" header would lie about a
-		// file that was never written).
-		if msg.failed {
-			line := "→ " + strings.Title(msg.Title) + " " + msg.Body + " — not executed (" + msg.Detail + ")"
-			return wrapToolLine(line, width)
+		// A direct full-control call's row carries the client's
+		// green origin label above the tool row itself, like its
+		// messages: the same row the agent's call would show,
+		// visibly not the agent's.
+		lines := m.renderToolMessage(msg, width)
+		if label := msg.originLabel(); label != "" {
+			lines = append([]string{"   " + successText(label)}, lines...)
 		}
-		// A tool call still streaming in: one muted line with
-		// the verb and the arguments so far — the row becomes
-		// the tool's block only once the call completes and
-		// executes. While no argument has arrived yet the
-		// summary is just the tool name, so the verb stands
-		// alone ("Writing…", not "Writing write…"). The
-		// spinner replaces the "→" and the elapsed time rides
-		// behind, so the row animates while the arguments
-		// stream in instead of sitting static.
-		if msg.pending {
-			// An edit/write whose arguments are streaming
-			// in with a diff to show: the block header plus
-			// the provisional diff (live-diff phase 1). Any
-			// other pending call — or an edit/write with
-			// nothing to preview yet — stays the one muted
-			// line with the verb and the arguments so far.
-			if (msg.Title == "edit" || msg.Title == "write") && msg.PendingDiff != "" {
-				return m.renderPendingDiffTool(msg, width)
-			}
-			// A todowrite still streaming in is ocd's
-			// "Updating todos…" row; the "# Todos" block
-			// replaces it once the call completes.
-			if msg.Title == "todowrite" {
-				return wrapToolLine(m.spinnerGlyph()+" Updating todos…"+m.liveToolElapsed(), width)
-			}
-			line := m.spinnerGlyph() + " " + pendingToolVerb(msg.Title) + " "
-			if msg.Body != "" && msg.Body != msg.Title {
-				line += msg.Body + " "
-			}
-			line += "…" + m.liveToolElapsed()
-			return wrapToolLine(line, width)
-		}
-		// Tool calls are expandable (ocd: clicking a tool call
-		// toggles it). Bash, read, edit, write and patch start
-		// collapsed as preview blocks; the other tools start
-		// collapsed as a one-liner.
-		// There is no chevron or other marker on the line in ocd:
-		// the toggle is visible in the block appearing/disappearing.
-		switch msg.Title {
-		case "grep", "glob":
-			verb := "Grep"
-			if msg.Title == "glob" {
-				verb = "Glob"
-			}
-			line := "✱ " + verb + " " + msg.Body
-			if msg.Detail != "" {
-				line += " " + msg.Detail
-			}
-			if msg.executing {
-				line = m.liveToolLine(line)
-			}
-			return wrapToolLine(line, width)
-		case "bash", "shell":
-			return m.renderBashTool(msg, width)
-		case "read":
-			// A read of a file shows its content in a block with
-			// line numbers (ocd render_tool "read"); a directory
-			// listing stays the old one-liner, one entry per line.
-			if isReadDirListing(msg.Detail) {
-				line := "→ Read " + msg.Body
-				if msg.Detail != "" {
-					line += " " + msg.Detail
-				}
-				if msg.executing {
-					line = m.liveToolLine(line)
-				}
-				return wrapToolLine(line, width)
-			}
-			return m.renderReadTool(msg, width)
-		case "edit":
-			return m.renderEditTool(msg, width)
-		case "write":
-			return m.renderWriteTool(msg, width)
-		case "patch":
-			return m.renderPatchTool(msg, width)
-		case "todowrite":
-			return m.renderTodoTool(msg, width)
-		default: // other inline tools
-			verb := strings.Title(msg.Title)
-			line := "→ " + verb + " " + msg.Body
-			if msg.Detail != "" {
-				line += " " + msg.Detail
-			}
-			if msg.executing {
-				line = m.liveToolLine(line)
-			}
-			return wrapToolLine(line, width)
-		}
+		return lines
 	case "footer":
 		agent := strings.Title(mode)
 		line := "   " + fgText(agentColor(mode), agent) + mutedText(" · "+msg.Body)
@@ -2734,6 +2666,109 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 			}
 		}
 		return out
+	}
+}
+
+
+// renderToolMessage renders one tool row (the agent's call or a
+// client's direct call; renderMessage adds the origin label).
+func (m *Model) renderToolMessage(msg Message, width int) []string {
+	// A tool call the stream named but never completed:
+	// never executed — one muted line with the reason,
+	// not the tool's block (there is no result to show,
+	// and a "# Wrote <path>" header would lie about a
+	// file that was never written).
+	if msg.failed {
+		line := "→ " + strings.Title(msg.Title) + " " + msg.Body + " — not executed (" + msg.Detail + ")"
+		return wrapToolLine(line, width)
+	}
+	// A tool call still streaming in: one muted line with
+	// the verb and the arguments so far — the row becomes
+	// the tool's block only once the call completes and
+	// executes. While no argument has arrived yet the
+	// summary is just the tool name, so the verb stands
+	// alone ("Writing…", not "Writing write…"). The
+	// spinner replaces the "→" and the elapsed time rides
+	// behind, so the row animates while the arguments
+	// stream in instead of sitting static.
+	if msg.pending {
+		// An edit/write whose arguments are streaming
+		// in with a diff to show: the block header plus
+		// the provisional diff (live-diff phase 1). Any
+		// other pending call — or an edit/write with
+		// nothing to preview yet — stays the one muted
+		// line with the verb and the arguments so far.
+		if (msg.Title == "edit" || msg.Title == "write") && msg.PendingDiff != "" {
+			return m.renderPendingDiffTool(msg, width)
+		}
+		// A todowrite still streaming in is ocd's
+		// "Updating todos…" row; the "# Todos" block
+		// replaces it once the call completes.
+		if msg.Title == "todowrite" {
+			return wrapToolLine(m.spinnerGlyph()+" Updating todos…"+m.liveToolElapsed(), width)
+		}
+		line := m.spinnerGlyph() + " " + pendingToolVerb(msg.Title) + " "
+		if msg.Body != "" && msg.Body != msg.Title {
+			line += msg.Body + " "
+		}
+		line += "…" + m.liveToolElapsed()
+		return wrapToolLine(line, width)
+	}
+	// Tool calls are expandable (ocd: clicking a tool call
+	// toggles it). Bash, read, edit, write and patch start
+	// collapsed as preview blocks; the other tools start
+	// collapsed as a one-liner.
+	// There is no chevron or other marker on the line in ocd:
+	// the toggle is visible in the block appearing/disappearing.
+	switch msg.Title {
+	case "grep", "glob":
+		verb := "Grep"
+		if msg.Title == "glob" {
+			verb = "Glob"
+		}
+		line := "✱ " + verb + " " + msg.Body
+		if msg.Detail != "" {
+			line += " " + msg.Detail
+		}
+		if msg.executing {
+			line = m.liveToolLine(line)
+		}
+		return wrapToolLine(line, width)
+	case "bash", "shell":
+		return m.renderBashTool(msg, width)
+	case "read":
+		// A read of a file shows its content in a block with
+		// line numbers (ocd render_tool "read"); a directory
+		// listing stays the old one-liner, one entry per line.
+		if isReadDirListing(msg.Detail) {
+			line := "→ Read " + msg.Body
+			if msg.Detail != "" {
+				line += " " + msg.Detail
+			}
+			if msg.executing {
+				line = m.liveToolLine(line)
+			}
+			return wrapToolLine(line, width)
+		}
+		return m.renderReadTool(msg, width)
+	case "edit":
+		return m.renderEditTool(msg, width)
+	case "write":
+		return m.renderWriteTool(msg, width)
+	case "patch":
+		return m.renderPatchTool(msg, width)
+	case "todowrite":
+		return m.renderTodoTool(msg, width)
+	default: // other inline tools
+		verb := strings.Title(msg.Title)
+		line := "→ " + verb + " " + msg.Body
+		if msg.Detail != "" {
+			line += " " + msg.Detail
+		}
+		if msg.executing {
+			line = m.liveToolLine(line)
+		}
+		return wrapToolLine(line, width)
 	}
 }
 
@@ -3145,6 +3180,31 @@ func (m Model) statusStrip() []string {
 	// static once idle. With no server running the strip is
 	// byte-identical to ocd's.
 	serverRows := m.serverStatusRows()
+	// A direct full-control call executing in the shown tab
+	// gets the busy strip too (phase phrase, shell detail,
+	// elapsed), without an interrupt hint — there is no turn
+	// for esc to interrupt; the server row below names the
+	// client. The session does not fake running.
+	if !m.cur().running && m.directActiveIn(m.cur().id) {
+		jump := m.jumpRow()
+		if m.permission != nil {
+			busy := "  " + accentText(m.spinnerGlyph()) + warningText(" Waiting for permission…") +
+				mutedText(fmt.Sprintf(" (%ds)", m.cur().busySecs))
+			return append(append([]string{jump, busy}, serverRows...), "")
+		}
+		width := m.width - 4
+		if jump != "" {
+			width -= len("Jump to latest ↓") + 1
+		}
+		rows := []string{jump, "  " + m.busyLine(width, "")}
+		if cmd := m.cur().busyDetail(); cmd != "" {
+			room := maxInt(0, width-4)
+			rows = append(rows, "  "+mutedText("$ ")+mutedText(truncateWidth(cmd, room)))
+		}
+		rows = append(rows, serverRows...)
+		rows = append(rows, "")
+		return rows
+	}
 	if !m.cur().running {
 		// Queued inbox messages show discreetly in the strip's
 		// single row ("1 queued"); the jump label (when scrolled

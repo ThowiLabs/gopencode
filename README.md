@@ -219,8 +219,10 @@ static token, sent as an `Authorization: Bearer` header or as
 `?token=` in the URL — treat the token URL like a password;
 `/start-mcp --rotate-token` mints a new one and invalidates
 the old at once. No or invalid credential answers 401 with a
-`WWW-Authenticate` challenge. OAuth is a later phase on this
-same endpoint. Several clients connect at once, each with its
+`WWW-Authenticate` challenge; failed attempts are counted per
+source IP and rate-limited (10 failures in 5 minutes block the
+IP for 5 minutes with 429 + `Retry-After`). OAuth is a later
+phase on this same endpoint. Several clients connect at once, each with its
 own MCP session and its own tabs, seeing only its own tasks;
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
@@ -240,7 +242,33 @@ session. `set_model` validates against the known models
 (unknown id = error with the valid list) and changes only
 that session — never the user's selected/recent preferences;
 a running turn keeps its model, a queued task applies the
-new one when it starts. Each task is a normal turn in the
+new one when it starts. Full control is opt-in
+(`"fullControl": true` in `mcpServer`, or
+`/start-mcp --full-control` for one run; `--no-full-control`
+turns it off for the run): clients may then call
+`shell`/`read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/
+`list`/`webfetch`/`websearch` directly — the agent's own tool
+names and schemas, plus an optional `session_id` naming one
+of the client's tabs — instead of only queueing tasks. With
+full control off those tools do not appear in `tools/list`
+and calling one is an unknown-tool error; changing the mode
+requires clients to reconnect. While it is on, the dialog and
+the strip declare `FULL CONTROL` permanently, also in idle.
+A direct call runs in gopencode's working directory through
+the same executor and `/settings` permission policy as a
+turn's call (deny rules always win; in ask mode the user
+approves on screen, and a collision with another open prompt
+rejects honestly instead of hanging), serialized FIFO with
+tasks, visible live as a green tool row in the client's tab
+before it executes, with the strip naming client and action.
+Output and diffs carry the agent tools' truncation limits;
+long shell commands should use `background: true` because
+web clients cut a single call off. The agent does not see
+direct calls in its history, and direct edits are not covered
+by `/rewind`. Token plus full control is remote shell as the
+machine's user: the gates are the token, the opt-in, the
+permission mode, the deny rules, total visibility and
+`/stop-mcp` — there is no sandbox. Each task is a normal turn in the
 client's tab, in gopencode's working directory, under the
 `/settings` permission mode exactly like a local turn. Client activity is
 fully visible, never a generic "task running": the client's
@@ -267,7 +295,8 @@ marking and tab dot survive a relaunch; exports name it
 strip row goes static and no tick stays armed; the server
 keeps listening until stopped. Non-secret config lives in
 `settings.json` under `mcpServer` (`{"port": 8765,
-"idleSeconds": 60, "tunnel": true}`; port 0 is ephemeral, a
+"idleSeconds": 60, "tunnel": true, "fullControl": false}`;
+port 0 is ephemeral, a
 taken port falls back to ephemeral, `"tunnel": false` leaves
 the server reachable from this machine only); the token lives
 in `~/.gopencode/mcpserver.json` (mode 0600, never paste it).

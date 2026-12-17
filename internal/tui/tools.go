@@ -80,6 +80,27 @@ import (
 // (agentSystemPrompt, agent.go), so the request and the prompt can
 // never disagree about a tool.
 func agentToolsForMode(mode string) []openai.Tool {
+	tools := staticAgentToolsForMode(mode)
+	if mode == "plan" {
+		return tools
+	}
+	// Fase D (MCP): the dynamic MCP tools of the configured
+	// servers are appended last, because they have no static
+	// registration — they only exist once the servers are
+	// discovered (tools_mcp.go). Empty when no MCP server is
+	// configured, so the declaration is unchanged for users
+	// without MCP. MCP tools are build-only (a server tool can
+	// change things); plan mode stays read-only.
+	return append(tools, globalMCPRegistry.toolDecls("", mode)...)
+}
+
+// staticAgentToolsForMode is agentToolsForMode without the
+// dynamic MCP tools: read, shell (build only) and every
+// registered tool. The direct full-control tools derive from
+// this same list (module_host.go), so their names, descriptions
+// and schemas can never diverge from the agent's, and listing
+// them never triggers MCP discovery.
+func staticAgentToolsForMode(mode string) []openai.Tool {
 	read := openai.Tool{
 		Type: "function",
 		Function: openai.ToolFunction{
@@ -140,15 +161,7 @@ func agentToolsForMode(mode string) []openai.Tool {
 			Strict: boolPtr(false),
 		},
 	}
-	// Fase D (MCP): the dynamic MCP tools of the configured
-	// servers are appended last, because they have no static
-	// registration — they only exist once the servers are
-	// discovered (tools_mcp.go). Empty when no MCP server is
-	// configured, so the declaration is unchanged for users
-	// without MCP. MCP tools are build-only (a server tool can
-	// change things); plan mode stays read-only.
-	tools := append([]openai.Tool{read, shell}, registeredToolsForMode(mode)...)
-	return append(tools, globalMCPRegistry.toolDecls("", mode)...)
+	return append([]openai.Tool{read, shell}, registeredToolsForMode(mode)...)
 }
 
 // boolPtr returns a pointer to b (for the strict:false tool field).

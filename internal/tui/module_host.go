@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -16,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/openai"
 	"github.com/ThowiLabs/gopencode/internal/version"
 )
 
@@ -58,6 +61,22 @@ import (
 // tabs when it has one), and no control ever steals focus. The
 // origin is display-only and persists with the session; deleting a server
 // module leaves it inert (no client ever stamps it again).
+//
+// Full control (a server module's opt-in, declared in its dialog
+// and strip) lets a client call a bounded set of harness tools
+// directly. The host machinery stays generic: a direct call is
+// queued FIFO with remote tasks (one remote action at a time),
+// then run through exactly the executor construction a turn
+// uses — newRealToolExecutor with makePolicyAsk over the
+// /settings mode, the call's own permission gate armed with
+// waitPermAskCmd — so deny rules win and an ask opens the panel
+// on screen. Its green tool row is in the client's tab before
+// it executes, the strip names client and action while it runs,
+// and the session never fakes turn-running: a remote-activity
+// state arms the spinner/second ticks only while the call
+// lives. The row has no toolCallID, so the agent never sees
+// direct calls in its history, and direct edits are not
+// covered by /rewind (no turn, no checkpoint).
 
 // dialogModuleCommand is the module-command result dialog (the
 // /start-mcp URL dialog and the /modules status view): a
@@ -89,6 +108,49 @@ type moduleTaskRecord struct {
 	status     module.TaskStatus
 	startIndex int // transcript index the turn's messages start at
 	done       chan struct{}
+	// seq is the remote-action arrival order, shared with
+	// direct calls, so tasks and direct calls serialize in
+	// one strict FIFO.
+	seq int64
+}
+
+// moduleDirectRecord is one direct full-control call. It is
+// created on the update loop when the host accepts the call,
+// queued FIFO with remote tasks, and executed on its own
+// goroutine once it reaches the head; reply (buffered) carries
+// the outcome back to the waiting module handler exactly once.
+// ctx is the caller's context (a client disconnect cancels the
+// call); cancel interrupts the executor once running.
+type moduleDirectRecord struct {
+	seq       int64
+	client    module.ClientInfo
+	sessionID string
+	name      string
+	args      json.RawMessage
+	summary   string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	gate      *permissionGate
+	reply     chan moduleDirectOutcome
+	// finished is set on the update loop when the outcome is
+	// delivered, so a late executor result or a second cancel
+	// never replies twice.
+	finished bool
+}
+
+type moduleDirectOutcome struct {
+	result module.DirectToolResult
+	err    error
+}
+
+// moduleDirectDoneMsg carries a finished direct call's executor
+// result back onto the update loop, which completes its green
+// tool row, persists the session and starts the next queued
+// remote action.
+type moduleDirectDoneMsg struct {
+	rec    *moduleDirectRecord
+	result ToolResult
+	err    error
 }
 
 func (r *moduleTaskRecord) snapshot() module.TaskStatus {
@@ -134,6 +196,20 @@ type moduleHostState struct {
 
 	queue    []string // task ids, FIFO; head may wait on a local turn
 	activeID string   // the running remote task, "" when none
+	// Direct full-control calls queue beside tasks in the same
+	// FIFO (seq orders the two heads; one remote action runs
+	// at a time, so activeID and activeDirect are never both
+	// set). nextSeq mints the arrival order.
+	directQueue  []*moduleDirectRecord
+	activeDirect *moduleDirectRecord
+	nextSeq      int64
+	// directDone carries finished direct calls from the
+	// executor goroutine to the waiting command. Per host
+	// state, so a stale completion can never be consumed by
+	// another Model; exactly one wait reads it at a time
+	// (one direct call runs at a time, and handling a
+	// completion that starts the next call arms the next wait).
+	directDone chan moduleDirectDoneMsg
 	// clientSessions is each client's set of open tabs;
 	// clientDefault is the one tab EnsureClient and a task
 	// without a session use (recreated after it closes, even
@@ -157,6 +233,7 @@ func newModuleHostState() *moduleHostState {
 	return &moduleHostState{
 		requests:       make(chan moduleHostRequest, 64),
 		activity:       make(chan module.ActivityEvent, 64),
+		directDone:     make(chan moduleDirectDoneMsg, 4),
 		tasks:          map[string]*moduleTaskRecord{},
 		clientSessions: map[string]map[string]bool{},
 		clientDefault:  map[string]string{},
@@ -186,7 +263,7 @@ func (m *Model) taskHost() module.TaskHost {
 // moduleHostRequest is one host call marshalled onto the update
 // loop. reply is buffered so the loop never blocks answering.
 type moduleHostRequest struct {
-	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "list-sessions", "status"
+	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "direct-tool", "cancel-direct", "list-sessions", "status"
 	// client is the acting client for ensure/control kinds;
 	// sessionID/title/modelID carry the control's target.
 	client    module.ClientInfo
@@ -195,6 +272,11 @@ type moduleHostRequest struct {
 	modelID   string
 	task      module.TaskRequest
 	taskID    string
+	// direct/directCtx carry a direct call and its caller's
+	// context; directRec names the call a cancel-direct drops.
+	direct    module.DirectToolRequest
+	directCtx context.Context
+	directRec *moduleDirectRecord
 	reply     chan moduleHostReply
 }
 
@@ -205,8 +287,10 @@ type moduleHostReply struct {
 	status   module.TaskStatus
 	sessions []module.SessionInfo
 	host     module.HostStatus
-	ok       bool
-	err      error
+	// directRec is the accepted direct call to wait on.
+	directRec *moduleDirectRecord
+	ok        bool
+	err       error
 }
 
 type moduleHostMsg struct{ req moduleHostRequest }
@@ -327,6 +411,43 @@ func (h moduleTaskHost) CancelTask(ctx context.Context, id string) (module.TaskS
 	return reply.status, reply.ok, err
 }
 
+// DirectTools derives the direct-call surface from the agent's
+// own static declarations (directToolDefinitions); it touches
+// no Model state, so it is safe from a module goroutine.
+func (h moduleTaskHost) DirectTools() []module.DirectToolDef {
+	return directToolDefinitions()
+}
+
+// DirectTool accepts one direct call on the update loop (which
+// validates the tool and the session ownership, queues it FIFO
+// and may start it at once), then waits for its outcome off
+// the loop. Cancelling ctx while queued drops the call before
+// it runs; cancelling while it runs interrupts the executor
+// (its green row completes as cancelled). Either way the
+// caller gets ctx.Err(), never a hang.
+func (h moduleTaskHost) DirectTool(ctx context.Context, req module.DirectToolRequest) (module.DirectToolResult, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "direct-tool", direct: req, directCtx: ctx})
+	if err != nil {
+		return module.DirectToolResult{}, err
+	}
+	rec := reply.directRec
+	if rec == nil {
+		return module.DirectToolResult{}, fmt.Errorf("direct call was not accepted")
+	}
+	select {
+	case outcome := <-rec.reply:
+		return outcome.result, outcome.err
+	case <-ctx.Done():
+		// Drop or interrupt the call on the loop, bounded so a
+		// wedged UI cannot hang the handler; the outcome still
+		// lands on rec.reply (buffered) for nobody.
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = h.call(cancelCtx, moduleHostRequest{kind: "cancel-direct", directRec: rec})
+		cancel()
+		return module.DirectToolResult{}, ctx.Err()
+	}
+}
+
 // ListSessions and Status carry no ctx in the contract; a bounded
 // wait keeps a wedged UI from hanging a module handler forever.
 func (h moduleTaskHost) ListSessions() []module.SessionInfo {
@@ -409,6 +530,12 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 		reply.ok = reply.err == nil
 	case "cancel-task":
 		reply.status, reply.ok, cmd = m.cancelModuleTask(req.taskID)
+	case "direct-tool":
+		reply.directRec, cmd, reply.err = m.acceptDirectTool(req.directCtx, req.direct)
+		reply.ok = reply.err == nil
+	case "cancel-direct":
+		cmd = m.cancelDirectTool(req.directRec, "cancelled by the client")
+		reply.ok = true
 	case "list-sessions":
 		reply.sessions = m.listSessionInfos()
 		reply.ok = true
@@ -470,14 +597,17 @@ func (m Model) effectiveServerStatus(st module.ServerStatus) module.ServerStatus
 	return st
 }
 
+// moduleTaskCounts counts remote actions: the running task or
+// direct call (never both) and everything queued behind it,
+// tasks and direct calls together.
 func (m Model) moduleTaskCounts() (active, queued int) {
 	if m.moduleHost == nil {
 		return 0, 0
 	}
-	if m.moduleHost.activeID != "" {
+	if m.moduleHost.activeID != "" || m.moduleHost.activeDirect != nil {
 		active = 1
 	}
-	return active, len(m.moduleHost.queue)
+	return active, len(m.moduleHost.queue) + len(m.moduleHost.directQueue)
 }
 
 // serverNeedsTick reports whether any running server is in its
@@ -592,11 +722,12 @@ const controlStripWindow = 10 * time.Second
 // moduleActivityParts names what external clients are doing
 // right now, for the strip: the latest session-control action
 // while it is fresh ("ChatGPT", "changed the model to …"),
-// the running task's client and its current busy action
-// ("ChatGPT", "Running shell…"), then the head of the queue
-// ("Claude", "queued: <first line>") and a count of any
-// further queued tasks. Empty when nothing remote is running,
-// queued or just controlled.
+// the running action's client and its current busy phrase
+// ("ChatGPT", "Running shell…" — a task's turn or a direct
+// call alike), then the head of the queue ("Claude", "queued:
+// <first line>" or "queued: shell: <command>") and a count of
+// any further queued actions. Empty when nothing remote is
+// running, queued or just controlled.
 func (m Model) moduleActivityParts() []string {
 	state := m.moduleHost
 	if state == nil {
@@ -625,22 +756,60 @@ func (m Model) moduleActivityParts() []string {
 			parts = append(parts, m.clientDisplayName(st.SessionID), action)
 		}
 	}
-	queued := 0
+	if rec := state.activeDirect; rec != nil {
+		action := ""
+		if s := m.sessionByID(rec.sessionID); s != nil {
+			action = s.busyPhrase(time.Now().UnixMilli())
+		}
+		if action == "" {
+			action = directActionPhrase(rec)
+		}
+		parts = append(parts, m.clientDisplayName(rec.sessionID), action)
+	}
+	// The queue head is whichever of the task/direct heads
+	// arrived first; the count covers both queues.
+	type queuedHead struct {
+		seq       int64
+		sessionID string
+		text      string
+	}
+	var heads []queuedHead
 	for _, id := range state.queue {
-		rec := m.moduleTaskRecord(id)
-		if rec == nil {
-			continue
-		}
-		queued++
-		if queued == 1 {
+		if rec := m.moduleTaskRecord(id); rec != nil {
 			st := rec.snapshot()
-			parts = append(parts, m.clientDisplayName(st.SessionID), "queued: "+firstPromptLine(st.Prompt))
+			heads = append(heads, queuedHead{rec.seq, st.SessionID, "queued: " + firstPromptLine(st.Prompt)})
+			break
 		}
+	}
+	if len(state.directQueue) > 0 {
+		rec := state.directQueue[0]
+		heads = append(heads, queuedHead{rec.seq, rec.sessionID, "queued: " + rec.name + ": " + firstPromptLine(rec.summary)})
+	}
+	queued := len(state.queue) + len(state.directQueue)
+	if len(heads) > 0 {
+		head := heads[0]
+		for _, h := range heads[1:] {
+			if h.seq < head.seq {
+				head = h
+			}
+		}
+		parts = append(parts, m.clientDisplayName(head.sessionID), head.text)
 	}
 	if queued > 1 {
 		parts = append(parts, fmt.Sprintf("+%d more queued", queued-1))
 	}
 	return parts
+}
+
+// directActionPhrase is a direct call's strip phrase when the
+// session's busy phase does not name it (the phase is set at
+// start, so this is the fallback): the tool and its summary's
+// first line.
+func directActionPhrase(rec *moduleDirectRecord) string {
+	if summary := firstPromptLine(rec.summary); summary != "" && summary != "(empty)" {
+		return rec.name + ": " + summary
+	}
+	return "Running " + rec.name + "…"
 }
 
 // markClientActivity flags a client tab as having activity the
@@ -656,15 +825,19 @@ func (m *Model) markClientActivity(s *Session) {
 }
 
 // tabIndicator is a tab's indicator glyph: a green spinner
-// while an external client's task runs in it, the ordinary
-// spinner while a local turn runs, a green dot on a client tab
-// with unseen activity (or a queued task) at rest, and nothing
-// otherwise. green marks the external-client colour.
+// while an external client's task or direct call runs in it,
+// the ordinary spinner while a local turn runs, a green dot on
+// a client tab with unseen activity (or a queued remote
+// action) at rest, and nothing otherwise. green marks the
+// external-client colour.
 func (m Model) tabIndicator(s Session) (glyph string, green, show bool) {
 	if m.moduleHost != nil && m.moduleHost.activeID != "" {
 		if rec := m.moduleTaskRecord(m.moduleHost.activeID); rec != nil && rec.snapshot().SessionID == s.id {
 			return m.spinnerGlyph(), true, true
 		}
+	}
+	if m.directActiveIn(s.id) {
+		return m.spinnerGlyph(), true, true
 	}
 	if s.running {
 		return m.spinnerGlyph(), false, true
@@ -675,14 +848,44 @@ func (m Model) tabIndicator(s Session) (glyph string, green, show bool) {
 	return "", false, false
 }
 
-// moduleTaskQueuedIn reports whether a remote task for this
-// session is waiting in the FIFO queue.
+// directActiveIn reports whether a direct call is executing in
+// this session right now (its remote-activity state: the tab
+// spinner, the busy strip and the ticks read it; the session
+// itself never fakes turn-running).
+func (m Model) directActiveIn(sessionID string) bool {
+	return m.moduleHost != nil && m.moduleHost.activeDirect != nil &&
+		m.moduleHost.activeDirect.sessionID == sessionID
+}
+
+// remoteActionIn reports whether the running remote action
+// (task turn or direct call) is executing in this session, so
+// rows it leaves (a permission outcome, say) carry the
+// client's origin while a local turn in the same tab does not.
+func (m Model) remoteActionIn(sessionID string) bool {
+	if m.directActiveIn(sessionID) {
+		return true
+	}
+	if m.moduleHost != nil && m.moduleHost.activeID != "" {
+		if rec := m.moduleTaskRecord(m.moduleHost.activeID); rec != nil {
+			return rec.snapshot().SessionID == sessionID
+		}
+	}
+	return false
+}
+
+// moduleTaskQueuedIn reports whether a remote task or direct
+// call for this session is waiting in the FIFO queue.
 func (m Model) moduleTaskQueuedIn(sessionID string) bool {
 	if m.moduleHost == nil {
 		return false
 	}
 	for _, id := range m.moduleHost.queue {
 		if rec := m.moduleTaskRecord(id); rec != nil && rec.snapshot().SessionID == sessionID {
+			return true
+		}
+	}
+	for _, rec := range m.moduleHost.directQueue {
+		if rec.sessionID == sessionID {
 			return true
 		}
 	}
@@ -739,8 +942,11 @@ func (m *Model) appendCancelTrace(s *Session, st module.TaskStatus, queued bool)
 // runs the row carries the spinner; once idle it is static text
 // and no tick is armed. While clients act, the row names the
 // client and its current action ("MCP server · ChatGPT ·
-// Running shell… · <host>", queued tasks included) instead of a
-// generic task count. The token URL is never shown here.
+// Running shell… · <host>", queued actions included) instead of
+// a generic task count. Full control is declared permanently
+// ("MCP server · FULL CONTROL · …"), in activity and in idle
+// alike: it is never a silent state. The token URL is never
+// shown here.
 func (m Model) serverStatusRows() []string {
 	if len(m.serverStatuses) == 0 {
 		return nil
@@ -773,6 +979,9 @@ func (m Model) serverStatusRows() []string {
 		var parts []string
 		if activity := m.moduleActivityParts(); len(activity) > 0 {
 			parts = append(parts, name)
+			if st.FullControl {
+				parts = append(parts, "FULL CONTROL")
+			}
 			parts = append(parts, activity...)
 			if addr != "" {
 				parts = append(parts, addr)
@@ -782,6 +991,9 @@ func (m Model) serverStatusRows() []string {
 			continue
 		}
 		parts = append(parts, name+" running")
+		if st.FullControl {
+			parts = append(parts, "FULL CONTROL")
+		}
 		switch {
 		case st.Idle:
 			parts = append(parts, "idle")
@@ -957,6 +1169,9 @@ func (m *Model) openModuleStatusDialog(id string) {
 		lines = append(lines, "State: running · idle")
 	default:
 		lines = append(lines, "State: running")
+	}
+	if st.Running && st.FullControl {
+		lines = append(lines, "FULL CONTROL: connected clients can call harness tools directly.")
 	}
 	if st.Running {
 		showURL, showTokenURL := st.URL, st.TokenURL
@@ -1648,6 +1863,8 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 		},
 		done: make(chan struct{}),
 	}
+	state.nextSeq++
+	rec.seq = state.nextSeq
 	state.mu.Lock()
 	state.tasks[id] = rec
 	state.mu.Unlock()
@@ -1658,23 +1875,41 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 	// the turn starts.
 	m.markClientActivity(s)
 	m.touchServerActivity()
-	cmd := m.tryStartNextModuleTask()
+	cmd := m.tryStartNextModuleAction()
 	st := rec.snapshot()
 	return module.TaskHandle{ID: id, SessionID: s.id, State: st.State}, tea.Batch(cmd, m.armModuleServerTick()), nil
 }
 
-// updateModuleQueuePositions renumbers the queued tasks 1-based.
+// updateModuleQueuePositions renumbers the queued tasks 1-based
+// in the unified FIFO: a direct call queued ahead of a task
+// counts in its position, so the number a client polls is the
+// number of remote actions ahead of it.
 func (m *Model) updateModuleQueuePositions() {
 	state := m.ensureModuleHost()
-	for i, id := range state.queue {
+	type queuedAction struct {
+		seq  int64
+		task *moduleTaskRecord // nil for a direct call
+	}
+	var actions []queuedAction
+	for _, id := range state.queue {
 		if rec := m.moduleTaskRecord(id); rec != nil {
-			pos := i + 1
-			rec.update(func(st *module.TaskStatus) {
-				if st.State == module.TaskQueued {
-					st.QueuePosition = pos
-				}
-			})
+			actions = append(actions, queuedAction{rec.seq, rec})
 		}
+	}
+	for _, rec := range state.directQueue {
+		actions = append(actions, queuedAction{rec.seq, nil})
+	}
+	sort.Slice(actions, func(i, j int) bool { return actions[i].seq < actions[j].seq })
+	for i, action := range actions {
+		if action.task == nil {
+			continue
+		}
+		pos := i + 1
+		action.task.update(func(st *module.TaskStatus) {
+			if st.State == module.TaskQueued {
+				st.QueuePosition = pos
+			}
+		})
 	}
 }
 
@@ -1687,18 +1922,42 @@ func (m Model) moduleTaskRecord(id string) *moduleTaskRecord {
 	return m.moduleHost.tasks[id]
 }
 
-// tryStartNextModuleTask starts the head of the FIFO queue when
-// no remote task is running. Strict FIFO: a head waiting on a
-// local turn in its own tab (or its inbox) blocks later remote
-// tasks, so remote work completes in arrival order. A head whose
-// tab closed or whose provider vanished fails and the next task
-// is tried in the same call.
-func (m *Model) tryStartNextModuleTask() tea.Cmd {
+// tryStartNextModuleAction starts the head of the FIFO queue when
+// no remote action is running. Tasks and direct calls share the
+// one FIFO (seq decides the head): strict order, so a head
+// waiting on a local turn in its own tab (or its inbox) blocks
+// later remote actions and remote work completes in arrival
+// order. A head whose tab closed or whose provider vanished
+// fails and the next action is tried in the same call.
+func (m *Model) tryStartNextModuleAction() tea.Cmd {
 	state := m.ensureModuleHost()
-	if state.activeID != "" {
+	if state.activeID != "" || state.activeDirect != nil {
 		return nil
 	}
-	for len(state.queue) > 0 {
+	for len(state.queue) > 0 || len(state.directQueue) > 0 {
+		// The earlier head goes first; a direct head that
+		// starts returns its command, a blocked one (local
+		// turn in its tab) stops the queue, a failed one
+		// (tab closed) lets the loop try the next action.
+		if len(state.directQueue) > 0 {
+			directSeq := state.directQueue[0].seq
+			taskSeq := int64(-1)
+			if len(state.queue) > 0 {
+				if rec := m.moduleTaskRecord(state.queue[0]); rec != nil {
+					taskSeq = rec.seq
+				}
+			}
+			if taskSeq < 0 || directSeq < taskSeq {
+				cmd, blocked := m.tryStartDirectHead()
+				if cmd != nil || blocked {
+					return cmd
+				}
+				continue
+			}
+		}
+		if len(state.queue) == 0 {
+			continue
+		}
 		id := state.queue[0]
 		rec := m.moduleTaskRecord(id)
 		if rec == nil {
@@ -1765,6 +2024,466 @@ func (m *Model) tryStartNextModuleTask() tea.Cmd {
 	return nil
 }
 
+// --- direct full-control calls ----------------------------------------------
+
+// directToolHints is the bounded direct-call surface: exactly
+// these harness tools, no task/question/todowrite/skill, no LSP
+// and no dynamic MCP tools (a client delegating is start_task;
+// a client asking the user a question would block on the wrong
+// person; recursion through another MCP server is out). The
+// value is the MCP annotation hints for the tool.
+var directToolHints = map[string]module.DirectToolDef{
+	"shell":       {Destructive: true, OpenWorld: true},
+	"read":        {ReadOnly: true},
+	"write":       {Destructive: true},
+	"edit":        {Destructive: true},
+	"apply_patch": {Destructive: true},
+	"glob":        {ReadOnly: true},
+	"grep":        {ReadOnly: true},
+	"list":        {ReadOnly: true},
+	"webfetch":    {ReadOnly: true, OpenWorld: true},
+	"websearch":   {ReadOnly: true, OpenWorld: true},
+}
+
+// directToolDefinitions derives the direct surface from the
+// agent's own static declarations (staticAgentToolsForMode, the
+// list agentToolsForMode builds a turn from), filtered to the
+// bounded set: same names, same schemas, never divergent. The
+// only additions are the optional session_id property (which of
+// the client's tabs the call lands in) and a description note
+// saying the call is direct, visible and permission-gated —
+// shell's note adds that web clients cut long calls, so
+// background:true is the way for long commands.
+func directToolDefinitions() []module.DirectToolDef {
+	var out []module.DirectToolDef
+	for _, tool := range staticAgentToolsForMode("build") {
+		hints, ok := directToolHints[tool.Function.Name]
+		if !ok {
+			continue
+		}
+		schema, err := directToolSchema(tool)
+		if err != nil {
+			continue
+		}
+		desc := tool.Function.Description +
+			"\n\nDirect call (full control): runs at once in gopencode's working directory, " +
+			"visibly in your tab in the user's terminal, under their /settings permission mode " +
+			"exactly like the agent's own call (deny rules always win; in ask mode the user may " +
+			"have to approve it on screen). Direct calls queue FIFO with tasks, one remote action " +
+			"at a time. Pass session_id to run it in a specific tab of yours (list_sessions marks " +
+			"yours:true); omit it for your default tab. The agent does not see direct calls in its " +
+			"history, and direct edits are not covered by /rewind."
+		if tool.Function.Name == "shell" {
+			desc += " Web clients cut a single call off after tens of seconds, so for a long " +
+				"command pass background:true and read its output later instead of waiting here."
+		}
+		def := hints
+		def.Name = tool.Function.Name
+		def.Description = desc
+		def.InputSchema = schema
+		out = append(out, def)
+	}
+	return out
+}
+
+// directToolSchema is the agent tool's parameters schema with
+// the optional session_id property added; every other property
+// and requirement is the agent's own, byte-derived from it.
+func directToolSchema(tool openai.Tool) (json.RawMessage, error) {
+	raw, err := json.Marshal(tool.Function.Parameters)
+	if err != nil {
+		return nil, err
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil, err
+	}
+	props, _ := schema["properties"].(map[string]any)
+	if props == nil {
+		props = map[string]any{}
+		schema["properties"] = props
+	}
+	props["session_id"] = map[string]any{
+		"type":        "string",
+		"description": "Optional: run in this tab of yours (list_sessions with yours:true). Omit for your default tab.",
+	}
+	return json.Marshal(schema)
+}
+
+// acceptDirectTool validates and queues one direct call: the
+// tool must be in the bounded set, the session must be the
+// client's own (or its default, ensured), and the arguments
+// must be a JSON object. session_id is stripped from the
+// arguments here too (the module already strips it), so the
+// executor only ever sees the agent tool's own arguments. No
+// provider is required: a direct call needs no model.
+func (m *Model) acceptDirectTool(ctx context.Context, req module.DirectToolRequest) (*moduleDirectRecord, tea.Cmd, error) {
+	if req.Client.ID == "" {
+		return nil, nil, fmt.Errorf("client id is required")
+	}
+	if _, ok := directToolHints[req.Name]; !ok {
+		return nil, nil, fmt.Errorf("unknown tool: %s", req.Name)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	args := req.Args
+	if len(args) == 0 {
+		args = json.RawMessage("{}")
+	}
+	var argMap map[string]json.RawMessage
+	if err := json.Unmarshal(args, &argMap); err != nil || argMap == nil {
+		return nil, nil, fmt.Errorf("invalid arguments: %s arguments must be a JSON object", req.Name)
+	}
+	sessionID := req.SessionID
+	if raw, ok := argMap["session_id"]; ok {
+		delete(argMap, "session_id")
+		var named string
+		if err := json.Unmarshal(raw, &named); err != nil {
+			return nil, nil, fmt.Errorf("invalid arguments: session_id must be a string")
+		}
+		if sessionID == "" {
+			sessionID = named
+		}
+		restripped, err := json.Marshal(argMap)
+		if err != nil {
+			return nil, nil, err
+		}
+		args = restripped
+	}
+	state := m.ensureModuleHost()
+	var s *Session
+	if sessionID != "" {
+		s = m.ownedClientSession(req.Client, sessionID)
+		if s == nil {
+			return nil, nil, fmt.Errorf("unknown session")
+		}
+	} else {
+		var err error
+		s, err = m.ensureClientSession(req.Client)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	client := req.Client
+	client.Name = sanitizeClientName(client.Name)
+	state.nextSeq++
+	rec := &moduleDirectRecord{
+		seq:       state.nextSeq,
+		client:    client,
+		sessionID: s.id,
+		name:      req.Name,
+		args:      args,
+		summary: toolCallDisplay(openai.ToolCall{
+			Type:     "function",
+			Function: openai.FunctionCall{Name: req.Name, Arguments: string(args)},
+		}),
+		ctx:   ctx,
+		reply: make(chan moduleDirectOutcome, 1),
+	}
+	state.directQueue = append(state.directQueue, rec)
+	m.updateModuleQueuePositions()
+	// Queued is visible at once — strip and tab dot — even
+	// though the tool row lands only when the call starts.
+	m.markClientActivity(s)
+	m.touchServerActivity()
+	m.resize()
+	cmd := m.tryStartNextModuleAction()
+	return rec, tea.Batch(cmd, m.armModuleServerTick()), nil
+}
+
+// tryStartDirectHead starts the queued direct head when it is
+// the FIFO head. It reports blocked when a local turn (or its
+// inbox) owns the tab — the terminal hook retries — and a nil
+// command unblocked when the head failed outright (its tab
+// closed while queued), so the caller tries the next action.
+func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
+	state := m.ensureModuleHost()
+	if len(state.directQueue) == 0 {
+		return nil, false
+	}
+	rec := state.directQueue[0]
+	s := m.sessionByID(rec.sessionID)
+	if s == nil {
+		state.directQueue = state.directQueue[1:]
+		m.updateModuleQueuePositions()
+		m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("unknown session"))
+		return nil, false
+	}
+	if s.running || len(s.inbox) > 0 {
+		return nil, true
+	}
+	state.directQueue = state.directQueue[1:]
+	state.activeDirect = rec
+	m.updateModuleQueuePositions()
+	// The green tool row lands BEFORE executing, like the
+	// agent's toolCall row: name, argument summary, executing
+	// spinner, the client's origin label. No toolCallID: the
+	// agent never sees this call in its history.
+	originClient, originKind := s.OriginClient, s.OriginKind
+	if client, ok := state.sessionClients[s.id]; ok {
+		stampSessionOrigin(s, client)
+		originClient, originKind = s.OriginClient, s.OriginKind
+	}
+	if originClient == "" {
+		originClient, originKind = rec.client.Name, rec.client.Kind
+	}
+	m.appendToSession(s, Message{
+		Role: "tool", Title: rec.name, Body: rec.summary,
+		executing: true, directID: directRowID(rec),
+		OriginClient: originClient, OriginKind: originKind,
+	})
+	// Busy phase like a turn's tool call, so the strip names
+	// the action ("Running shell…" + first command line); the
+	// session itself does not run — no inbox, no esc turn.
+	call := openai.ToolCall{
+		Type:     "function",
+		Function: openai.FunctionCall{Name: rec.name, Arguments: string(rec.args)},
+	}
+	setToolBusyPhase(s, call, rec.summary)
+	s.busySecs = 0
+	m.markClientActivity(s)
+	m.persistSession(s)
+	m.persistOpenTabs()
+	m.touchServerActivity()
+	// The executor is built exactly as startAgentLoopFor builds
+	// a turn's: the /settings permission mode through
+	// makePolicyAsk with this call's own gate, deny rules
+	// winning, the shared background registry so a background
+	// shell job's notice lands in this tab. No rewind tracker:
+	// direct edits are not covered by /rewind. No client/model:
+	// the bounded set has no tool that calls the model back.
+	gate := newPermissionGate()
+	rec.gate = gate
+	exec := newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
+	exec.setSession(s.id)
+	if m.bgJobs == nil {
+		m.bgJobs = newBackgroundRegistry()
+	}
+	exec.bg = m.bgJobs
+	exec.bgSession = s.id
+	ctx, cancel := context.WithCancel(rec.ctx)
+	rec.cancel = cancel
+	go func() {
+		result, err := exec.Execute(ctx, call)
+		// The result rides a command back onto the loop; the
+		// channel is the command itself, so nothing here
+		// touches Model state.
+		state.directDone <- moduleDirectDoneMsg{rec: rec, result: result, err: err}
+	}()
+	m.resize()
+	// waitPermAskCmd arms the gate watcher: without it an ask
+	// would hang, since only startAgentLoopFor arms one for a
+	// turn. The spinner/second ticks animate the row, tab and
+	// strip while the call lives and stop re-arming after it
+	// (anyRunning reads the remote-activity state).
+	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitPermAskCmd(gate), waitDirectDoneCmd(state.directDone)), false
+}
+
+func waitDirectDoneCmd(done chan moduleDirectDoneMsg) tea.Cmd {
+	return func() tea.Msg {
+		return <-done
+	}
+}
+
+// directRowID is the in-memory marker pairing a direct call
+// with its transcript row.
+func directRowID(rec *moduleDirectRecord) string {
+	return fmt.Sprintf("direct-%d", rec.seq)
+}
+
+// finishDirectOutcome delivers a direct call's outcome exactly
+// once (update loop only).
+func (m *Model) finishDirectOutcome(rec *moduleDirectRecord, result module.DirectToolResult, err error) {
+	if rec.finished {
+		return
+	}
+	rec.finished = true
+	rec.reply <- moduleDirectOutcome{result: result, err: err}
+}
+
+// handleModuleDirectDone completes a finished direct call: its
+// green row gets Detail/Patch/Files and stops executing, the
+// session persists, the busy phase clears, the caller gets the
+// result (diff truncated like the text), and the next queued
+// remote action may start. The session never ran a turn, so
+// nothing here touches inbox/esc state; a local steer queued
+// in the tab meanwhile is delivered now that the tab is free.
+func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
+	state := m.ensureModuleHost()
+	rec := msg.rec
+	if rec == nil || rec.finished {
+		return nil
+	}
+	if state.activeDirect == rec {
+		state.activeDirect = nil
+	}
+	if rec.gate != nil {
+		rec.gate.close()
+	}
+	if rec.cancel != nil {
+		rec.cancel()
+	}
+	text := msg.result.Text
+	isError := msg.err != nil
+	if isError {
+		text = directErrorText(msg.err)
+	}
+	diff := directDiffText(msg.result)
+	s := m.sessionByID(rec.sessionID)
+	if s == nil {
+		// The tab closed while the call ran: complete the row
+		// in the recently-closed copy so its stored history
+		// still shows the outcome.
+		for i := range m.closed {
+			if m.closed[i].id == rec.sessionID {
+				s = &m.closed[i]
+				break
+			}
+		}
+	}
+	var cmds []tea.Cmd
+	if s != nil {
+		row := directRow(s, rec)
+		if row == nil {
+			// The row left the transcript meanwhile (a local
+			// compaction dropped it): append the completed
+			// row so the trace survives.
+			m.appendToSession(s, Message{
+				Role: "tool", Title: rec.name, Body: rec.summary,
+				directID:     directRowID(rec),
+				OriginClient: rec.client.Name, OriginKind: rec.client.Kind,
+			})
+			row = directRow(s, rec)
+		}
+		if row != nil {
+			row.executing = false
+			row.Detail = text
+			row.Patch = msg.result.Patch
+			row.Files = msg.result.Files
+		}
+		s.busyPhase = ""
+		s.busyTitle = ""
+		s.busyCmd = ""
+		m.markClientActivity(s)
+		m.persistSession(s)
+		if m.sessionByID(rec.sessionID) != nil {
+			cmds = append(cmds, m.deliverInbox(s))
+		}
+	}
+	m.finishDirectOutcome(rec, module.DirectToolResult{
+		SessionID: rec.sessionID,
+		Text:      text,
+		Diff:      truncateToolOutput(diff),
+		IsError:   isError,
+	}, nil)
+	m.touchServerActivity()
+	m.resize()
+	cmds = append(cmds, m.tryStartNextModuleAction(), m.armModuleServerTick())
+	return tea.Batch(cmds...)
+}
+
+// directRow finds a direct call's transcript row by its marker.
+func directRow(s *Session, rec *moduleDirectRecord) *Message {
+	id := directRowID(rec)
+	for i := range s.messages {
+		if s.messages[i].directID == id {
+			return &s.messages[i]
+		}
+	}
+	return nil
+}
+
+// directErrorText is a failed direct call's text, mirroring the
+// agent loop's tool-result wording: a user rejection reads as
+// declined, everything else (deny rule, tool error, corrected
+// rejection) carries its reason.
+func directErrorText(err error) string {
+	var denied *PermissionDeniedError
+	if errors.As(err, &denied) && denied.Rule == "" {
+		return "The user declined this tool call"
+	}
+	if IsPermissionDenied(err) || IsPermissionCorrected(err) {
+		return err.Error()
+	}
+	return "error: " + err.Error()
+}
+
+// directDiffText is the structured diff of a direct call: the
+// edit/write patch, or one section per apply_patch file.
+func directDiffText(result ToolResult) string {
+	if result.Patch != "" {
+		return result.Patch
+	}
+	if len(result.Files) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, f := range result.Files {
+		parts = append(parts, f.path+" ("+f.status+")\n"+f.patch)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// cancelDirectTool drops one direct call: queued, it leaves the
+// FIFO with a green trace in its tab and an honest error to the
+// caller; running, its executor context and permission gate
+// are cancelled and the completion handler finishes its row
+// (the caller still gets the cancelled outcome there). The
+// next queued action may start either way.
+func (m *Model) cancelDirectTool(rec *moduleDirectRecord, reason string) tea.Cmd {
+	state := m.ensureModuleHost()
+	if rec == nil || rec.finished {
+		return nil
+	}
+	for i, queued := range state.directQueue {
+		if queued == rec {
+			state.directQueue = append(state.directQueue[:i], state.directQueue[i+1:]...)
+			m.updateModuleQueuePositions()
+			if s := m.sessionByID(rec.sessionID); s != nil {
+				m.appendDirectCancelTrace(s, rec, reason, true)
+				m.persistSession(s)
+			}
+			m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("direct call %s before it started", reason))
+			m.touchServerActivity()
+			m.resize()
+			return tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
+		}
+	}
+	if state.activeDirect == rec {
+		if rec.cancel != nil {
+			rec.cancel()
+		}
+		if rec.gate != nil {
+			rec.gate.close()
+		}
+	}
+	return nil
+}
+
+// appendDirectCancelTrace leaves the green system row a
+// cancelled queued direct call leaves in its tab. The caller
+// persists the session.
+func (m *Model) appendDirectCancelTrace(s *Session, rec *moduleDirectRecord, reason string, queued bool) {
+	name := rec.client.Name
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	kind := rec.client.Kind
+	if kind == "" {
+		kind = s.OriginKind
+	}
+	body := name + " direct call " + reason + ": " + rec.name + ": " + firstPromptLine(rec.summary)
+	if queued {
+		body = name + " cancelled the queued direct call: " + rec.name + ": " + firstPromptLine(rec.summary)
+	}
+	m.appendToSession(s, Message{Role: "system", Body: body, OriginClient: name, OriginKind: kind})
+	m.markClientActivity(s)
+}
+
 // cancelModuleTask cancels one queued or running remote task.
 // Either way a green system row traces the cancellation in the
 // client's tab; a running one stops its turn (the same cleanup
@@ -1796,7 +2515,7 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 		}
 		m.updateModuleQueuePositions()
 		m.touchServerActivity()
-		return done, true, tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+		return done, true, tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
 	}
 	// Running: stop the turn first, so starting the next task in
 	// the same tab cannot be cancelled by this call.
@@ -1823,14 +2542,17 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 	done := rec.finish(module.TaskCancelled, "", "")
 	m.touchServerActivity()
 	m.resize()
-	cmds = append(cmds, m.tryStartNextModuleTask(), m.armModuleServerTick())
+	cmds = append(cmds, m.tryStartNextModuleAction(), m.armModuleServerTick())
 	return done, true, tea.Batch(cmds...)
 }
 
 // cancelAllModuleTasks cancels every queued and running remote
-// task (server stop, module disable, quit). deliverSteers keeps
-// a local message queued in a client tab running after its
-// remote turn is cancelled; on quit it is dropped with the app.
+// action — tasks and direct calls alike (server stop, module
+// disable, quit). deliverSteers keeps a local message queued in
+// a client tab running after its remote turn is cancelled; on
+// quit it is dropped with the app. A running direct call is
+// interrupted through its context; its completion handler
+// finishes the row and answers the caller.
 func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 	state := m.ensureModuleHost()
 	var cmds []tea.Cmd
@@ -1845,6 +2567,22 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 		}
 	}
 	state.queue = nil
+	for _, rec := range append([]*moduleDirectRecord(nil), state.directQueue...) {
+		if s := m.sessionByID(rec.sessionID); s != nil {
+			m.appendDirectCancelTrace(s, rec, "cancelled (server stopped)", true)
+			m.persistSession(s)
+		}
+		m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("direct call cancelled (server stopped) before it started"))
+	}
+	state.directQueue = nil
+	if rec := state.activeDirect; rec != nil {
+		if rec.cancel != nil {
+			rec.cancel()
+		}
+		if rec.gate != nil {
+			rec.gate.close()
+		}
+	}
 	if state.activeID != "" {
 		id := state.activeID
 		state.activeID = ""
@@ -1878,11 +2616,11 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// cancelModuleTasksForSession cancels the remote tasks bound to
-// a tab that is closing or being deleted, so no task waits on a
-// session that no longer exists. The next task's start command
-// is queued for the caller path that can return it (mouse,
-// dialog, tab menu).
+// cancelModuleTasksForSession cancels the remote actions bound
+// to a tab that is closing or being deleted, so no task or
+// direct call waits on a session that no longer exists. The
+// next action's start command is queued for the caller path
+// that can return it (mouse, dialog, tab menu).
 func (m *Model) cancelModuleTasksForSession(sessionID string) {
 	state := m.ensureModuleHost()
 	var ids []string
@@ -1898,6 +2636,20 @@ func (m *Model) cancelModuleTasksForSession(sessionID string) {
 	}
 	for _, id := range ids {
 		if _, _, cmd := m.cancelModuleTask(id); cmd != nil {
+			m.queueModuleCmd(cmd)
+		}
+	}
+	var directs []*moduleDirectRecord
+	for _, rec := range state.directQueue {
+		if rec.sessionID == sessionID {
+			directs = append(directs, rec)
+		}
+	}
+	if state.activeDirect != nil && state.activeDirect.sessionID == sessionID {
+		directs = append(directs, state.activeDirect)
+	}
+	for _, rec := range directs {
+		if cmd := m.cancelDirectTool(rec, "cancelled (tab closed)"); cmd != nil {
 			m.queueModuleCmd(cmd)
 		}
 	}
@@ -1993,12 +2745,12 @@ func (m *Model) finishModuleTaskForEvent(ev agentEvent) tea.Cmd {
 			m.markClientActivity(m.sessionByID(ev.sessionID))
 			m.touchServerActivity()
 			m.resize()
-			return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+			return tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
 		}
 	}
 	// A local turn ended: the queue head may have been waiting
 	// on that tab.
-	return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+	return tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
 }
 
 // finishModuleTaskCancelled closes the running remote task when
@@ -2018,7 +2770,7 @@ func (m *Model) finishModuleTaskCancelled(sessionID string) tea.Cmd {
 	rec.finish(module.TaskCancelled, m.moduleTaskResult(rec), "")
 	m.touchServerActivity()
 	m.resize()
-	return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+	return tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
 }
 
 // moduleTaskResult collects the turn's assistant text from the

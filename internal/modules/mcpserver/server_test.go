@@ -37,6 +37,8 @@ type fakeHost struct {
 	active   string
 	seq      int
 	activity []module.ActivityEvent
+	// directCalls records every direct full-control call.
+	directCalls []module.DirectToolRequest
 }
 
 var fakeModels = []module.SelectableModel{
@@ -332,6 +334,66 @@ func (h *fakeHost) Status() module.HostStatus {
 		QueuedTasks:    len(h.queue),
 		Sessions:       h.listSessionsLocked(),
 	}
+}
+
+// DirectTools mirrors the host's bounded direct surface (the
+// real derivation from the agent declarations is tested in the
+// TUI package).
+func (h *fakeHost) DirectTools() []module.DirectToolDef {
+	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
+	return []module.DirectToolDef{
+		{Name: "read", Description: "Read a file.", InputSchema: schema(`{"type":"object","properties":{"path":{"type":"string"},"session_id":{"type":"string"}},"required":["path"]}`), ReadOnly: true},
+		{Name: "shell", Description: "Run a command.", InputSchema: schema(`{"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"},"session_id":{"type":"string"}},"required":["command"]}`), Destructive: true, OpenWorld: true},
+		{Name: "write", Description: "Write a file.", InputSchema: schema(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"session_id":{"type":"string"}},"required":["path","content"]}`), Destructive: true},
+		{Name: "edit", Description: "Edit a file.", InputSchema: schema(`{"type":"object","properties":{"path":{"type":"string"},"session_id":{"type":"string"}},"required":["path"]}`), Destructive: true},
+		{Name: "glob", Description: "Glob files.", InputSchema: schema(`{"type":"object","properties":{"pattern":{"type":"string"},"session_id":{"type":"string"}},"required":["pattern"]}`), ReadOnly: true},
+		{Name: "grep", Description: "Grep files.", InputSchema: schema(`{"type":"object","properties":{"pattern":{"type":"string"},"session_id":{"type":"string"}},"required":["pattern"]}`), ReadOnly: true},
+		{Name: "list", Description: "List a directory.", InputSchema: schema(`{"type":"object","properties":{"path":{"type":"string"},"session_id":{"type":"string"}}}`), ReadOnly: true},
+		{Name: "apply_patch", Description: "Apply a patch.", InputSchema: schema(`{"type":"object","properties":{"patchText":{"type":"string"},"session_id":{"type":"string"}},"required":["patchText"]}`), Destructive: true},
+		{Name: "webfetch", Description: "Fetch a URL.", InputSchema: schema(`{"type":"object","properties":{"url":{"type":"string"},"session_id":{"type":"string"}},"required":["url"]}`), ReadOnly: true, OpenWorld: true},
+		{Name: "websearch", Description: "Search the web.", InputSchema: schema(`{"type":"object","properties":{"query":{"type":"string"},"session_id":{"type":"string"}},"required":["query"]}`), ReadOnly: true, OpenWorld: true},
+	}
+}
+
+// DirectTool records the call and answers canned output, with
+// the same ownership rule as the real host (foreign/local/
+// unknown session is "unknown session"). A path naming .env
+// answers a denial, like the real deny rules.
+func (h *fakeHost) DirectTool(ctx context.Context, req module.DirectToolRequest) (module.DirectToolResult, error) {
+	var info module.SessionInfo
+	if req.SessionID != "" {
+		h.mu.Lock()
+		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		h.mu.Unlock()
+		if !ok {
+			return module.DirectToolResult{}, fmt.Errorf("unknown session")
+		}
+		info = owned
+	} else {
+		var err error
+		info, err = h.EnsureClient(ctx, req.Client)
+		if err != nil {
+			return module.DirectToolResult{}, err
+		}
+	}
+	h.mu.Lock()
+	h.directCalls = append(h.directCalls, req)
+	h.mu.Unlock()
+	if strings.Contains(string(req.Args), ".env") {
+		return module.DirectToolResult{
+			SessionID: info.ID,
+			Text:      "permission denied: read .env (sensitive file (.env / private key))",
+			IsError:   true,
+		}, nil
+	}
+	result := module.DirectToolResult{
+		SessionID: info.ID,
+		Text:      "direct " + req.Name + " " + string(req.Args),
+	}
+	if req.Name == "write" || req.Name == "edit" || req.Name == "apply_patch" {
+		result.Diff = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n"
+	}
+	return result, nil
 }
 
 func (h *fakeHost) Consent(ctx context.Context, req module.ConsentRequest) (bool, error) {
@@ -1171,4 +1233,256 @@ func TestMCPServerSessionControls(t *testing.T) {
 		t.Fatalf("A yours after recreate = %v, want the new default", got)
 	}
 	toolJSON(t, a.tool("cancel_task", map[string]any{"task_id": recreated["task_id"]}))
+}
+
+// toolNames lists a tools/list answer's names.
+func toolNames(t *testing.T, c *rpcClient) map[string]bool {
+	t.Helper()
+	out := c.call("tools/list", nil)
+	result, ok := out["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("tools/list result = %v", out)
+	}
+	names := map[string]bool{}
+	for _, tool := range result["tools"].([]any) {
+		names[tool.(map[string]any)["name"].(string)] = true
+	}
+	return names
+}
+
+var directNames = []string{"shell", "read", "write", "edit", "apply_patch", "glob", "grep", "list", "webfetch", "websearch"}
+
+func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := newFakeHost()
+	mod := &Module{}
+	opts := module.StartOptions{ConfigDir: dir, WorkingDir: "/work", AppVersion: "dev-test"}
+	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
+
+	// Off by default: dialog declares it, tools/list has no
+	// direct tools, calling one is unknown, status says false.
+	res, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status == nil || res.Status.FullControl {
+		t.Fatalf("start status = %+v, want full control off", res.Status)
+	}
+	if dialog := strings.Join(res.Dialog.Lines, "\n"); !strings.Contains(dialog, "Full control is off") {
+		t.Fatalf("dialog does not declare full control off:\n%s", dialog)
+	}
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The URL is the dialog's copy text minus the token query.
+	base := strings.Split(res.Dialog.CopyText, "?")[0]
+	a := &rpcClient{t: t, base: base, token: store.Token()}
+	init := a.initialize("ChatGPT", "2025-06-18")
+	if instructions := init["result"].(map[string]any)["instructions"].(string); strings.Contains(instructions, "FULL CONTROL is on") {
+		t.Fatalf("instructions claim full control while off: %q", instructions)
+	}
+	names := toolNames(t, a)
+	if len(names) != 10 {
+		t.Fatalf("tools/list off = %d tools, want the 10 base tools: %v", len(names), names)
+	}
+	for _, name := range directNames {
+		if names[name] {
+			t.Fatalf("direct tool %q listed while full control is off", name)
+		}
+	}
+	if got := toolErrorText(t, a.tool("shell", map[string]any{"command": "echo hi"})); got != "unknown tool: shell" {
+		t.Fatalf("direct call while off = %q, want unknown tool", got)
+	}
+	if len(host.directCalls) != 0 {
+		t.Fatalf("direct call reached the host while off: %+v", host.directCalls)
+	}
+	if status := toolJSON(t, a.tool("get_status", map[string]any{})); status["full_control"] != false {
+		t.Fatalf("get_status full_control = %v, want false", status["full_control"])
+	}
+
+	// The flag on the running server turns it on for this run:
+	// dialog declares FULL CONTROL + rewind + reconnect, the
+	// list gains exactly the direct set, calls run.
+	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status == nil || !res.Status.FullControl || !strings.Contains(res.Message, "FULL CONTROL") {
+		t.Fatalf("flag start = %+v %q, want FULL CONTROL declared", res.Status, res.Message)
+	}
+	dialog := strings.Join(res.Dialog.Lines, "\n")
+	for _, want := range []string{"FULL CONTROL", "not covered by /rewind", "reconnect"} {
+		if !strings.Contains(dialog, want) {
+			t.Fatalf("dialog lacks %q:\n%s", want, dialog)
+		}
+	}
+	names = toolNames(t, a)
+	if len(names) != 20 {
+		t.Fatalf("tools/list on = %d tools, want 10 base + 10 direct: %v", len(names), names)
+	}
+	for _, name := range directNames {
+		if !names[name] {
+			t.Fatalf("direct tool %q missing while full control is on", name)
+		}
+	}
+	if status := toolJSON(t, a.tool("get_status", map[string]any{})); status["full_control"] != true {
+		t.Fatalf("get_status full_control = %v, want true", status["full_control"])
+	}
+
+	// Direct calls run, session_id is lifted out of the tool
+	// arguments, the diff rides structuredContent.
+	read := toolJSON(t, a.tool("read", map[string]any{"path": "hello.txt"}))
+	if !strings.Contains(read["output"].(string), "hello.txt") || read["session_id"] == "" {
+		t.Fatalf("direct read = %v", read)
+	}
+	wrote := toolJSON(t, a.tool("write", map[string]any{"path": "x.txt", "content": "x"}))
+	if diff, _ := wrote["diff"].(string); !strings.Contains(diff, "+new") {
+		t.Fatalf("direct write diff = %v", wrote)
+	}
+	shelled := a.tool("shell", map[string]any{"command": "echo hi", "session_id": read["session_id"]})
+	if shelled["isError"] == true {
+		t.Fatalf("direct shell with own session_id = %v", shelled)
+	}
+	last := host.directCalls[len(host.directCalls)-1]
+	if strings.Contains(string(last.Args), "session_id") {
+		t.Fatalf("session_id leaked into tool arguments: %s", last.Args)
+	}
+	// Foreign/local/invented sessions are unknown, indistinguishably.
+	b := &rpcClient{t: t, base: base, token: store.Token()}
+	b.initialize("Claude", "2025-06-18")
+	for _, session := range []string{read["session_id"].(string), "ses_local", "ses_invented"} {
+		if got := toolErrorText(t, b.tool("read", map[string]any{"path": "hello.txt", "session_id": session})); got != "unknown session" {
+			t.Fatalf("direct on %q = %q, want unknown session", session, got)
+		}
+	}
+	// A denial is an isError result with the row's text.
+	denied := a.tool("read", map[string]any{"path": ".env"})
+	if denied["isError"] != true || !strings.Contains(toolErrorText(t, denied), "sensitive") {
+		t.Fatalf("direct .env = %v, want denial", denied)
+	}
+
+	// --no-full-control turns it back off for the run.
+	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--no-full-control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status.FullControl {
+		t.Fatal("--no-full-control left full control on")
+	}
+	if names := toolNames(t, a); len(names) != 10 || names["shell"] {
+		t.Fatalf("tools/list after --no-full-control = %v, want base only", names)
+	}
+	if got := toolErrorText(t, a.tool("read", map[string]any{"path": "hello.txt"})); got != "unknown tool: read" {
+		t.Fatalf("direct call after off = %q, want unknown tool", got)
+	}
+}
+
+func TestMCPServerFullControlConfigAndFlagStart(t *testing.T) {
+	// Config opt-in: on from the first start, instructions say so.
+	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false,"fullControl":true}}`)
+	a := &rpcClient{t: t, base: info.URL, token: token}
+	init := a.initialize("ChatGPT", "2025-06-18")
+	if instructions := init["result"].(map[string]any)["instructions"].(string); !strings.Contains(instructions, "FULL CONTROL is on") {
+		t.Fatalf("instructions lack full control: %q", instructions)
+	}
+	if names := toolNames(t, a); len(names) != 20 || !names["shell"] {
+		t.Fatalf("tools/list with config fullControl = %v, want direct tools", names)
+	}
+
+	// Flag from stopped: wins over the config for that run, and
+	// stopping clears it (the next plain start is off again).
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host := newFakeHost()
+	mod := &Module{}
+	opts := module.StartOptions{ConfigDir: dir, WorkingDir: "/work", AppVersion: "dev-test"}
+	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
+	res, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Status.FullControl {
+		t.Fatal("--full-control from stopped did not enable full control")
+	}
+	if _, err := mod.RunCommand(context.Background(), host, opts, "stop-mcp", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status.FullControl {
+		t.Fatal("flag leaked into the next run; config default is off")
+	}
+}
+
+func TestMCPServerAuthRateLimit(t *testing.T) {
+	// Unit: threshold, block, expiry, success clears, per-IP.
+	limiter := newAuthLimiter()
+	now := time.Now()
+	for i := 0; i < maxAuthFailures-1; i++ {
+		if _, tripped := limiter.fail("1.2.3.4", now); tripped {
+			t.Fatalf("failure %d tripped the limit early", i+1)
+		}
+	}
+	if _, blocked := limiter.blocked("1.2.3.4", now); blocked {
+		t.Fatal("blocked before the threshold")
+	}
+	limiter.succeed("1.2.3.4")
+	for i := 0; i < maxAuthFailures-1; i++ {
+		limiter.fail("1.2.3.4", now)
+	}
+	if _, tripped := limiter.fail("1.2.3.4", now); !tripped {
+		t.Fatal("threshold failure did not trip the limit")
+	}
+	if retry, blocked := limiter.blocked("1.2.3.4", now); !blocked || retry <= 0 || retry > authBlockDuration {
+		t.Fatalf("blocked = %v %v, want a bounded retry", retry, blocked)
+	}
+	if _, blocked := limiter.blocked("5.6.7.8", now); blocked {
+		t.Fatal("another IP is blocked by 1.2.3.4's failures")
+	}
+	if _, blocked := limiter.blocked("1.2.3.4", now.Add(authBlockDuration+time.Second)); blocked {
+		t.Fatal("block did not expire")
+	}
+
+	// HTTP: 401s, then 429 + Retry-After, correct token too.
+	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+	bad := &rpcClient{t: t, base: info.URL, token: "wrong-token"}
+	for i := 0; i < maxAuthFailures-1; i++ {
+		resp, _ := bad.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("bad token %d: HTTP %d, want 401", i+1, resp.StatusCode)
+		}
+	}
+	// A success clears the count.
+	good := &rpcClient{t: t, base: info.URL, token: token}
+	resp, _ := good.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("good token: HTTP %d, want 200", resp.StatusCode)
+	}
+	for i := 0; i < maxAuthFailures-1; i++ {
+		resp, _ := bad.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("bad token after success %d: HTTP %d, want 401 (count cleared)", i+1, resp.StatusCode)
+		}
+	}
+	resp, data := bad.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("threshold bad token: HTTP %d, want 429: %s", resp.StatusCode, data)
+	}
+	if retry := resp.Header.Get("Retry-After"); retry == "" || retry == "0" {
+		t.Fatalf("429 Retry-After = %q, want seconds", retry)
+	}
+	resp, _ = good.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("good token while blocked: HTTP %d, want 429", resp.StatusCode)
+	}
 }

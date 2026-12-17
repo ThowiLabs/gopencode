@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -87,9 +88,13 @@ type ServerInfo struct {
 // listening but no task is queued or running and no authenticated
 // request has arrived for IdleAfter; the strip row goes static
 // then and no tick stays armed. LastActivity is the last
-// authenticated request or task event.
+// authenticated request or task event. FullControl declares that
+// connected clients may call the harness tools directly
+// (DirectTool): it is shown permanently in the strip and the
+// status dialog, also while idle, never silently.
 type ServerStatus struct {
 	Running        bool
+	FullControl    bool
 	Address        string
 	URL            string
 	TokenURL       string
@@ -262,6 +267,7 @@ const (
 	ActivityRequest       = "request"
 	ActivityClient        = "client"
 	ActivityTask          = "task"
+	ActivityDirect        = "direct"
 	ActivityTunnel        = "tunnel"
 )
 
@@ -283,6 +289,54 @@ type ActivityEvent struct {
 	SessionID string
 	Message   string
 	Dialog    *CommandDialog
+}
+
+// DirectToolDef is one harness tool a client may call directly
+// in full-control mode: the same name, description and input
+// schema the agent sees (derived from the agent's own tool
+// declarations, so they never diverge), plus an optional
+// session_id property naming one of the client's own tabs.
+// ReadOnly/Destructive/OpenWorld are the MCP annotation hints.
+type DirectToolDef struct {
+	Name        string
+	Description string
+	InputSchema json.RawMessage
+	ReadOnly    bool
+	Destructive bool
+	OpenWorld   bool
+}
+
+// DirectToolRequest is one direct harness call from a client.
+// SessionID optionally names one of the client's own sessions
+// (empty uses its default tab, created on first use and
+// recreated after it was closed); a foreign, local or unknown
+// session is refused as unknown, indistinguishable from a
+// session that does not exist. Args is the tool's arguments
+// object, without session_id (the module strips it). The call
+// runs in gopencode's working directory, through the same
+// executor and /settings permission policy as a turn's tool
+// call, serialized FIFO with remote tasks: one remote action
+// at a time.
+type DirectToolRequest struct {
+	Client    ClientInfo
+	SessionID string
+	Name      string
+	Args      json.RawMessage
+}
+
+// DirectToolResult is a finished direct call: the tool's text
+// (already cut to the agent tools' output limits), the unified
+// diff of an edit/write/apply_patch truncated the same way
+// ("" when the tool made no diff), and whether the call failed
+// (a tool error, a permission denial, ...). Text carries the
+// error text when IsError. A call that never ran as asked
+// (unknown session, unknown tool) is an error from DirectTool
+// instead, with no result and no transcript row.
+type DirectToolResult struct {
+	SessionID string
+	Text      string
+	Diff      string
+	IsError   bool
 }
 
 // TaskHost is implemented by the TUI and handed to server
@@ -348,6 +402,24 @@ type TaskHost interface {
 	// CancelTask cancels a queued or running task. Cancelling a
 	// terminal task reports its state unchanged.
 	CancelTask(ctx context.Context, id string) (TaskStatus, bool, error)
+	// DirectTools lists the harness tools a client may call
+	// directly in full-control mode, derived from the agent's
+	// own declarations. Whether full control is on is the
+	// module's policy (its config and flags): the module only
+	// advertises and accepts these tools while it is on.
+	DirectTools() []DirectToolDef
+	// DirectTool runs one direct harness call for the client
+	// and waits for it: queued FIFO behind remote tasks and
+	// other direct calls, then executed exactly like a turn's
+	// tool call — visible live as a green tool row in the
+	// client's tab before it runs, under the /settings
+	// permission mode with deny rules winning, in gopencode's
+	// working directory. Cancelling ctx abandons a queued
+	// call and interrupts a running one. The agent does not
+	// see direct calls in its history (the row carries no
+	// tool call id), and direct edits are not covered by
+	// /rewind.
+	DirectTool(ctx context.Context, req DirectToolRequest) (DirectToolResult, error)
 	// ListSessions reports every open tab, local and dedicated.
 	ListSessions() []SessionInfo
 	// Status reports the host side of a status answer.

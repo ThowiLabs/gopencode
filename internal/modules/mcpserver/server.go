@@ -31,7 +31,9 @@ import (
 // credential answers 401 with a WWW-Authenticate challenge
 // pointing at the protected-resource metadata, so the OAuth
 // phase can plug in without changing the endpoint. The token
-// is never logged.
+// is never logged. Failed attempts are counted per source IP
+// and rate-limited (authLimiter): with full control there is
+// a shell behind the token, so guessing must not be free.
 //
 // The listener binds loopback only; the public tunnel
 // (tunnel.go) forwards web-client traffic to it.
@@ -76,6 +78,99 @@ type server struct {
 	tunnel       *tunnelClient
 	tunnelURL    string
 	tunnelErr    string
+	// fullControl is the live full-control state: the config
+	// value, overridden by the /start-mcp flag for the run.
+	fullControl bool
+	auth        *authLimiter
+}
+
+// authLimiter counts failed-auth attempts per source IP and
+// temporarily blocks an IP that keeps guessing: maxAuthFailures
+// failures inside authFailureWindow block it for
+// authBlockDuration (429 + Retry-After, correct token included
+// — a limit that still checks the token limits nothing). A
+// success clears the count. Through the tunnel every web
+// client arrives from loopback, so a block there is shared:
+// short (5 minutes) and only after 10 failures, and the token
+// can be rotated from the TUI meanwhile.
+type authLimiter struct {
+	mu       sync.Mutex
+	failures map[string]*authFailure
+}
+
+type authFailure struct {
+	count        int
+	windowStart  time.Time
+	blockedUntil time.Time
+}
+
+const (
+	maxAuthFailures   = 10
+	authFailureWindow = 5 * time.Minute
+	authBlockDuration = 5 * time.Minute
+)
+
+func newAuthLimiter() *authLimiter {
+	return &authLimiter{failures: map[string]*authFailure{}}
+}
+
+// blocked reports whether ip is currently blocked, and for how
+// much longer.
+func (l *authLimiter) blocked(ip string, now time.Time) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.failures[ip]
+	if f == nil || !now.Before(f.blockedUntil) {
+		return 0, false
+	}
+	return f.blockedUntil.Sub(now), true
+}
+
+// fail records one failed attempt; it reports the block when
+// this failure trips the limit.
+func (l *authLimiter) fail(ip string, now time.Time) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.failures) > 1024 {
+		for key, f := range l.failures {
+			if now.After(f.blockedUntil) && now.Sub(f.windowStart) > authFailureWindow {
+				delete(l.failures, key)
+			}
+		}
+	}
+	f := l.failures[ip]
+	if f == nil {
+		f = &authFailure{windowStart: now}
+		l.failures[ip] = f
+	}
+	if now.Sub(f.windowStart) > authFailureWindow {
+		f.count = 0
+		f.windowStart = now
+	}
+	f.count++
+	if f.count >= maxAuthFailures {
+		f.blockedUntil = now.Add(authBlockDuration)
+		f.count = 0
+		f.windowStart = now
+		return authBlockDuration, true
+	}
+	return 0, false
+}
+
+// succeed clears an IP's failure count after a good credential.
+func (l *authLimiter) succeed(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.failures, ip)
+}
+
+// sourceIP is the rate-limit key of a request: the remote
+// address's IP (loopback for direct and tunnel traffic alike).
+func sourceIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig, store *secretStore) *server {
@@ -90,6 +185,8 @@ func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig,
 		clients:      map[string]*client{},
 		taskOwner:    map[string]string{},
 		lastActivity: time.Now(),
+		fullControl:  cfg.FullControl,
+		auth:         newAuthLimiter(),
 	}
 }
 
@@ -179,6 +276,24 @@ func (s *server) onTunnelState(st tunnelState) {
 	})
 }
 
+// isFullControl reports the live full-control state.
+func (s *server) isFullControl() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fullControl
+}
+
+// setFullControl flips full control on the live server (the
+// /start-mcp flag on a running server). tools/list reflects it
+// at once for a client that re-lists; connected clients keep
+// the list they fetched (listChanged is false), so the dialog
+// tells the user a reconnect is required.
+func (s *server) setFullControl(on bool) {
+	s.mu.Lock()
+	s.fullControl = on
+	s.mu.Unlock()
+}
+
 func (s *server) info() module.ServerInfo {
 	s.mu.Lock()
 	publicURL, publicTokenURL := s.publicURLsLocked()
@@ -264,6 +379,24 @@ func (s *server) startDialog() *module.CommandDialog {
 			"Bearer header or the ?token= above. Each client "+
 			"gets its own tabs; tasks run one at a time, in "+
 			"order, under your /settings permission mode.",
+	)
+	if st.FullControl {
+		lines = append(lines,
+			"",
+			"FULL CONTROL: connected clients can call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
+				"directly, as you, under your /settings permission mode (deny rules still win; in ask mode you approve "+
+				"on screen). Every call is visible live in the client's tab. Direct edits are not covered by /rewind. "+
+				"Changing full control requires clients to reconnect to see the tool list change.",
+		)
+	} else {
+		lines = append(lines,
+			"",
+			"Full control is off: clients can only queue tasks and manage their own tabs. "+
+				"Enable it with mcpServer.fullControl in settings.json or /start-mcp --full-control "+
+				"(clients must reconnect to see the direct tools).",
+		)
+	}
+	lines = append(lines,
 		"",
 		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
 	)
@@ -311,9 +444,11 @@ func (s *server) status() module.ServerStatus {
 	s.mu.Lock()
 	publicURL, publicTokenURL := s.publicURLsLocked()
 	message := s.tunnelMessageLocked()
+	fullControl := s.fullControl
 	s.mu.Unlock()
 	return module.ServerStatus{
 		Running:        true,
+		FullControl:    fullControl,
 		Address:        s.address,
 		URL:            s.url,
 		TokenURL:       s.info().TokenURL,
@@ -373,8 +508,19 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Failed-auth rate limit, before the token is even checked:
+	// a blocked IP gets 429 + Retry-After whatever it sends.
+	ip := sourceIP(r)
+	if retry, blocked := s.auth.blocked(ip, time.Now()); blocked {
+		writeAuthRateLimited(w, retry)
+		return
+	}
 	authMethod, ok := s.authenticate(r)
 	if !ok {
+		if retry, tripped := s.auth.fail(ip, time.Now()); tripped {
+			writeAuthRateLimited(w, retry)
+			return
+		}
 		// The challenge names the protected-resource metadata
 		// (RFC 9728) so OAuth-capable clients can discover the
 		// authorization server once that phase lands. Through
@@ -394,6 +540,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.auth.succeed(ip)
 	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
 		http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
 		return
@@ -440,7 +587,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.resolveClient(w, r, authMethod); !ok {
 			return
 		}
-		writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.ToolsListResult{Tools: toolDefinitions()}))
+		writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.ToolsListResult{Tools: s.toolDefinitions()}))
 	case "tools/call":
 		cl, ok := s.resolveClient(w, r, authMethod)
 		if !ok {
@@ -450,6 +597,22 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeMethodNotFound, "method not found: "+msg.Method))
 	}
+}
+
+// writeAuthRateLimited answers a blocked failed-auth IP: 429
+// with Retry-After in whole seconds (rounded up).
+func writeAuthRateLimited(w http.ResponseWriter, retry time.Duration) {
+	secs := int((retry + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", fmt.Sprintf("%d", secs))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":             "rate_limited",
+		"error_description": "too many failed authentication attempts; retry later",
+	})
 }
 
 func writeRPC(w http.ResponseWriter, msg mcpproto.Message) {
@@ -492,21 +655,30 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	}
 	w.Header().Set("Mcp-Session-Id", id)
 	s.touch(module.ActivityClient)
+	instructions := "gopencode runs coding tasks in the user's project, visibly in their terminal. " +
+		"Use start_task to queue a task (it returns a task_id at once), then poll get_task until it is done; " +
+		"tasks from several clients run one at a time in FIFO order. " +
+		"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
+		"(created on first use, recreated if closed); pass session_id to continue a specific tab of yours " +
+		"(open_session opens another, list_sessions marks yours with yours:true). " +
+		"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
+		"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
+		"steals their focus — every action is visible live in their terminal. " +
+		"Permissions follow the user's /settings mode exactly, like a local turn; " +
+		"a permission or question prompt appears on their screen and the task waits for their answer."
+	if s.isFullControl() {
+		instructions += " FULL CONTROL is on: you may also call shell/read/write/edit/apply_patch/glob/grep/list/" +
+			"webfetch/websearch directly. A direct call runs at once in gopencode's working directory, visibly as a " +
+			"tool row in your tab, under the same permission mode (deny rules always win), queued FIFO with tasks. " +
+			"Pass session_id to run it in a specific tab of yours; omit it for your default tab. The agent does not " +
+			"see direct calls in its history, and direct edits are not covered by /rewind. For long shell commands " +
+			"use background:true — web clients cut a single call off after tens of seconds."
+	}
 	writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.InitializeResult{
 		ProtocolVersion: cl.protocol,
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": false}},
 		ServerInfo:      mcpproto.Implementation{Name: "gopencode", Version: s.opts.AppVersion, Title: "gopencode"},
-		Instructions: "gopencode runs coding tasks in the user's project, visibly in their terminal. " +
-			"Use start_task to queue a task (it returns a task_id at once), then poll get_task until it is done; " +
-			"tasks from several clients run one at a time in FIFO order. " +
-			"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
-			"(created on first use, recreated if closed); pass session_id to continue a specific tab of yours " +
-			"(open_session opens another, list_sessions marks yours with yours:true). " +
-			"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
-			"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
-			"steals their focus — every action is visible live in their terminal. " +
-			"Permissions follow the user's /settings mode exactly, like a local turn; " +
-			"a permission or question prompt appears on their screen and the task waits for their answer.",
+		Instructions:    instructions,
 	}))
 }
 

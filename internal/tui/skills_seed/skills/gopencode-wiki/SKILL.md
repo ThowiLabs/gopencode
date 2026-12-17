@@ -139,7 +139,9 @@ Muse, Claude Code) le encarguen tareas:
   `?token=<token>` en la URL. La URL con token se trata como
   una contraseña: no la pegues en chats ni la subas a un repo.
 - `/start-mcp --rotate-token` genera un token nuevo e invalida
-  el anterior al instante.
+  el anterior al instante. Los intentos de auth fallidos se
+  cuentan por IP y se limitan: 10 fallos en 5 minutos bloquean
+  la IP 5 minutos (429 + `Retry-After`).
 - Varios clientes pueden estar conectados a la vez; cada uno
   tiene sus propias pestañas en la TUI y solo ve sus tareas.
   Las tareas se ejecutan de una en una, en orden FIFO, como
@@ -163,9 +165,32 @@ Muse, Claude Code) le encarguen tareas:
   (cerrar conserva la sesión guardada). `set_model` cambia
   solo esa sesión, sin tocar las preferencias de modelo del
   usuario.
+- Control total (opt-in, apagado por defecto): con
+  `"fullControl": true` en `mcpServer` o
+  `/start-mcp --full-control` para una corrida
+  (`--no-full-control` lo apaga en la corrida), los clientes
+  pueden llamar directamente `shell`, `read`, `write`, `edit`,
+  `apply_patch`, `glob`, `grep`, `list`, `webfetch` y
+  `websearch` — mismos nombres y schemas que las herramientas
+  del agente, más un `session_id` opcional para una pestaña
+  propia. Sin control total esas herramientas no aparecen en
+  `tools/list` y llamarlas es error de herramienta
+  desconocida; cambiar el modo exige reconectar el cliente.
+  Mientras está encendido, el diálogo y la tira declaran
+  `FULL CONTROL` siempre, también en idle, y `get_status`
+  reporta `full_control`. Una llamada directa corre en el
+  directorio de gopencode por el mismo executor y permisos de
+  `/settings` que un turno (deny gana siempre; en ask el
+  usuario aprueba en pantalla), en FIFO con las tareas,
+  visible como fila de tool verde en la pestaña del cliente.
+  El agente no ve las llamadas directas en su historial y las
+  ediciones directas no están cubiertas por `/rewind`. Para
+  comandos shell largos, `background: true` (los clientes web
+  cortan una llamada). Token + control total = shell remoto
+  como el usuario: no hay sandbox.
 - Configuración no secreta en `~/.gopencode/settings.json`,
   clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
-  "tunnel": true}`. Puerto 0 = efímero; si el puerto está
+  "tunnel": true, "fullControl": false}`. Puerto 0 = efímero; si el puerto está
   ocupado cae a uno efímero. `idleSeconds` es el tiempo sin
   tarea ni petición tras el cual la fila de estado pasa a idle
   estática; el servidor sigue escuchando hasta `/stop-mcp`.

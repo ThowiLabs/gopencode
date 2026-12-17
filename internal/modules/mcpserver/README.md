@@ -48,7 +48,13 @@ Auth is the persistent static token, as
 invalid credential answers `401` with a `WWW-Authenticate`
 challenge naming the protected-resource metadata, so OAuth
 discovery can plug in later. Treat the token URL like a
-password. OAuth is a later phase on this same endpoint.
+password. Failed attempts are counted per source IP and
+rate-limited: 10 failures inside 5 minutes block the IP for
+5 minutes (`429` + `Retry-After`, correct token included; a
+success clears the count). Through the tunnel every web
+client arrives from loopback, so that block is shared — short
+by design, and the token can be rotated from the TUI
+meanwhile. OAuth is a later phase on this same endpoint.
 
 Tools: `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
@@ -78,6 +84,58 @@ tool and no delete tool. Every control on the local user's
 tab, another client's tab, or an invented id is refused as
 `unknown session`, indistinguishable from a tab that does not
 exist.
+
+## Full control (direct harness tools, opt-in)
+
+Off by default. Enable it permanently with
+`"fullControl": true` in `mcpServer`, or for one run with
+`/start-mcp --full-control` (the flag wins over the config;
+`--no-full-control` turns it off for the run). While on, the
+dialog and the status strip declare `FULL CONTROL`
+permanently, also in idle, and `get_status` reports
+`full_control`. Changing the mode requires clients to
+reconnect: `listChanged` is false, so a connected client
+keeps the tool list it fetched.
+
+With full control on, `tools/list` also carries the direct
+harness tools — `shell`, `read`, `write`, `edit`,
+`apply_patch`, `glob`, `grep`, `list`, `webfetch`,
+`websearch` — derived from the agent's own declarations (same
+names and schemas, plus an optional `session_id` naming one
+of the client's own tabs; omit it for the default tab). No
+`task`/`question`/`todowrite`/`skill`, no LSP, no dynamic MCP
+tools. With full control off they do not exist in the list
+and calling one is an `unknown tool` error.
+
+A direct call is synchronous and runs in gopencode's working
+directory through exactly the executor and `/settings`
+permission policy of a turn's call: deny rules (`.env`,
+private keys, destructive shell) always win, ask mode opens
+the permission panel on screen and the call waits, full
+access never prompts, and a collision with another open
+prompt rejects honestly instead of hanging. Calls serialize
+FIFO with tasks — one remote action at a time — and are
+visible live: a green tool row in the client's tab before
+executing (spinner, then Detail/Patch/Files, persisted), the
+tab's green spinner, and the strip naming client and action
+(`MCP server · FULL CONTROL · ChatGPT · Running shell… ·
+<host>`), queued calls included. The session never fakes
+turn-running; idle after the call is static with no tick
+armed. A local message typed in that tab while a call runs
+queues in its inbox like during a turn. Output and the
+structured diff carry the agent tools' truncation limits
+(2000 lines / 50 KiB); `shell` keeps its timeout/background
+semantics — web clients cut a single call off after tens of
+seconds, so long commands use `background: true`. The agent
+does not see direct calls in its history (the row has no tool
+call id), and direct edits are not covered by `/rewind`.
+
+Token plus full control is remote shell as the machine's
+user. The gates are exactly: the token, the explicit opt-in
+declared in dialog and strip, the `/settings` permission
+mode, the deny rules, total live visibility, the failed-auth
+rate limit and `/stop-mcp`. There is no sandbox and no
+directory allowlist.
 
 ## Public tunnel (phase 2)
 
@@ -112,7 +170,8 @@ dependency the tunnel needs.
 ## Files
 
 - `~/.gopencode/settings.json`, key `mcpServer` (non-secret):
-  `{"port": 8765, "idleSeconds": 60, "tunnel": true}`. Port
+  `{"port": 8765, "idleSeconds": 60, "tunnel": true,
+  "fullControl": false}`. Port
   `0` is ephemeral; a taken port falls back to ephemeral.
   Absent file/key loads the defaults.
 - `~/.gopencode/mcpserver.json` (mode 0600): the token and,

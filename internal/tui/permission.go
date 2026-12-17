@@ -383,9 +383,15 @@ func (m *Model) resolvePermission(choice string) {
 			// the decision is dropped, the outcome line still shows.
 		}
 		// The outcome belongs to the session the tool call came
-		// from, which may be a background tab.
+		// from, which may be a background tab. In a client's tab
+		// (a remote task's or a direct call's ask) it carries
+		// the client's green origin, like the call itself.
 		if s := m.sessionByID(p.ask.sessionID); s != nil {
-			m.appendToSession(s, Message{Role: "system", Body: body})
+			msg := Message{Role: "system", Body: body}
+			if m.remoteActionIn(s.id) {
+				msg.OriginClient, msg.OriginKind = s.OriginClient, s.OriginKind
+			}
+			m.appendToSession(s, msg)
 		} else {
 			m.append(Message{Role: "system", Body: body})
 		}

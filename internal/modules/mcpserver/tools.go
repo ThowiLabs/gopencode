@@ -29,8 +29,19 @@ import (
 // tab keeps its stored session). Every control is visible live
 // in the TUI: a green trace row in the affected tab and the
 // strip naming the client and the action.
+//
+// Full control (opt-in, declared in dialog and strip) adds the
+// direct harness tools — shell/read/write/edit/apply_patch/
+// glob/grep/list/webfetch/websearch, the host's own
+// declarations — to tools/list, and only then: with it off they
+// do not exist and calling one is an unknown-tool error.
+// Changing the mode requires a reconnect (listChanged is
+// false). A direct call is synchronous, queued FIFO with tasks
+// in the host, visible live as a green tool row in the
+// client's tab, and governed by the /settings permission mode
+// exactly like a turn's call.
 
-func toolDefinitions() []mcpproto.Tool {
+func baseToolDefinitions() []mcpproto.Tool {
 	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
 	return []mcpproto.Tool{
 		{
@@ -82,7 +93,8 @@ func toolDefinitions() []mcpproto.Tool {
 			Name:  "get_status",
 			Title: "Get gopencode status",
 			Description: "The server and application status: working directory, model, permission mode, " +
-				"connected clients, queued/running tasks and idle state.",
+				"whether full control is on (direct harness tools), connected clients, queued/running " +
+				"tasks and idle state.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "Get gopencode status", ReadOnlyHint: true, IdempotentHint: true,
@@ -167,6 +179,41 @@ func toolDefinitions() []mcpproto.Tool {
 	}
 }
 
+// toolDefinitions is the tools/list answer: the base tools,
+// plus the direct harness tools only while full control is on.
+func (s *server) toolDefinitions() []mcpproto.Tool {
+	tools := baseToolDefinitions()
+	if !s.isFullControl() {
+		return tools
+	}
+	for _, def := range s.host.DirectTools() {
+		tools = append(tools, mcpproto.Tool{
+			Name:        def.Name,
+			Title:       "Direct " + def.Name + " (full control)",
+			Description: def.Description,
+			InputSchema: def.InputSchema,
+			Annotations: &mcpproto.ToolAnnotations{
+				Title:           "Direct " + def.Name + " (full control)",
+				ReadOnlyHint:    def.ReadOnly,
+				DestructiveHint: def.Destructive,
+				OpenWorldHint:   def.OpenWorld,
+			},
+		})
+	}
+	return tools
+}
+
+// directToolNames is the direct surface the host offers, by
+// name, for dispatch. The host derives it from the agent's
+// declarations; the module only gates it on full control.
+func (s *server) directToolNames() map[string]bool {
+	names := map[string]bool{}
+	for _, def := range s.host.DirectTools() {
+		names[def.Name] = true
+	}
+	return names
+}
+
 // handleCallTool dispatches one tools/call. With a progressToken
 // the answer streams as SSE on the same response: progress
 // notifications while the call waits, then the final JSON-RPC
@@ -241,7 +288,104 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 	case "rename_session":
 		return s.toolRenameSession(cl, params.Arguments)
 	default:
+		// Direct harness tools exist only in full control:
+		// with it off the name is simply unknown, exactly as
+		// tools/list presented it.
+		if s.isFullControl() && s.directToolNames()[params.Name] {
+			return s.toolDirect(ctx, cl, params.Name, params.Arguments, progress)
+		}
 		return mcpproto.ErrorResult("unknown tool: " + params.Name)
+	}
+}
+
+// toolDirect runs one direct full-control call through the
+// host: session_id is lifted out of the arguments (the tool's
+// own arguments go to the executor untouched), the call queues
+// FIFO with tasks in the client's own tab, and the answer is
+// the tool's text with the structured form beside it (output,
+// diff when the tool made one, session). A tool-level failure
+// (permission denied, tool error) is an isError result carrying
+// the same text the green row shows; a call that never ran
+// (unknown/foreign session) is an error result too. Progress
+// notifications stream while it queues/executes, when the
+// client asked for them. The request context cancels the call:
+// a disconnect drops a queued call and interrupts a running
+// one, in the host.
+func (s *server) toolDirect(ctx context.Context, cl *client, name string, raw json.RawMessage, progress progressFunc) mcpproto.ToolResult {
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	var argMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &argMap); err != nil || argMap == nil {
+		return mcpproto.ErrorResult("invalid arguments: " + name + " arguments must be a JSON object")
+	}
+	sessionID := ""
+	if named, ok := argMap["session_id"]; ok {
+		delete(argMap, "session_id")
+		if err := json.Unmarshal(named, &sessionID); err != nil {
+			return mcpproto.ErrorResult("invalid arguments: session_id must be a string")
+		}
+		restripped, err := json.Marshal(argMap)
+		if err != nil {
+			return mcpproto.ErrorResult(err.Error())
+		}
+		raw = restripped
+	}
+	s.touch(module.ActivityDirect)
+	type outcome struct {
+		result module.DirectToolResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := s.host.DirectTool(ctx, module.DirectToolRequest{
+			Client:    cl.info,
+			SessionID: sessionID,
+			Name:      name,
+			Args:      raw,
+		})
+		done <- outcome{result, err}
+	}()
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+	if progress != nil {
+		progress(0, 0, "queued: "+name)
+		ticker = time.NewTicker(2 * time.Second)
+		tick = ticker.C
+		defer ticker.Stop()
+	}
+	started := time.Now()
+	var out outcome
+wait:
+	for {
+		select {
+		case out = <-done:
+			break wait
+		case <-tick:
+			progress(time.Since(started).Seconds(), 0, "running: "+name)
+		}
+	}
+	s.touch(module.ActivityDirect)
+	if out.err != nil {
+		return mcpproto.ErrorResult(out.err.Error())
+	}
+	structured := map[string]any{
+		"tool":       name,
+		"session_id": out.result.SessionID,
+		"output":     out.result.Text,
+		"is_error":   out.result.IsError,
+	}
+	if out.result.Diff != "" {
+		structured["diff"] = out.result.Diff
+	}
+	rawStructured, err := json.Marshal(structured)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	return mcpproto.ToolResult{
+		Content:           []mcpproto.ContentPart{{Type: "text", Text: out.result.Text}},
+		StructuredContent: rawStructured,
+		IsError:           out.result.IsError,
 	}
 }
 
@@ -449,6 +593,7 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 	}
 	return mcpproto.TextResult(map[string]any{
 		"running":         st.Running,
+		"full_control":    st.FullControl,
 		"address":         st.Address,
 		"url":             st.URL,
 		"public_url":      st.PublicURL,
@@ -459,12 +604,14 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 		"provider":        host.Provider,
 		"permission_mode": host.PermissionMode,
 		"clients":         s.clientList(),
-		"active_tasks":    st.ActiveTasks,
-		"queued_tasks":    st.QueuedTasks,
-		"idle":            st.Idle,
-		"idle_after_s":    int(st.IdleAfter / time.Second),
-		"last_activity":   st.LastActivity.Format(time.RFC3339),
-		"started_at":      s.started.Format(time.RFC3339),
+		// The host's counts cover direct calls too (one
+		// remote action at a time, queued FIFO together).
+		"active_tasks":  host.ActiveTasks,
+		"queued_tasks":  host.QueuedTasks,
+		"idle":          st.Idle,
+		"idle_after_s":  int(st.IdleAfter / time.Second),
+		"last_activity": st.LastActivity.Format(time.RFC3339),
+		"started_at":    s.started.Format(time.RFC3339),
 	})
 }
 

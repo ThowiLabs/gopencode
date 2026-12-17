@@ -86,14 +86,17 @@ func (m Model) liveActivityRow() bool {
 }
 
 // anyRunning reports whether any session is running (a tab spinner
-// or a status strip is showing somewhere).
+// or a status strip is showing somewhere), or a direct
+// full-control call is executing (its remote-activity state arms
+// the same spinner/second ticks, only while the call lives; the
+// session itself never fakes turn-running).
 func (m Model) anyRunning() bool {
 	for i := range m.sessions {
 		if m.sessions[i].running {
 			return true
 		}
 	}
-	return false
+	return m.moduleHost != nil && m.moduleHost.activeDirect != nil
 }
 
 // formatElapsed renders milliseconds as ocd busy.rs format_elapsed

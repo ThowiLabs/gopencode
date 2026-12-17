@@ -211,6 +211,9 @@ type Model struct {
 	// moduleDialog is the open module-command dialog's state
 	// (the /start-mcp URL dialog, /modules status), or nil.
 	moduleDialog *moduleCommandDialogState
+	// moduleList is the open module list dialog's state (the
+	// /tunnels list), or nil.
+	moduleList *moduleListDialogState
 	// serverStatuses is each running server module's last
 	// reported status, for the status strip row. A stopped
 	// server has no entry. serverTickArmed/Gen keep exactly
@@ -1357,6 +1360,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.dialog.kind == dialogModuleCommand {
 				m.handleModuleCommandDialogKey(msg)
 				return m, nil
+			}
+			// The module list dialog (module_host.go): arrows
+			// move, Enter copies/raises, x stops, Esc closes
+			// only the dialog. No typing filter — x is an
+			// action, not a search.
+			if m.dialog.kind == dialogModuleList {
+				return m, m.handleModuleListDialogKey(msg)
 			}
 			// The export options dialog: arrows move the focus,
 			// ←/→/space toggle the focused option, c copies the

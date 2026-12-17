@@ -234,11 +234,15 @@ func (d *listDialog) itemRow(r dialogRow, selected bool) string {
 	} else {
 		b.WriteString(bg(d.indent - 1))
 	}
-	// Label (white) + detail.
+	// Label (white; grey on a muted module-list row) + detail.
 	used := d.indent
 	label := r.label
-	b.WriteString(txt(fgBase, false).Render(label))
-	used += len(label)
+	labelFG := fgBase
+	if r.muted {
+		labelFG = fgMuted
+	}
+	b.WriteString(txt(labelFG, false).Render(label))
+	used += len([]rune(label))
 	if r.detail != "" {
 		if r.detailInline {
 			// The description follows the label with one space
@@ -286,6 +290,15 @@ func (d *listDialog) itemRow(r dialogRow, selected bool) string {
 			}
 			b.WriteString(bg(fill))
 			dc := fgMuted
+			// A module list row's tone colours its detail
+			// (module.RowTone*): green up, amber degraded,
+			// grey not running.
+			switch r.tone {
+			case "success":
+				dc = successFG
+			case "warning":
+				dc = warningFG
+			}
 			if d.selValueWhite && selected {
 				dc = fgBase
 			}

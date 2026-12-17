@@ -75,7 +75,11 @@ var skillsSeedFS embed.FS
 // Version 12 teaches it that full access is unconditional:
 // no fullControl setting, no --full-control flag, remote work
 // never prompts whatever /settings says — same caveat.
-const skillsSeedVersion = 12
+// Version 13 teaches it the tunnels module (/tunnels,
+// /tunnel-start, /tunnel-stop: explicit start, URL as the
+// only barrier, configs persist muted, no MCP tunnel tools
+// yet) — same caveat.
+const skillsSeedVersion = 13
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

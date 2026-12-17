@@ -15,11 +15,14 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/modules/commandcode"
 	"github.com/ThowiLabs/gopencode/internal/modules/mcpserver"
+	"github.com/ThowiLabs/gopencode/internal/modules/tunnels"
 )
 
 // RegisterAll registers every compiled-in module, in order:
-// the CommandCode provider and the MCP server.
+// the CommandCode provider, the MCP server and the tunnels
+// module.
 func RegisterAll(reg *module.Registry) {
 	commandcode.Register(reg)
 	mcpserver.Register(reg)
+	tunnels.Register(reg)
 }

@@ -171,8 +171,10 @@ func (m *Model) isModuleDisabled(id string) bool {
 // provider disappears from (or returns to) /models and /auth at
 // once, without a rebuild, and the choice persists in
 // settings.json. Disabling a server module also stops its
-// server and cancels its remote tasks, and its slash commands
-// leave the popup and dispatch (module_host.go).
+// server and cancels its remote tasks; disabling a closable
+// module closes its live resources (the tunnels module stops
+// every tunnel, keeping the saved configs). Either way its
+// slash commands leave the popup and dispatch (module_host.go).
 func (m *Model) setModuleDisabled(id string, disabled bool) {
 	if m.disabledModules == nil {
 		m.disabledModules = map[string]bool{}
@@ -188,6 +190,14 @@ func (m *Model) setModuleDisabled(id string, disabled bool) {
 					err := sm.Stop(ctx)
 					cancel()
 					delete(m.serverStatuses, id)
+					if err != nil && len(m.sessions) > 0 {
+						m.append(Message{Role: "system", Body: mod.Name() + " could not stop: " + err.Error()})
+					}
+				}
+				if cm, ok := mod.(module.ClosableModule); ok {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					err := cm.Close(ctx)
+					cancel()
 					if err != nil && len(m.sessions) > 0 {
 						m.append(Message{Role: "system", Body: mod.Name() + " could not stop: " + err.Error()})
 					}

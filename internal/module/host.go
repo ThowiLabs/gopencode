@@ -55,7 +55,62 @@ type CommandDialog struct {
 type CommandResult struct {
 	Message string
 	Dialog  *CommandDialog
+	List    *ListDialog
 	Status  *ServerStatus
+}
+
+// ListDialog is an interactive list a module command can ask
+// the TUI to show (the /modules list-dialog pattern, owned by
+// the module): one selectable row per item, Enter copies the
+// row's CopyText or runs its EnterAction through ListModule,
+// x (or Del) runs its DeleteAction, Esc closes. The TUI knows
+// nothing about what the rows mean; the actions are opaque
+// strings the module interprets. EmptyLines is the empty
+// state (no rows): it explains how to create the first item,
+// it is not an error. Note is a one-line warning under the
+// title. Closing the dialog never stops anything the module
+// started.
+type ListDialog struct {
+	Title      string
+	Note       string
+	EmptyLines []string
+	Rows       []ListRow
+}
+
+// Row tones for ListRow.Tone: the TUI maps them to its palette
+// (success green, warning amber, muted grey). "" is the
+// default row colouring.
+const (
+	RowToneSuccess = "success"
+	RowToneWarning = "warning"
+	RowToneMuted   = "muted"
+)
+
+// ListRow is one selectable row of a ListDialog. ID is the
+// module's stable reference for the row, handed back on an
+// action. Label is the row's name; Detail is the right-aligned
+// summary (port, status, host); Info and Description are the
+// selected row's secondary lines under the list (the settings
+// description pattern). CopyText, when set, is what Enter
+// copies (the OSC52/clip.exe copy); EnterAction, when set and
+// CopyText is empty, is dispatched to the module instead.
+// DeleteAction is dispatched on x/Del. EnterLabel/DeleteLabel
+// name the footer keys ("copy", "raise", "stop"); empty means
+// the key does nothing on this row. Muted renders the label
+// grey (a saved-but-not-running item); Tone colours Detail.
+type ListRow struct {
+	ID           string
+	Label        string
+	Detail       string
+	Info         string
+	Description  string
+	CopyText     string
+	EnterAction  string
+	EnterLabel   string
+	DeleteAction string
+	DeleteLabel  string
+	Muted        bool
+	Tone         string
 }
 
 // StartOptions are the host facts a server module starts with.
@@ -126,6 +181,30 @@ type ServerModule interface {
 	Start(host TaskHost, opts StartOptions) (ServerInfo, error)
 	Stop(ctx context.Context) error
 	Status() ServerStatus
+}
+
+// ListModule is a command module that owns an interactive list
+// dialog: ListAction runs one row action (EnterAction or
+// DeleteAction, with the row's ID) and returns the result —
+// usually a refreshed ListDialog, which replaces the open one
+// keeping the selection. It runs on the TUI update loop, like
+// RunCommand, so it must not call host methods that wait for
+// the loop.
+type ListModule interface {
+	CommandModule
+	ListAction(ctx context.Context, host TaskHost, opts StartOptions, action, rowID string) (CommandResult, error)
+}
+
+// ClosableModule is a module holding live resources that are
+// not a server (the tunnels module's tunnel clients): Close
+// releases them all. The TUI calls it when the module is
+// disabled in /modules and on quit (the CloseModules path),
+// the same lifecycle a server module's Stop gets. Close is
+// idempotent and must not delete the module's saved config:
+// re-enabling the module finds it as it was, only stopped.
+type ClosableModule interface {
+	Module
+	Close(ctx context.Context) error
 }
 
 // ClientInfo is one connected external client. ID is the module's
@@ -284,9 +363,11 @@ const (
 // row), a client connected, a task changed state, or the tunnel
 // URL changed. Status is the module's snapshot after the event.
 // Dialog, when set, replaces the module's open command dialog
-// (the tunnel URL arriving after /start-mcp); it is ignored when
-// no dialog of that module is open. Activity never blocks the
-// caller.
+// (the tunnel URL arriving after /start-mcp); List likewise
+// replaces the module's open list dialog (a tunnel URL arriving
+// while /tunnels is open), keeping the selection. Both are
+// ignored when no dialog of that module is open. Activity never
+// blocks the caller.
 type ActivityEvent struct {
 	ModuleID  string
 	Kind      string
@@ -296,6 +377,7 @@ type ActivityEvent struct {
 	SessionID string
 	Message   string
 	Dialog    *CommandDialog
+	List      *ListDialog
 }
 
 // DirectToolDef is one harness tool a client may call directly:

@@ -112,6 +112,22 @@ type moduleCommandDialogState struct {
 	copyFailed bool
 }
 
+// dialogModuleList is a module's interactive list dialog (the
+// /tunnels list): the /modules list-dialog pattern with rows
+// the module owns. Enter copies the row's value or runs its
+// action, x stops/removes, Esc closes only the dialog.
+const dialogModuleList dialogKind = 104
+
+// moduleListDialogState is the open module list dialog: the
+// module's last snapshot (replaced by Activity events and by
+// action results, selection kept) and the copy outcome.
+type moduleListDialogState struct {
+	moduleID   string
+	dialog     module.ListDialog
+	copied     bool
+	copyFailed bool
+}
+
 // moduleTaskRecord is one remote task. status is read from
 // module goroutines (TaskStatus/WaitTask) and written only on the
 // update loop; done closes exactly once at the terminal state.
@@ -619,6 +635,9 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	m.applyServerStatus(ev.ModuleID, ev.Status)
 	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID {
 		m.openModuleCommandDialog(ev.ModuleID, *ev.Dialog)
+	}
+	if ev.List != nil && m.moduleList != nil && m.moduleList.moduleID == ev.ModuleID && m.dialog.kind == dialogModuleList {
+		m.openModuleListDialog(ev.ModuleID, *ev.List)
 	}
 	m.resize()
 	return tea.Batch(waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
@@ -1178,23 +1197,7 @@ func (m *Model) runModuleCommand(name string, args []string) (bool, tea.Cmd) {
 		m.resize()
 		return true, nil
 	}
-	var cmds []tea.Cmd
-	if result.Message != "" {
-		m.append(Message{Role: "system", Body: result.Message})
-	}
-	if result.Status != nil {
-		st := *result.Status
-		m.applyServerStatus(ref.owner.ID(), st)
-		if !st.Running {
-			cmds = append(cmds, m.cancelAllModuleTasks(true))
-		}
-	}
-	if result.Dialog != nil {
-		m.openModuleCommandDialog(ref.owner.ID(), *result.Dialog)
-	}
-	m.resize()
-	cmds = append(cmds, m.armModuleServerTick())
-	return true, tea.Batch(cmds...)
+	return true, m.applyModuleCommandResult(ref.owner.ID(), result)
 }
 
 // openModuleStatusDialog shows a server module's state (the
@@ -1263,10 +1266,12 @@ func (m *Model) openModuleStatusDialog(id string) {
 	m.resize()
 }
 
-// CloseModules stops every running server module and cancels its
-// remote tasks. main calls it on the final model after the
-// program exits, covering every quit path; disabling a module
-// stops it the same way (modules.go).
+// CloseModules stops every running server module, closes
+// every closable module (the tunnels module's tunnels) and
+// cancels remote tasks. main calls it on the final model
+// after the program exits, covering every quit path;
+// disabling a module stops/closes it the same way
+// (modules.go).
 func (m *Model) CloseModules() {
 	m.cancelAllModuleTasks(false)
 	if m.modules == nil {
@@ -1279,6 +1284,11 @@ func (m *Model) CloseModules() {
 			cancel()
 		}
 		delete(m.serverStatuses, sm.ID())
+	}
+	for _, cm := range m.modules.ClosableModules() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = cm.Close(ctx)
+		cancel()
 	}
 }
 
@@ -1338,6 +1348,213 @@ func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
 		}
 		m.closeDialog()
 	}
+}
+
+// --- the module list dialog ------------------------------------------------
+
+// openModuleListDialog shows (or refreshes) a module's list
+// dialog. A refresh of the same module keeps the selection
+// (clamped to the new rows) so an Activity update — a tunnel
+// URL arriving — never moves the user's place; a fresh open
+// starts on the first row.
+func (m *Model) openModuleListDialog(moduleID string, d module.ListDialog) {
+	sel := 0
+	if m.moduleList != nil && m.moduleList.moduleID == moduleID && m.dialog.kind == dialogModuleList {
+		sel = m.dialog.sel
+	}
+	if sel >= len(d.Rows) {
+		sel = len(d.Rows) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	m.moduleList = &moduleListDialogState{moduleID: moduleID, dialog: d}
+	m.dialog = Dialog{kind: dialogModuleList, sel: sel}
+}
+
+// moduleListDialog builds the list dialog for the open module
+// list state (the /modules pattern: title, note, rows, footer
+// naming the selected row's Enter/x keys). With no rows the
+// empty-state lines show instead of the list.
+func (m *Model) moduleListDialog() *listDialog {
+	state := m.moduleList
+	if state == nil {
+		return &listDialog{title: "Module", headerRight: "esc", indent: 4, empty: "Nothing to show"}
+	}
+	d := state.dialog
+	out := &listDialog{
+		title: d.Title, titleWhite: true, headerRight: "esc", indent: 4,
+		subtitle:      truncateWidth(d.Note, dialogWidth-8),
+		maxVisible:    10,
+		trailingBlank: true,
+	}
+	if len(d.Rows) == 0 {
+		out.helpBody = d.EmptyLines
+		return out
+	}
+	var rows []dialogRow
+	for _, r := range d.Rows {
+		label := truncateWidth(r.Label, 24)
+		// The detail gets whatever row width the label
+		// leaves (indent 4, right margin 4, one space), so a
+		// short label shows the full host.
+		rows = append(rows, dialogRow{
+			label:  label,
+			detail: truncateWidth(r.Detail, dialogWidth-9-len([]rune(label))),
+			muted:  r.Muted,
+			tone:   r.Tone,
+			action: "module-list-enter",
+		})
+	}
+	out.list = flattenList([]dialogSection{{rows: rows}})
+	if m.dialog.sel >= 0 && m.dialog.sel < len(d.Rows) {
+		sel := d.Rows[m.dialog.sel]
+		out.info = truncateWidth(sel.Info, dialogWidth-8)
+		out.desc = truncateWidth(sel.Description, dialogWidth-8)
+		switch {
+		case state.copied:
+			out.desc = "Link copied"
+		case state.copyFailed:
+			out.desc = "Clipboard is not supported by this terminal — nothing was copied."
+		}
+		var left, right []footerPart
+		if sel.EnterLabel != "" {
+			left = []footerPart{{text: sel.EnterLabel}, {text: " enter", muted: true}}
+		}
+		if sel.DeleteLabel != "" {
+			right = []footerPart{{text: sel.DeleteLabel}, {text: " x", muted: true}}
+		}
+		if left != nil || right != nil {
+			out.footer = &dialogFooter{left: left, right: right}
+			out.footerTrail = true
+			out.trailingBlank = false
+		}
+	}
+	return out
+}
+
+// selectedModuleListRow is the selected row of the open module
+// list dialog, or nil.
+func (m *Model) selectedModuleListRow() *module.ListRow {
+	if m.moduleList == nil || m.dialog.kind != dialogModuleList {
+		return nil
+	}
+	rows := m.moduleList.dialog.Rows
+	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
+		return nil
+	}
+	return &rows[m.dialog.sel]
+}
+
+// handleModuleListDialogKey runs the list dialog's keys:
+// arrows move, Enter copies the row's value (OSC52/clip.exe,
+// the module-command dialog's copy) or runs its EnterAction,
+// x/Del runs its DeleteAction, Esc closes only the dialog.
+// Typing never filters: x is an action here, not a search.
+func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
+	if m.moduleList == nil {
+		m.closeDialog()
+		return nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.closeDialog()
+	case "up":
+		if n := len(m.moduleList.dialog.Rows); n > 0 {
+			m.dialog.sel = (m.dialog.sel - 1 + n) % n
+			m.moduleList.copied, m.moduleList.copyFailed = false, false
+		}
+	case "down":
+		if n := len(m.moduleList.dialog.Rows); n > 0 {
+			m.dialog.sel = (m.dialog.sel + 1) % n
+			m.moduleList.copied, m.moduleList.copyFailed = false, false
+		}
+	case "enter":
+		return m.moduleListEnter()
+	case "x", "delete":
+		if row := m.selectedModuleListRow(); row != nil && row.DeleteAction != "" {
+			return m.runModuleListAction(row.DeleteAction, row.ID)
+		}
+	}
+	return nil
+}
+
+// moduleListEnter is Enter (or a click) on the selected row:
+// copy its value when it has one, else dispatch its action.
+func (m *Model) moduleListEnter() tea.Cmd {
+	row := m.selectedModuleListRow()
+	if row == nil {
+		return nil
+	}
+	if row.CopyText != "" {
+		if copyToClipboard(row.CopyText) {
+			m.moduleList.copied, m.moduleList.copyFailed = true, false
+		} else {
+			m.moduleList.copied, m.moduleList.copyFailed = false, true
+		}
+		return nil
+	}
+	if row.EnterAction != "" {
+		return m.runModuleListAction(row.EnterAction, row.ID)
+	}
+	return nil
+}
+
+// runModuleListAction dispatches one row action to its module
+// and applies the result like a module command's.
+func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
+	if m.moduleList == nil || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Module(m.moduleList.moduleID)
+	if !ok || m.isModuleDisabled(mod.ID()) {
+		return nil
+	}
+	lm, ok := mod.(module.ListModule)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	opts := module.StartOptions{
+		ConfigDir:  configDir(),
+		WorkingDir: m.cwd,
+		AppVersion: version.Version,
+	}
+	result, err := lm.ListAction(ctx, m.taskHost(), opts, action, rowID)
+	if err != nil {
+		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
+		m.resize()
+		return nil
+	}
+	return m.applyModuleCommandResult(mod.ID(), result)
+}
+
+// applyModuleCommandResult folds one module command/action
+// result into the TUI: message to the transcript, status to
+// the strip (a stopped status cancels the module's remote
+// tasks), dialog/list opened over the view.
+func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandResult) tea.Cmd {
+	var cmds []tea.Cmd
+	if result.Message != "" {
+		m.append(Message{Role: "system", Body: result.Message})
+	}
+	if result.Status != nil {
+		st := *result.Status
+		m.applyServerStatus(moduleID, st)
+		if !st.Running {
+			cmds = append(cmds, m.cancelAllModuleTasks(true))
+		}
+	}
+	if result.Dialog != nil {
+		m.openModuleCommandDialog(moduleID, *result.Dialog)
+	}
+	if result.List != nil {
+		m.openModuleListDialog(moduleID, *result.List)
+	}
+	m.resize()
+	cmds = append(cmds, m.armModuleServerTick())
+	return tea.Batch(cmds...)
 }
 
 // moduleCommandDialogButtonRow is the button row: Copy link and

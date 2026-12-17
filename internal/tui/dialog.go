@@ -316,6 +316,8 @@ type dialogRow struct {
 	fav          bool   // "*" marker at the right (favorited model, ocd's footer marker)
 	danger       bool   // destructive row (session armed for delete): red bg, dark text
 	section      bool   // a Favorites/Recent copy of a model (ocd's "section:<key>" value): no ▪ marker
+	muted        bool   // module list row: label grey (saved but not running)
+	tone         string // module list row: detail colour (module.RowTone*)
 	action       string // what Enter does: a command name or "cycle"/"theme"/"close"
 }
 

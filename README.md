@@ -329,6 +329,35 @@ Removing the module — delete `internal/modules/mcpserver/`
 plus its line in `internal/modules/all.go` — removes
 `/start-mcp` and `/stop-mcp` with it.
 
+Tunnels module (`internal/modules/tunnels`): public Gradio
+tunnels for local projects — one loopback port, one temporary
+`https://<random>.gradio.live` URL — so a dev server can be
+reviewed from a browser anywhere, over the same pure-Go
+`internal/gradio` client as the MCP server's tunnel (the two
+modules never import each other; either deletes cleanly
+without the other). `/tunnel-start <port> [label]` exposes
+`127.0.0.1:<port>` and opens the `/tunnels` dialog on it;
+`/tunnels` lists label, port, public host and status
+(`starting`/`up`/`unknown`/`not running`; last check and
+latency show as absent until health checks land), Enter
+copies a live URL (OSC52, clip.exe fallback on Windows) or
+re-raises a saved config, `x` stops the selected tunnel, Esc
+closes only the dialog, and with no tunnels it explains how
+to start one. `/tunnel-stop <id-or-label>` stops one.
+Explicit start only: nothing auto-raises on startup or
+`/start-mcp`, and `/stop-mcp` does not stop project tunnels.
+Anyone with a tunnel URL can reach that local port — the URL
+is the only barrier, so treat it like a password; it changes
+on every reconnect, expires in 72 h–7 d and dies with the
+process. Only configs persist (`settings.json`
+`"tunnels": [{"label": "my-site", "port": 5173}]`): an
+explicit stop removes the config, while disabling the module
+in `/modules` or quitting stops every tunnel and keeps the
+configs muted in `/tunnels` for a one-keypress re-raise
+after relaunch. Removing the module — delete
+`internal/modules/tunnels/` plus its line in
+`internal/modules/all.go` — removes the three commands.
+
 Context window (no fixed maximum): each turn resolves the
 effective window in this order — the hand-set "Ctx window" in
 the provider form, the server's running context (`GET /props`,
@@ -598,7 +627,8 @@ internal/tui/         Bubble Tea model, styles, sample messages,
                       tools, skills, vision, rewind
 internal/openai/      OpenAI-compatible streaming client
 internal/modules/     compiled modules (CommandCode provider,
-                      MCP server)
+                      MCP server, tunnels)
+internal/gradio/      shared Gradio share-tunnel client (FRP)
 internal/image/       image normalization (opencode rules)
 internal/store/       session persistence (SQLite)
 internal/module/      module registry + host interface for

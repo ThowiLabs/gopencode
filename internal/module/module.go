@@ -327,3 +327,16 @@ func (r *Registry) ServerModules() []ServerModule {
 	}
 	return out
 }
+
+// ClosableModules returns the registered modules holding live
+// non-server resources, in registration order. The TUI closes
+// them on disable and on quit.
+func (r *Registry) ClosableModules() []ClosableModule {
+	var out []ClosableModule
+	for _, m := range r.modules {
+		if cm, ok := m.(ClosableModule); ok {
+			out = append(out, cm)
+		}
+	}
+	return out
+}

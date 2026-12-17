@@ -3,11 +3,14 @@ name: gopencode-wiki
 description: >
   Cómo instalar una skill desde una URL, cómo configurar un
   servidor MCP cliente en gopencode y cómo arrancar el servidor
-  MCP propio de gopencode (/start-mcp). Cargar cuando el usuario
-  pida instalar una skill desde un enlace o repositorio, añadir,
-  cambiar o quitar un servidor MCP (local o remoto) en
-  settings.json, o conectar ChatGPT/Claude/otro cliente MCP a
-  gopencode. Sin esta skill, no adivines rutas ni pasos.
+  MCP propio de gopencode (/start-mcp) y cómo exponer un puerto
+  local con un túnel público (/tunnel-start, /tunnels). Cargar
+  cuando el usuario pida instalar una skill desde un enlace o
+  repositorio, añadir, cambiar o quitar un servidor MCP (local
+  o remoto) en settings.json, conectar ChatGPT/Claude/otro
+  cliente MCP a gopencode, o dar visibilidad pública a un
+  proyecto/dev server local. Sin esta skill, no adivines rutas
+  ni pasos.
 license: MIT
 ---
 
@@ -233,6 +236,39 @@ Muse, Claude Code) le encarguen tareas:
   lo nombra (`## User (ChatGPT via
   MCP)`). Nunca roba el foco. Sin actividad, la fila pasa a
   idle estática y ningún tick queda armado.
+
+## Túneles públicos para proyectos locales (/tunnels)
+
+El módulo Tunnels expone un puerto local con una URL pública
+temporal de Gradio, para revisar un proyecto/dev server desde
+el navegador en cualquier parte. Son comandos slash del
+usuario: el modelo no puede teclearlos ni hay herramienta del
+agente para túneles; si el usuario quiere uno, dile el comando
+exacto y que lo ejecute él.
+
+- `/tunnel-start <port> [label]` expone `127.0.0.1:<port>` en
+  `https://<random>.gradio.live` y abre el diálogo `/tunnels`.
+  La etiqueta por defecto es `localhost:<port>`.
+- `/tunnels` lista los túneles (etiqueta, puerto, host, estado).
+  Enter copia la URL de uno vivo o re-levanta uno guardado;
+  `x` para el seleccionado; Esc solo cierra el diálogo.
+- `/tunnel-stop <id-or-label>` para un túnel.
+- Arranque siempre explícito: nada se levanta solo al iniciar
+  gopencode ni con `/start-mcp`, y `/stop-mcp` NO para los
+  túneles de proyecto (el túnel del servidor MCP es aparte).
+- Cualquiera con la URL llega a ese puerto local: la URL es la
+  única barrera (la auth propia de la app, si tiene, sigue
+  aplicando). Trátala como una contraseña; cambia en cada
+  reconexión, expira en 72 h–7 d y muere con el proceso.
+- Solo persisten las configs en `settings.json`:
+  `"tunnels": [{"label": "my-site", "port": 5173}]`. Parar un
+  túnel explícitamente borra su config; desactivar el módulo
+  en `/modules` o salir para todos los túneles pero conserva
+  las configs, que tras relanzar se ven apagadas en `/tunnels`
+  y se re-levantan con Enter. Nada se re-levanta solo.
+- Todavía no hay herramientas MCP de túneles (`tunnel_start`
+  y compañía son una fase posterior): un cliente MCP conectado
+  no puede crear túneles todavía; no se lo prometas.
 
 ## Advertencias
 

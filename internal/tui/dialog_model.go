@@ -73,6 +73,7 @@ func (m *Model) closeDialog() {
 	// A module-command dialog's state dies with it; closing it
 	// never stops a server the command started.
 	m.moduleDialog = nil
+	m.moduleList = nil
 	// A pending rewind confirmation is dropped with the dialog:
 	// a stale plan must never be confirmed later.
 	m.rewindSelected = ""
@@ -205,6 +206,11 @@ func (m *Model) currentDialog() *listDialog {
 		return d
 	case dialogModuleUsage:
 		return m.moduleUsageDialog()
+	case dialogModuleList:
+		// A module's interactive list (the /tunnels list,
+		// module_host.go): rows the module owns, Enter
+		// copies/raises, x stops, Esc closes.
+		return m.moduleListDialog()
 	case dialogTheme:
 		def := themesDef()
 		for i := range def[0].rows {
@@ -661,6 +667,11 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 func (m *Model) runDialogAction() tea.Cmd {
 	if m.dialog.kind == dialogExport {
 		return nil
+	}
+	if m.dialog.kind == dialogModuleList {
+		// A click on a module list row is its Enter
+		// (copy/raise); the dialog stays open.
+		return m.moduleListEnter()
 	}
 	rows := m.dialogRows()
 	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {

@@ -86,6 +86,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/mcpproto"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -134,24 +135,10 @@ func loadMCPServerConfigs() map[string]mcpServerConfig {
 
 // --- JSON-RPC 2.0 over stdio (NDJSON) --------------------------------------
 
-// mcpRPCMessage is one JSON-RPC 2.0 message on the wire. Requests
-// carry id+method, responses carry id+result/error, notifications
-// carry method without id.
-type mcpRPCMessage struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *mcpRPCError    `json:"error,omitempty"`
-}
-
-type mcpRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e *mcpRPCError) Error() string { return fmt.Sprintf("MCP error %d: %s", e.Code, e.Message) }
+// The wire types live in internal/mcpproto, shared with the MCP
+// server module so client and server speak one dialect.
+type mcpRPCMessage = mcpproto.Message
+type mcpRPCError = mcpproto.Error
 
 // mcpStdioClient is one MCP server process spoken to over stdio.
 // It mirrors opencode's McpStdio transport: newline-delimited
@@ -426,7 +413,7 @@ func (c *mcpStdioClient) close() {
 
 // mcpProtocolVersion is the legacy revision every MCP server
 // speaks (opencode's "legacy" mode negotiates up to 2025-11-25).
-const mcpProtocolVersion = "2025-11-25"
+const mcpProtocolVersion = mcpproto.LatestVersion
 
 // mcpClientVersion is reported in initialize's clientInfo, like
 // opencode's {name: "opencode", version: "unknown"}.
@@ -466,28 +453,13 @@ func (c *mcpStdioClient) ping(ctx context.Context) error {
 // --- MCP tool / resource shapes --------------------------------------------
 
 // mcpTool is one tool a server lists, tagged with its server
-// (opencode's Mcp.Tool: the SDK tool plus server + codemode).
-type mcpTool struct {
-	Server      string          `json:"-"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"inputSchema"`
-}
-
-// mcpToolResult is the result of tools/call: content parts plus
-// the isError flag (opencode's tool/mcp.ts joins the text parts
-// and fails the call when isError is set).
-type mcpToolResult struct {
-	Content []mcpContentPart `json:"content"`
-	IsError bool             `json:"isError"`
-}
-
-type mcpContentPart struct {
-	Type     string `json:"type"` // "text" | "image" | "resource" | ...
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
+// (opencode's Mcp.Tool); mcpToolResult is the result of
+// tools/call (opencode's tool/mcp.ts joins the text parts and
+// fails the call when isError is set). Both are the shared
+// mcpproto shapes.
+type mcpTool = mcpproto.Tool
+type mcpToolResult = mcpproto.ToolResult
+type mcpContentPart = mcpproto.ContentPart
 
 // listTools asks the server for its tools (tools/list).
 func (c *mcpStdioClient) listTools(ctx context.Context) ([]mcpTool, error) {
@@ -594,6 +566,12 @@ type mcpHTTPClient struct {
 	client  *http.Client
 	mu      sync.Mutex
 	nextID  int64
+	// sessionID is the Mcp-Session-Id the server issued at
+	// initialize (Streamable HTTP session management); it rides
+	// on every later request. protocolVersion is the negotiated
+	// revision, sent as MCP-Protocol-Version once known.
+	sessionID       string
+	protocolVersion string
 }
 
 func (c *mcpHTTPClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -619,6 +597,14 @@ func (c *mcpHTTPClient) call(ctx context.Context, method string, params any) (js
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	c.mu.Lock()
+	if c.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	}
+	if c.protocolVersion != "" {
+		req.Header.Set("MCP-Protocol-Version", c.protocolVersion)
+	}
+	c.mu.Unlock()
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
@@ -627,6 +613,11 @@ func (c *mcpHTTPClient) call(ctx context.Context, method string, params any) (js
 		return nil, fmt.Errorf("MCP server %q: HTTP request failed: %w", c.name, err)
 	}
 	defer resp.Body.Close()
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+		c.mu.Lock()
+		c.sessionID = sid
+		c.mu.Unlock()
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("MCP server %q: needs authentication (HTTP 401) — remote MCP OAuth is not supported by gopencode; sign in from opencode", c.name)
 	}
@@ -673,13 +664,61 @@ type mcpRemoteAdapter struct {
 	name string
 }
 
+// notify posts a JSON-RPC notification (no id, no response
+// expected): notifications/initialized after the handshake.
+func (c *mcpHTTPClient) notify(ctx context.Context, method string) error {
+	body, err := json.Marshal(mcpRPCMessage{JSONRPC: "2.0", Method: method})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	c.mu.Lock()
+	if c.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	}
+	if c.protocolVersion != "" {
+		req.Header.Set("MCP-Protocol-Version", c.protocolVersion)
+	}
+	c.mu.Unlock()
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("MCP server %q: HTTP request failed: %w", c.name, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("MCP server %q: HTTP %d", c.name, resp.StatusCode)
+	}
+	return nil
+}
+
 func (a *mcpRemoteAdapter) initialize(ctx context.Context) error {
-	_, err := a.http.call(ctx, "initialize", map[string]any{
+	result, err := a.http.call(ctx, "initialize", map[string]any{
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "gopencode", "version": mcpClientVersion},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	var init struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(result, &init)
+	if init.ProtocolVersion != "" {
+		a.http.mu.Lock()
+		a.http.protocolVersion = init.ProtocolVersion
+		a.http.mu.Unlock()
+	}
+	return a.http.notify(ctx, "notifications/initialized")
 }
 
 func (a *mcpRemoteAdapter) ping(ctx context.Context) error {

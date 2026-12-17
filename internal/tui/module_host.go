@@ -362,8 +362,10 @@ func (m Model) effectiveServerStatus(st module.ServerStatus) module.ServerStatus
 	active, queued := m.moduleTaskCounts()
 	st.ActiveTasks = active
 	st.QueuedTasks = queued
-	st.Idle = active == 0 && queued == 0 &&
-		(st.IdleAfter <= 0 || (!st.LastActivity.IsZero() && time.Since(st.LastActivity) >= st.IdleAfter))
+	// IdleAfter 0 means never idle: the row keeps its spinner
+	// and no countdown tick is armed (serverNeedsTick).
+	st.Idle = active == 0 && queued == 0 && st.IdleAfter > 0 &&
+		!st.LastActivity.IsZero() && time.Since(st.LastActivity) >= st.IdleAfter
 	return st
 }
 
@@ -384,7 +386,7 @@ func (m Model) moduleTaskCounts() (active, queued int) {
 func (m Model) serverNeedsTick() bool {
 	for _, st := range m.serverStatuses {
 		st = m.effectiveServerStatus(st)
-		if st.Running && !st.Idle && st.ActiveTasks == 0 && st.QueuedTasks == 0 {
+		if st.Running && !st.Idle && st.IdleAfter > 0 && st.ActiveTasks == 0 && st.QueuedTasks == 0 {
 			return true
 		}
 	}

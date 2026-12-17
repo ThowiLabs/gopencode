@@ -58,8 +58,10 @@ var skillsSeedFS embed.FS
 // install keeps its old copy until the user deletes it and runs
 // /skill seed; new installs get the corrected text. Version 4
 // adds the gopencode-wiki skill (install a skill from a URL,
-// configure an MCP server).
-const skillsSeedVersion = 4
+// configure an MCP server). Version 5 teaches that skill the
+// MCP server module (/start-mcp) — same caveat: an existing
+// install keeps its old copy until deleted and reseeded.
+const skillsSeedVersion = 5
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

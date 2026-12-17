@@ -1,11 +1,13 @@
 ---
 name: gopencode-wiki
 description: >
-  Cómo instalar una skill desde una URL y cómo configurar un
-  servidor MCP en gopencode. Cargar cuando el usuario pida
-  instalar una skill desde un enlace o repositorio, o añadir,
+  Cómo instalar una skill desde una URL, cómo configurar un
+  servidor MCP cliente en gopencode y cómo arrancar el servidor
+  MCP propio de gopencode (/start-mcp). Cargar cuando el usuario
+  pida instalar una skill desde un enlace o repositorio, añadir,
   cambiar o quitar un servidor MCP (local o remoto) en
-  settings.json. Sin esta skill, no adivines rutas ni pasos.
+  settings.json, o conectar ChatGPT/Claude/otro cliente MCP a
+  gopencode. Sin esta skill, no adivines rutas ni pasos.
 license: MIT
 ---
 
@@ -110,6 +112,47 @@ Pasos:
    o llamando a `list_mcp_resources` para los recursos del
    servidor. Si el servidor no arranca (binario ausente,
    URL inalcanzable), sus herramientas simplemente no aparecen.
+
+## El servidor MCP propio de gopencode (/start-mcp)
+
+No confundir con lo anterior: `mcpServers` son servidores MCP
+que gopencode consume como cliente. Aparte, gopencode puede
+actuar como servidor MCP para que otros clientes (ChatGPT,
+Muse, Claude Code) le encarguen tareas:
+
+- `/start-mcp` arranca el servidor y muestra un diálogo con la
+  URL y la URL con token (botón Copy link). Esc solo cierra el
+  diálogo; el servidor sigue. `/stop-mcp` lo para. Desactivar
+  el módulo MCP server en `/modules` también lo para, y sus
+  comandos desaparecen.
+- Hoy escucha solo en loopback (127.0.0.1), puerto 8765 por
+  defecto. Todavía no hay URL pública de túnel ni OAuth: el
+  acceso es con el token persistente, como cabecera
+  `Authorization: Bearer <token>` o como `?token=<token>` en la
+  URL. La URL con token se trata como una contraseña: no la
+  pegues en chats ni la subas a un repo.
+- `/start-mcp --rotate-token` genera un token nuevo e invalida
+  el anterior al instante.
+- Varios clientes pueden estar conectados a la vez; cada uno
+  tiene su pestaña dedicada en la TUI y solo ve sus tareas.
+  Las tareas se ejecutan de una en una, en orden FIFO, como
+  turnos normales en el directorio de trabajo de gopencode y
+  bajo el modo de permisos de `/settings`, igual que un turno
+  local: si el modo pide permiso, el panel aparece en pantalla
+  y la tarea espera la respuesta del usuario.
+- Herramientas que expone: `start_task` (devuelve un `task_id`
+  al instante), `get_task` (poll con espera de hasta 20 s),
+  `cancel_task`, `get_status` y `list_sessions`.
+- Configuración no secreta en `~/.gopencode/settings.json`,
+  clave `mcpServer`: `{"port": 8765, "idleSeconds": 60}`.
+  Puerto 0 = efímero; si el puerto está ocupado cae a uno
+  efímero. `idleSeconds` es el tiempo sin tarea ni petición
+  tras el cual la fila de estado pasa a idle estática; el
+  servidor sigue escuchando hasta `/stop-mcp`.
+- El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
+  archivo nunca se pega para depurar; `settings.json` sí.
+- La tira de estado muestra el servidor mientras corre
+  (tareas, clientes, cuenta atrás de idle o idle estático).
 
 ## Advertencias
 

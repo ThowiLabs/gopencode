@@ -234,7 +234,7 @@ func (m *Model) modulesDef() []dialogSection {
 				case !st.Running:
 					detail += " · stopped"
 				case st.Idle:
-					detail += " · running · idle"
+					detail += " · idle"
 				default:
 					detail += " · running"
 				}

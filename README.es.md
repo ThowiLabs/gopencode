@@ -48,6 +48,8 @@ Módulo CommandCode (`internal/modules/commandcode`): un módulo de código Go p
 
 Los módulos no son solo proveedores: el registro (`internal/module`) también aloja módulos de comando y de servidor. Un módulo puede aportar comandos slash (entran en el popup de `/` y se despachan como los integrados, y desaparecen cuando el módulo se desactiva en `/modules` o se borra del código) y, mediante una interfaz de host, conducir el bucle del agente sin importar la TUI: cada cliente conectado recibe una pestaña dedicada, sus tareas corren allí como turnos normales bajo el modo de permisos de `/settings`, y la ejecución de tareas se serializa en una cola FIFO entre clientes. Un módulo servidor en marcha muestra su estado en la tira de estado (animado mientras corre una tarea o su cuenta atrás de inactividad, estático al quedar idle) y en `/modules`, donde Enter abre su vista de estado y desactivarlo lo para.
 
+Módulo servidor MCP (`internal/modules/mcpserver`): gopencode como servidor MCP al que se conectan otros clientes (ChatGPT, Muse, Claude Code). `/start-mcp` lo arranca y muestra la URL en un diálogo con botón Copy link (Esc solo cierra el diálogo); `/stop-mcp` lo para, igual que desactivar el módulo en `/modules` o salir de gopencode. Escucha solo en loopback (puerto 8765 por defecto) y habla Streamable HTTP `POST /mcp` en el dialecto legacy de initialize. La autenticación es un token estático persistente, como cabecera `Authorization: Bearer` o como `?token=` en la URL — la URL con token se trata como una contraseña; `/start-mcp --rotate-token` genera uno nuevo e invalida el anterior al instante. Sin credencial o con una inválida responde 401 con un challenge `WWW-Authenticate`. La URL pública por túnel y OAuth son fases posteriores sobre este mismo endpoint; hoy es alcanzable desde esta máquina. Varios clientes se conectan a la vez, cada uno con su sesión MCP y su pestaña dedicada, viendo solo sus tareas; la ejecución de tareas se serializa FIFO entre clientes. Herramientas: `start_task` (devuelve un `task_id` al instante), `get_task` (poll con espera de hasta 20 s), `cancel_task`, `get_status`, `list_sessions`. Cada tarea es un turno normal en la pestaña del cliente, en el directorio de trabajo de gopencode, bajo el modo de permisos de `/settings` igual que un turno local. Tras `idleSeconds` (60 por defecto) sin tarea ni petición autenticada, la fila de la tira pasa a estática y ningún tick queda armado; el servidor sigue escuchando hasta que se para. La configuración no secreta vive en `settings.json` bajo `mcpServer` (`{"port": 8765, "idleSeconds": 60}`; puerto 0 es efímero y un puerto ocupado cae a efímero); el token vive en `~/.gopencode/mcpserver.json` (modo 0600, nunca lo pegues). Quitar el módulo — borrar `internal/modules/mcpserver/` y su línea en `internal/modules/all.go` — se lleva `/start-mcp` y `/stop-mcp` con él.
+
 Ventana de contexto (sin máximo fijo): cada turno resuelve la ventana efectiva en este orden — el "Ctx window" fijado a mano en el formulario del proveedor, el contexto en ejecución del servidor (`GET /props`, luego `meta.n_ctx` de `/v1/models`), lo que la sesión aprendió de un rechazo por contexto lleno (solo esta sesión, nunca se guarda), la ventana del catálogo del módulo, o 4.096 tokens (el `--ctx-size` por defecto de llama.cpp). La compactación y `max_tokens` escalan a esa ventana: la compactación deja libre el 15% de ella (mínimo 1.024 tokens) para la respuesta, y el límite de salida guarda un 1% de margen más un 15% sobre el prompt estimado.
 
 ## Skills
@@ -230,11 +232,13 @@ internal/tui/         Bubble Tea model, styles, sample messages,
                       mouse handling, sessions/tabs, agent loop,
                       tools, skills, vision, rewind
 internal/openai/      OpenAI-compatible streaming client
-internal/modules/     compiled modules (CommandCode provider)
+internal/modules/     compiled modules (CommandCode provider,
+                      MCP server)
 internal/image/       image normalization (opencode rules)
 internal/store/       session persistence (SQLite)
 internal/module/      module registry + host interface for
                       command/server modules
+internal/mcpproto/    shared MCP wire types (client + server)
 internal/version/     version constants
 build.ps1 / build.sh  build, optionally embedding a per-employee
                       custom prompt (see "Custom prompt builds")

@@ -63,6 +63,11 @@ func TestSeedIncludesGopencodeWikiSkill(t *testing.T) {
 		"no hay OAuth",
 		"TIENE que coincidir",
 		"settings.json",
+		"/start-mcp",
+		"/stop-mcp",
+		"mcpServer",
+		"mcpserver.json",
+		"--rotate-token",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("gopencode-wiki SKILL.md does not state %q", want)

@@ -1,0 +1,1394 @@
+package tui
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	lipgloss "charm.land/lipgloss/v2"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/version"
+)
+
+// The host bridge for non-provider modules (internal/module's
+// TaskHost): the TUI side of a server module. The module runs on
+// its own goroutines (HTTP handlers) and never imports this
+// package; every call that touches sessions is marshalled onto
+// the Bubble Tea update loop through a request channel, exactly
+// like the permission gate and the browser-login wait. Task
+// snapshots are the exception: they live behind a mutex so a
+// long-poll never queues behind the UI.
+//
+// Clients are first-class and plural: each connected client gets
+// its own dedicated tab (created without stealing focus) and its
+// own task ownership. Execution serializes FIFO across clients —
+// the permission/question panels are singleton, so two remote
+// turns at once could steal each other's prompt — but start_task
+// never fails busy: it queues. A remote turn is an ordinary turn
+// in that tab (startAgentLoopFor), so it is visible live,
+// persists like any session, and obeys the /settings permission
+// mode and deny rules exactly like a local turn. Nothing here
+// invents a server permission mode.
+
+// dialogModuleCommand is the module-command result dialog (the
+// /start-mcp URL dialog and the /modules status view): a
+// gopencode-only kind above 100, like the module usage and
+// browser-login dialogs. Esc closes only the dialog; it never
+// stops a server the command started.
+const dialogModuleCommand dialogKind = 103
+
+// moduleCommandDialogState is the open module-command dialog:
+// the lines to show and the copyable value (a URL with its token)
+// with the Copy link button state, following the browser-login
+// dialog's pattern.
+type moduleCommandDialogState struct {
+	moduleID   string
+	title      string
+	lines      []string
+	copyText   string
+	copyLabel  string
+	copyFocus  bool // Tab focus: true = Copy link, false = Close
+	copied     bool
+	copyFailed bool
+}
+
+// moduleTaskRecord is one remote task. status is read from
+// module goroutines (TaskStatus/WaitTask) and written only on the
+// update loop; done closes exactly once at the terminal state.
+type moduleTaskRecord struct {
+	mu         sync.Mutex
+	status     module.TaskStatus
+	startIndex int // transcript index the turn's messages start at
+	done       chan struct{}
+}
+
+func (r *moduleTaskRecord) snapshot() module.TaskStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
+}
+
+func (r *moduleTaskRecord) update(fn func(*module.TaskStatus)) {
+	r.mu.Lock()
+	fn(&r.status)
+	r.mu.Unlock()
+}
+
+// finish moves the task to a terminal state exactly once.
+func (r *moduleTaskRecord) finish(state, result, errText string) module.TaskStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status.Terminal() {
+		return r.status
+	}
+	r.status.State = state
+	r.status.Result = result
+	r.status.Error = errText
+	r.status.Activity = ""
+	r.status.QueuePosition = 0
+	r.status.FinishedAt = time.Now()
+	close(r.done)
+	return r.status
+}
+
+// moduleHostState is shared across Model copies (Model is passed
+// by value): the request/activity channels, the task records,
+// and the client/session/queue bookkeeping. queue, activeID and
+// the client maps are touched only on the update loop; tasks is
+// guarded by mu because snapshots are read off-loop.
+type moduleHostState struct {
+	requests chan moduleHostRequest
+	activity chan module.ActivityEvent
+
+	mu    sync.Mutex
+	tasks map[string]*moduleTaskRecord
+
+	queue          []string // task ids, FIFO; head may wait on a local turn
+	activeID       string   // the running remote task, "" when none
+	clientSessions map[string]string
+	sessionClients map[string]module.ClientInfo
+}
+
+func newModuleHostState() *moduleHostState {
+	return &moduleHostState{
+		requests:       make(chan moduleHostRequest, 64),
+		activity:       make(chan module.ActivityEvent, 64),
+		tasks:          map[string]*moduleTaskRecord{},
+		clientSessions: map[string]string{},
+		sessionClients: map[string]module.ClientInfo{},
+	}
+}
+
+// ensureModuleHost returns the shared host state, creating it on
+// first use (New creates it up front; a hand-built Model in tests
+// gets it here).
+func (m *Model) ensureModuleHost() *moduleHostState {
+	if m.moduleHost == nil {
+		m.moduleHost = newModuleHostState()
+	}
+	return m.moduleHost
+}
+
+// moduleTaskHost is the module.TaskHost handed to server modules.
+type moduleTaskHost struct {
+	state *moduleHostState
+}
+
+func (m *Model) taskHost() module.TaskHost {
+	return moduleTaskHost{state: m.ensureModuleHost()}
+}
+
+// moduleHostRequest is one host call marshalled onto the update
+// loop. reply is buffered so the loop never blocks answering.
+type moduleHostRequest struct {
+	kind   string // "ensure-client", "start-task", "cancel-task", "list-sessions", "status"
+	client module.ClientInfo
+	task   module.TaskRequest
+	taskID string
+	reply  chan moduleHostReply
+}
+
+type moduleHostReply struct {
+	session  module.SessionInfo
+	handle   module.TaskHandle
+	status   module.TaskStatus
+	sessions []module.SessionInfo
+	host     module.HostStatus
+	ok       bool
+	err      error
+}
+
+type moduleHostMsg struct{ req moduleHostRequest }
+
+type moduleActivityMsg struct{ ev module.ActivityEvent }
+
+// moduleServerTickMsg is the 1 s status-strip tick while a server
+// is running but not yet idle (the idle countdown). gen drops a
+// tick superseded by a stop/start; when the row goes idle no
+// further tick is armed, so the TUI returns to zero cost at rest
+// while the server keeps listening.
+type moduleServerTickMsg struct{ gen int }
+
+// waitModuleHostCmd waits for the next host request or activity
+// event. Init arms it once; handling a message re-arms it, so
+// exactly one watcher reads the channels.
+func waitModuleHostCmd(state *moduleHostState) tea.Cmd {
+	if state == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		select {
+		case req := <-state.requests:
+			return moduleHostMsg{req: req}
+		case ev := <-state.activity:
+			return moduleActivityMsg{ev: ev}
+		}
+	}
+}
+
+// call marshals one request onto the update loop and waits for
+// its reply. Cancelling ctx abandons the wait; the request may
+// still be applied (a started task is detached by design).
+func (h moduleTaskHost) call(ctx context.Context, req moduleHostRequest) (moduleHostReply, error) {
+	req.reply = make(chan moduleHostReply, 1)
+	select {
+	case h.state.requests <- req:
+	case <-ctx.Done():
+		return moduleHostReply{}, ctx.Err()
+	}
+	select {
+	case reply := <-req.reply:
+		return reply, reply.err
+	case <-ctx.Done():
+		return moduleHostReply{}, ctx.Err()
+	}
+}
+
+func (h moduleTaskHost) EnsureClient(ctx context.Context, client module.ClientInfo) (module.SessionInfo, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "ensure-client", client: client})
+	return reply.session, err
+}
+
+func (h moduleTaskHost) StartTask(ctx context.Context, req module.TaskRequest) (module.TaskHandle, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "start-task", task: req})
+	return reply.handle, err
+}
+
+func (h moduleTaskHost) taskRecord(id string) *moduleTaskRecord {
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	return h.state.tasks[id]
+}
+
+func (h moduleTaskHost) TaskStatus(id string) (module.TaskStatus, bool) {
+	rec := h.taskRecord(id)
+	if rec == nil {
+		return module.TaskStatus{}, false
+	}
+	return rec.snapshot(), true
+}
+
+func (h moduleTaskHost) WaitTask(ctx context.Context, id string, timeout time.Duration) (module.TaskStatus, bool) {
+	rec := h.taskRecord(id)
+	if rec == nil {
+		return module.TaskStatus{}, false
+	}
+	if timeout <= 0 || rec.snapshot().Terminal() {
+		return rec.snapshot(), true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-rec.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return rec.snapshot(), true
+}
+
+func (h moduleTaskHost) CancelTask(ctx context.Context, id string) (module.TaskStatus, bool, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "cancel-task", taskID: id})
+	return reply.status, reply.ok, err
+}
+
+// ListSessions and Status carry no ctx in the contract; a bounded
+// wait keeps a wedged UI from hanging a module handler forever.
+func (h moduleTaskHost) ListSessions() []module.SessionInfo {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reply, err := h.call(ctx, moduleHostRequest{kind: "list-sessions"})
+	if err != nil {
+		return nil
+	}
+	return reply.sessions
+}
+
+func (h moduleTaskHost) Status() module.HostStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reply, err := h.call(ctx, moduleHostRequest{kind: "status"})
+	if err != nil {
+		return module.HostStatus{}
+	}
+	return reply.host
+}
+
+// Consent is not implemented yet (the OAuth phase adds the TUI
+// panel); a module must deny rather than assume approval.
+func (h moduleTaskHost) Consent(ctx context.Context, req module.ConsentRequest) (bool, error) {
+	return false, fmt.Errorf("client consent is not available yet")
+}
+
+// Activity never blocks: a dropped event only delays the strip
+// until the next one (or the 1 s tick, which re-reads status).
+func (h moduleTaskHost) Activity(ev module.ActivityEvent) {
+	select {
+	case h.state.activity <- ev:
+	default:
+	}
+}
+
+// handleModuleHostRequest applies one host call on the update
+// loop and re-arms the watcher.
+func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
+	var reply moduleHostReply
+	var cmd tea.Cmd
+	switch req.kind {
+	case "ensure-client":
+		var s *Session
+		s, reply.err = m.ensureClientSession(req.client)
+		if s != nil {
+			reply.session = m.sessionInfo(s)
+			reply.ok = true
+		}
+	case "start-task":
+		reply.handle, cmd, reply.err = m.startModuleTask(req.task)
+		reply.ok = reply.err == nil
+	case "cancel-task":
+		reply.status, reply.ok, cmd = m.cancelModuleTask(req.taskID)
+	case "list-sessions":
+		reply.sessions = m.listSessionInfos()
+		reply.ok = true
+	case "status":
+		reply.host = m.hostStatus()
+		reply.ok = true
+	default:
+		reply.err = fmt.Errorf("unknown host request %q", req.kind)
+	}
+	req.reply <- reply
+	return tea.Batch(cmd, waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
+}
+
+// handleModuleActivity folds a server module's activity into the
+// strip state and re-arms the watcher (and the idle tick when
+// the row is live).
+func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
+	m.applyServerStatus(ev.ModuleID, ev.Status)
+	m.resize()
+	return tea.Batch(waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
+}
+
+// applyServerStatus records a server module's status for the
+// strip; a stopped server leaves no row.
+func (m *Model) applyServerStatus(id string, st module.ServerStatus) {
+	if id == "" {
+		return
+	}
+	if !st.Running {
+		delete(m.serverStatuses, id)
+		return
+	}
+	if m.serverStatuses == nil {
+		m.serverStatuses = map[string]module.ServerStatus{}
+	}
+	m.serverStatuses[id] = st
+}
+
+// effectiveServerStatus fills a module-reported status with the
+// host's own queue counts and idle verdict, which the module
+// cannot know exactly (a task may finish between its polls).
+func (m Model) effectiveServerStatus(st module.ServerStatus) module.ServerStatus {
+	if !st.Running {
+		return st
+	}
+	active, queued := m.moduleTaskCounts()
+	st.ActiveTasks = active
+	st.QueuedTasks = queued
+	st.Idle = active == 0 && queued == 0 &&
+		(st.IdleAfter <= 0 || (!st.LastActivity.IsZero() && time.Since(st.LastActivity) >= st.IdleAfter))
+	return st
+}
+
+func (m Model) moduleTaskCounts() (active, queued int) {
+	if m.moduleHost == nil {
+		return 0, 0
+	}
+	if m.moduleHost.activeID != "" {
+		active = 1
+	}
+	return active, len(m.moduleHost.queue)
+}
+
+// serverNeedsTick reports whether any running server is in its
+// idle countdown (listening, no task, not yet idle): the only
+// state that needs the 1 s tick. A running task animates through
+// the ordinary spinner/second ticks; an idle server arms nothing.
+func (m Model) serverNeedsTick() bool {
+	for _, st := range m.serverStatuses {
+		st = m.effectiveServerStatus(st)
+		if st.Running && !st.Idle && st.ActiveTasks == 0 && st.QueuedTasks == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// armModuleServerTick arms the single 1 s strip tick when a
+// server is counting down to idle.
+func (m *Model) armModuleServerTick() tea.Cmd {
+	if m.serverTickArmed || !m.serverNeedsTick() {
+		return nil
+	}
+	m.serverTickArmed = true
+	m.serverTickGen++
+	gen := m.serverTickGen
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return moduleServerTickMsg{gen: gen}
+	})
+}
+
+// handleModuleServerTick refreshes server statuses from the
+// modules (Status is a snapshot read, safe here), advances the
+// strip spinner once a second while a server row is live, and
+// re-arms only while a countdown continues. The transcript is
+// not refreshed: the tick repaints the strip/tab/footer through
+// View alone, keeping the long-chat render fix intact.
+func (m *Model) handleModuleServerTick(gen int) tea.Cmd {
+	if gen != m.serverTickGen {
+		return nil
+	}
+	m.serverTickArmed = false
+	if m.modules != nil {
+		for _, sm := range m.modules.ServerModules() {
+			if _, known := m.serverStatuses[sm.ID()]; known {
+				m.applyServerStatus(sm.ID(), sm.Status())
+			}
+		}
+	}
+	if m.serverNeedsTick() && !m.anyRunning() {
+		m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
+	}
+	return m.armModuleServerTick()
+}
+
+// touchServerActivity marks every running server active now (a
+// task started or finished): the idle countdown restarts from
+// the end of the last task, per the idle semantics.
+func (m *Model) touchServerActivity() {
+	now := time.Now()
+	for id, st := range m.serverStatuses {
+		st.LastActivity = now
+		st.Idle = false
+		m.serverStatuses[id] = st
+	}
+}
+
+// serverStatusRows is the status strip's server row(s): one per
+// running server module. While a task runs or the idle countdown
+// runs the row carries the spinner; once idle it is static text
+// and no tick is armed. The token URL is never shown here.
+func (m Model) serverStatusRows() []string {
+	if len(m.serverStatuses) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(m.serverStatuses))
+	for id := range m.serverStatuses {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var rows []string
+	for _, id := range ids {
+		st := m.effectiveServerStatus(m.serverStatuses[id])
+		if !st.Running {
+			continue
+		}
+		name := id
+		if m.modules != nil {
+			if mod, ok := m.modules.Module(id); ok {
+				name = mod.Name()
+			}
+		}
+		addr := st.Address
+		if addr == "" {
+			addr = st.URL
+		}
+		var parts []string
+		parts = append(parts, name+" running")
+		switch {
+		case st.ActiveTasks > 0 || st.QueuedTasks > 0:
+			if st.ActiveTasks > 0 {
+				parts = append(parts, plural(st.ActiveTasks, "task running", "tasks running"))
+			}
+			if st.QueuedTasks > 0 {
+				parts = append(parts, fmt.Sprintf("%d queued", st.QueuedTasks))
+			}
+		case st.Idle:
+			parts = append(parts, "idle")
+		default:
+			left := st.IdleAfter - time.Since(st.LastActivity)
+			secs := int((left + time.Second - 1) / time.Second)
+			if secs < 0 {
+				secs = 0
+			}
+			parts = append(parts, fmt.Sprintf("idle in %ds", secs))
+		}
+		if st.Clients > 0 {
+			parts = append(parts, plural(st.Clients, "client", "clients"))
+		}
+		if addr != "" {
+			parts = append(parts, addr)
+		}
+		text := strings.Join(parts, " · ")
+		if st.Idle {
+			rows = append(rows, "  "+mutedText(truncateWidth(text, maxInt(0, m.width-2))))
+		} else {
+			rows = append(rows, "  "+accentText(m.spinnerGlyph())+" "+baseText(truncateWidth(text, maxInt(0, m.width-4))))
+		}
+	}
+	return rows
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// --- module slash commands -------------------------------------------------
+
+// moduleCommandRef is one enabled module command and its owner.
+type moduleCommandRef struct {
+	owner module.CommandModule
+	info  module.CommandInfo
+}
+
+// moduleCommands lists the slash commands of enabled command
+// modules, in registration order. A disabled module contributes
+// nothing: its commands leave the popup and dispatch at once.
+func (m Model) moduleCommands() []moduleCommandRef {
+	if m.modules == nil {
+		return nil
+	}
+	var out []moduleCommandRef
+	for _, cm := range m.modules.CommandModules() {
+		if m.isModuleDisabled(cm.ID()) {
+			continue
+		}
+		for _, info := range cm.Commands() {
+			out = append(out, moduleCommandRef{owner: cm, info: info})
+		}
+	}
+	return out
+}
+
+func (m Model) moduleCommand(name string) (moduleCommandRef, bool) {
+	for _, ref := range m.moduleCommands() {
+		if ref.info.Name == name {
+			return ref, true
+		}
+	}
+	return moduleCommandRef{}, false
+}
+
+// allSlashCommands is the model's popup list: built-ins, then
+// module commands, then plugin commands, de-duplicated by name
+// (a built-in never loses; a module command beats a plugin one).
+func (m Model) allSlashCommands() []slashCommand {
+	var moduleCmds []slashCommand
+	for _, ref := range m.moduleCommands() {
+		moduleCmds = append(moduleCmds, slashCommand{
+			name: ref.info.Name, desc: ref.info.Description,
+		})
+	}
+	return allSlashCommandsFor(moduleCmds)
+}
+
+func (m Model) slashFiltered(query string) []slashCommand {
+	return slashFilteredFor(query, m.allSlashCommands())
+}
+
+func (m Model) isKnownSlash(name string) bool {
+	if isKnownSlash(name) {
+		return true
+	}
+	_, ok := m.moduleCommand(name)
+	return ok
+}
+
+func (m Model) slashTakesArgs(name string) bool {
+	if ref, ok := m.moduleCommand(name); ok {
+		return ref.info.TakesArgs
+	}
+	return slashTakesArgs(name)
+}
+
+// runModuleCommand dispatches one module slash command. It runs
+// on the update loop, so a command must not call host methods
+// that wait for the loop (StartTask, EnsureClient, CancelTask,
+// ListSessions, Status); binding a listener, stopping a server
+// and reporting status are the command's job. The result's
+// message lands in the transcript, its dialog opens over the
+// view, and its status feeds the strip. A stopped status cancels
+// the module's remote tasks: stopping the server stops its work.
+func (m *Model) runModuleCommand(name string, args []string) (bool, tea.Cmd) {
+	ref, ok := m.moduleCommand(name)
+	if !ok {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	opts := module.StartOptions{
+		ConfigDir:  configDir(),
+		WorkingDir: m.cwd,
+		AppVersion: version.Version,
+	}
+	result, err := ref.owner.RunCommand(ctx, m.taskHost(), opts, name, args)
+	if err != nil {
+		m.append(Message{Role: "system", Body: ref.owner.Name() + ": " + err.Error()})
+		m.resize()
+		return true, nil
+	}
+	var cmds []tea.Cmd
+	if result.Message != "" {
+		m.append(Message{Role: "system", Body: result.Message})
+	}
+	if result.Status != nil {
+		st := *result.Status
+		m.applyServerStatus(ref.owner.ID(), st)
+		if !st.Running {
+			cmds = append(cmds, m.cancelAllModuleTasks(true))
+		}
+	}
+	if result.Dialog != nil {
+		m.openModuleCommandDialog(ref.owner.ID(), *result.Dialog)
+	}
+	m.resize()
+	cmds = append(cmds, m.armModuleServerTick())
+	return true, tea.Batch(cmds...)
+}
+
+// openModuleStatusDialog shows a server module's state (the
+// /modules Enter action): running/idle/stopped, address, clients
+// and tasks, with the token URL copyable while running.
+func (m *Model) openModuleStatusDialog(id string) {
+	if m.modules == nil {
+		return
+	}
+	mod, ok := m.modules.Module(id)
+	if !ok {
+		return
+	}
+	sm, ok := mod.(module.ServerModule)
+	if !ok {
+		return
+	}
+	st := m.effectiveServerStatus(sm.Status())
+	m.applyServerStatus(id, st)
+	var lines []string
+	switch {
+	case !st.Running:
+		lines = append(lines, "State: stopped")
+		if cmds := sm.Commands(); len(cmds) > 0 {
+			lines = append(lines, "", "Start it with /"+cmds[0].Name+".")
+		}
+	case st.Idle:
+		lines = append(lines, "State: running · idle")
+	default:
+		lines = append(lines, "State: running")
+	}
+	if st.Running {
+		if st.URL != "" {
+			lines = append(lines, "URL: "+st.URL)
+		}
+		if st.TokenURL != "" {
+			lines = append(lines, "", "URL with token (treat it as a password):", st.TokenURL)
+		}
+		lines = append(lines, "",
+			fmt.Sprintf("Clients: %d", st.Clients),
+			fmt.Sprintf("Tasks: %d running · %d queued", st.ActiveTasks, st.QueuedTasks),
+		)
+		if st.IdleAfter > 0 {
+			lines = append(lines, fmt.Sprintf("Idle after: %ds without a task or request", int(st.IdleAfter/time.Second)))
+		}
+	}
+	if st.Message != "" {
+		lines = append(lines, "", st.Message)
+	}
+	m.openModuleCommandDialog(id, module.CommandDialog{
+		Title:    mod.Name() + " status",
+		Lines:    lines,
+		CopyText: st.TokenURL,
+	})
+	m.resize()
+}
+
+// CloseModules stops every running server module and cancels its
+// remote tasks. main calls it on the final model after the
+// program exits, covering every quit path; disabling a module
+// stops it the same way (modules.go).
+func (m *Model) CloseModules() {
+	m.cancelAllModuleTasks(false)
+	if m.modules == nil {
+		return
+	}
+	for _, sm := range m.modules.ServerModules() {
+		if sm.Status().Running {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = sm.Stop(ctx)
+			cancel()
+		}
+		delete(m.serverStatuses, sm.ID())
+	}
+}
+
+// --- the module-command dialog ---------------------------------------------
+
+func (m *Model) openModuleCommandDialog(moduleID string, d module.CommandDialog) {
+	label := d.CopyLabel
+	if label == "" {
+		label = "Copy link"
+	}
+	m.moduleDialog = &moduleCommandDialogState{
+		moduleID:  moduleID,
+		title:     d.Title,
+		lines:     d.Lines,
+		copyText:  d.CopyText,
+		copyLabel: label,
+		copyFocus: d.CopyText != "",
+	}
+	m.dialog = Dialog{kind: dialogModuleCommand}
+}
+
+// moduleCommandDialogCopy copies the dialog's value with the
+// shared OSC52 helper, reporting honestly when the terminal
+// cannot (the URL stays visible above to copy by hand).
+func (m *Model) moduleCommandDialogCopy() {
+	if m.moduleDialog == nil || m.moduleDialog.copyText == "" {
+		return
+	}
+	if copyToClipboard(m.moduleDialog.copyText) {
+		m.moduleDialog.copied = true
+		m.moduleDialog.copyFailed = false
+	} else {
+		m.moduleDialog.copied = false
+		m.moduleDialog.copyFailed = true
+	}
+}
+
+// handleModuleCommandDialogKey runs the dialog's keys: Tab moves
+// between Copy link and Close, Enter activates the focused
+// button, Esc closes only the dialog (never the server).
+func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
+	if m.moduleDialog == nil {
+		m.closeDialog()
+		return
+	}
+	switch msg.String() {
+	case "esc":
+		m.closeDialog()
+	case "tab", "shift+tab":
+		if m.moduleDialog.copyText != "" {
+			m.moduleDialog.copyFocus = !m.moduleDialog.copyFocus
+		}
+	case "enter":
+		if m.moduleDialog.copyFocus && m.moduleDialog.copyText != "" {
+			m.moduleCommandDialogCopy()
+			return
+		}
+		m.closeDialog()
+	}
+}
+
+// moduleCommandDialogButtonRow is the button row: Copy link and
+// Close, the focused one white on the selected background (the
+// browser-login dialog's two-button pattern).
+func (m Model) moduleCommandDialogButtonRow() string {
+	d := m.moduleDialog
+	closeBtn := lipgloss.NewStyle().Foreground(fgBase).Background(selectedBG).Render(" Close ")
+	if d == nil || d.copyText == "" {
+		return dialogSpaces(dialogWidth-3-7) + closeBtn + dialogSpaces(3)
+	}
+	copyText := " " + d.copyLabel + " "
+	var copyBtn string
+	if d.copyFocus {
+		copyBtn = lipgloss.NewStyle().Foreground(fgBase).Background(selectedBG).Render(copyText)
+		closeBtn = dlgStyle(fgMuted, false).Render(" Close ")
+	} else {
+		copyBtn = dlgStyle(fgMuted, false).Render(copyText)
+	}
+	return dialogSpaces(dialogWidth-3-len(copyText)-1-7) + copyBtn + dialogSpaces(1) + closeBtn + dialogSpaces(3)
+}
+
+// moduleCommandDialogButtonAt maps a screen coordinate to a
+// dialog button (0 = Copy link, 1 = Close, -1 = neither), for
+// mouse clicks.
+func (m Model) moduleCommandDialogButtonAt(x, y int) int {
+	if m.moduleDialog == nil || m.dialog.kind != dialogModuleCommand {
+		return -1
+	}
+	rows := m.moduleCommandDialogRows()
+	if y != dialogTop+len(rows)-2 {
+		return -1
+	}
+	dx := dialogXFor(m.width, m.dialog.kind)
+	closeX := dx + dialogWidth - 3 - 7
+	if x >= closeX && x < closeX+7 {
+		return 1
+	}
+	if m.moduleDialog.copyText != "" {
+		copyW := len(m.moduleDialog.copyLabel) + 2
+		copyX := closeX - 1 - copyW
+		if x >= copyX && x < copyX+copyW {
+			return 0
+		}
+	}
+	return -1
+}
+
+// moduleCommandDialogRows builds the dialog rows: header, the
+// wrapped body lines, the copy outcome, and the button row.
+func (m Model) moduleCommandDialogRows() []string {
+	d := &listDialog{width: dialogWidth, indent: 3, titleWhite: true, headerRight: "esc"}
+	state := m.moduleDialog
+	if state == nil {
+		d.title = "Module"
+		return []string{d.blankRow(), d.headerRow(), d.blankRow(), d.blankRow()}
+	}
+	d.title = state.title
+	inner := dialogWidth - 2*3
+	rows := []string{d.blankRow(), d.headerRow(), d.blankRow()}
+	for _, line := range state.lines {
+		if line == "" {
+			rows = append(rows, d.blankRow())
+			continue
+		}
+		for _, wrapped := range wrapText(line, inner) {
+			rows = append(rows, dialogSpaces(3)+dlgStyle(fgBase, false).Render(wrapped)+dialogSpaces(maxInt(0, dialogWidth-3-len([]rune(wrapped)))))
+		}
+	}
+	rows = append(rows, d.blankRow())
+	if state.copied {
+		rows = append(rows, dialogSpaces(3)+lipgloss.NewStyle().Foreground(successFG).Background(dialogBG).Render("Link copied")+dialogSpaces(dialogWidth-3-len("Link copied")))
+	}
+	if state.copyFailed {
+		for _, wrapped := range wrapText("Clipboard is not supported by this terminal — nothing was copied. Copy the URL above by hand.", inner) {
+			rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render(wrapped)+dialogSpaces(maxInt(0, dialogWidth-3-len([]rune(wrapped)))))
+		}
+	}
+	if state.copyText != "" {
+		rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render("Tab: Copy link / Close")+dialogSpaces(dialogWidth-3-len("Tab: Copy link / Close")))
+		rows = append(rows, d.blankRow())
+	}
+	rows = append(rows, m.moduleCommandDialogButtonRow(), d.blankRow())
+	return rows
+}
+
+// --- clients, sessions, tasks ------------------------------------------------
+
+// sanitizeClientName keeps a client-reported name printable and
+// short for tab titles and status reports.
+func sanitizeClientName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsPrint(r) && r != '\n' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// ensureClientSession creates or reuses the client's dedicated
+// tab, without stealing focus. The tab is a normal session:
+// durable id, the current model, build mode, persisted and
+// registered as an open tab, titled after the client (a custom
+// title, so title generation never renames it away).
+func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) {
+	if client.ID == "" {
+		return nil, fmt.Errorf("client id is required")
+	}
+	client.Name = sanitizeClientName(client.Name)
+	state := m.ensureModuleHost()
+	if id, ok := state.clientSessions[client.ID]; ok {
+		if s := m.sessionByID(id); s != nil {
+			state.sessionClients[s.id] = client
+			return s, nil
+		}
+		delete(state.clientSessions, client.ID)
+	}
+	model := ""
+	if len(m.sessions) > 0 {
+		model = m.cur().model
+	}
+	if model == "" {
+		model = m.resolveStartupModel()
+	}
+	title := client.Name
+	if title == "" {
+		title = "MCP client"
+	}
+	for i := range m.sessions {
+		if m.sessions[i].title == title {
+			short := client.ID
+			if len(short) > 4 {
+				short = short[len(short)-4:]
+			}
+			title = title + " · " + short
+			break
+		}
+	}
+	s := newSession(NewDurableSessionID(), model, "build")
+	s.title = title
+	s.customTitle = true
+	s.dir = m.cwd
+	m.sessions = append(m.sessions, s)
+	state.clientSessions[client.ID] = s.id
+	state.sessionClients[s.id] = client
+	created := &m.sessions[len(m.sessions)-1]
+	m.persistSession(created)
+	m.persistOpenTabs()
+	m.resize()
+	return created, nil
+}
+
+// sessionInfo reports one tab to a module.
+func (m Model) sessionInfo(s *Session) module.SessionInfo {
+	info := module.SessionInfo{
+		ID:        s.id,
+		Title:     s.title,
+		Directory: s.dir,
+		Model:     s.model,
+		Mode:      s.mode,
+		Running:   s.running,
+		Active:    len(m.sessions) > 0 && m.cur() == s,
+	}
+	if info.Directory == "" {
+		info.Directory = m.cwd
+	}
+	if m.moduleHost != nil {
+		if client, ok := m.moduleHost.sessionClients[s.id]; ok {
+			info.ClientID = client.ID
+			info.ClientName = client.Name
+		}
+	}
+	return info
+}
+
+func (m Model) listSessionInfos() []module.SessionInfo {
+	out := make([]module.SessionInfo, 0, len(m.sessions))
+	for i := range m.sessions {
+		out = append(out, m.sessionInfo(&m.sessions[i]))
+	}
+	return out
+}
+
+func (m Model) hostStatus() module.HostStatus {
+	active, queued := m.moduleTaskCounts()
+	status := module.HostStatus{
+		WorkingDir:     m.cwd,
+		PermissionMode: m.permMode,
+		ActiveTasks:    active,
+		QueuedTasks:    queued,
+		Sessions:       m.listSessionInfos(),
+	}
+	if len(m.sessions) > 0 {
+		status.Model = m.cur().model
+		if p, ok := m.providerForModel(status.Model); ok {
+			status.Provider = p.ID
+		}
+	}
+	return status
+}
+
+// newModuleTaskID mints a high-entropy task id.
+func newModuleTaskID() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "task_" + hex.EncodeToString(raw[:]), nil
+}
+
+// startModuleTask accepts one remote prompt: the client's tab is
+// ensured, the task queues FIFO, and the head starts at once
+// when nothing remote is running. The prompt enters the
+// transcript only when its turn starts, so a queued prompt never
+// leaks into an earlier turn's history.
+func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.Cmd, error) {
+	if strings.TrimSpace(req.Prompt) == "" {
+		return module.TaskHandle{}, nil, fmt.Errorf("prompt is required")
+	}
+	if req.Client.ID == "" {
+		return module.TaskHandle{}, nil, fmt.Errorf("client id is required")
+	}
+	state := m.ensureModuleHost()
+	var s *Session
+	if req.SessionID != "" {
+		if state.clientSessions[req.Client.ID] != req.SessionID {
+			return module.TaskHandle{}, nil, fmt.Errorf("session %q does not belong to this client", req.SessionID)
+		}
+		s = m.sessionByID(req.SessionID)
+		if s == nil {
+			return module.TaskHandle{}, nil, fmt.Errorf("session %q is not open", req.SessionID)
+		}
+		// Refresh the stored client identity (name/auth may
+		// have been re-reported on reconnect).
+		req.Client.Name = sanitizeClientName(req.Client.Name)
+		state.sessionClients[s.id] = req.Client
+	} else {
+		var err error
+		s, err = m.ensureClientSession(req.Client)
+		if err != nil {
+			return module.TaskHandle{}, nil, err
+		}
+	}
+	if _, ok := m.providerForModel(s.model); !ok {
+		return module.TaskHandle{}, nil, fmt.Errorf("no provider is configured for the current model; connect a provider first with /login")
+	}
+	id, err := newModuleTaskID()
+	if err != nil {
+		return module.TaskHandle{}, nil, err
+	}
+	rec := &moduleTaskRecord{
+		status: module.TaskStatus{
+			ID:        id,
+			ClientID:  req.Client.ID,
+			SessionID: s.id,
+			State:     module.TaskQueued,
+			Prompt:    req.Prompt,
+			CreatedAt: time.Now(),
+		},
+		done: make(chan struct{}),
+	}
+	state.mu.Lock()
+	state.tasks[id] = rec
+	state.mu.Unlock()
+	state.queue = append(state.queue, id)
+	m.updateModuleQueuePositions()
+	m.touchServerActivity()
+	cmd := m.tryStartNextModuleTask()
+	st := rec.snapshot()
+	return module.TaskHandle{ID: id, SessionID: s.id, State: st.State}, tea.Batch(cmd, m.armModuleServerTick()), nil
+}
+
+// updateModuleQueuePositions renumbers the queued tasks 1-based.
+func (m *Model) updateModuleQueuePositions() {
+	state := m.ensureModuleHost()
+	for i, id := range state.queue {
+		if rec := m.moduleTaskRecord(id); rec != nil {
+			pos := i + 1
+			rec.update(func(st *module.TaskStatus) {
+				if st.State == module.TaskQueued {
+					st.QueuePosition = pos
+				}
+			})
+		}
+	}
+}
+
+func (m Model) moduleTaskRecord(id string) *moduleTaskRecord {
+	if m.moduleHost == nil {
+		return nil
+	}
+	m.moduleHost.mu.Lock()
+	defer m.moduleHost.mu.Unlock()
+	return m.moduleHost.tasks[id]
+}
+
+// tryStartNextModuleTask starts the head of the FIFO queue when
+// no remote task is running. Strict FIFO: a head waiting on a
+// local turn in its own tab (or its inbox) blocks later remote
+// tasks, so remote work completes in arrival order. A head whose
+// tab closed or whose provider vanished fails and the next task
+// is tried in the same call.
+func (m *Model) tryStartNextModuleTask() tea.Cmd {
+	state := m.ensureModuleHost()
+	if state.activeID != "" {
+		return nil
+	}
+	for len(state.queue) > 0 {
+		id := state.queue[0]
+		rec := m.moduleTaskRecord(id)
+		if rec == nil {
+			state.queue = state.queue[1:]
+			continue
+		}
+		st := rec.snapshot()
+		s := m.sessionByID(st.SessionID)
+		if s == nil {
+			state.queue = state.queue[1:]
+			rec.finish(module.TaskError, "", "the client's session was closed before the task started")
+			continue
+		}
+		if s.running || len(s.inbox) > 0 {
+			// A local turn (or a queued local steer) owns the
+			// tab; the terminal hook retries when it ends.
+			return nil
+		}
+		if _, ok := m.providerForModel(s.model); !ok {
+			state.queue = state.queue[1:]
+			rec.finish(module.TaskError, "", "no provider is configured for the current model; connect a provider first with /login")
+			continue
+		}
+		state.queue = state.queue[1:]
+		state.activeID = id
+		rec.startIndex = len(s.messages)
+		rec.update(func(st *module.TaskStatus) {
+			st.State = module.TaskRunning
+			st.QueuePosition = 0
+			st.StartedAt = time.Now()
+			st.Activity = "Waiting for " + m.modelNameFor(s) + "…"
+		})
+		m.updateModuleQueuePositions()
+		m.appendToSession(s, Message{Role: "user", Body: st.Prompt})
+		m.persistSession(s)
+		m.persistOpenTabs()
+		cmd := m.startAgentLoopFor(s)
+		if cmd == nil {
+			// The provider vanished between the check and the
+			// start: fail the task, do not echo like submit.
+			state.activeID = ""
+			m.appendToSession(s, Message{Role: "system", Body: "No provider is configured for the current model. Connect a provider first with /login."})
+			m.persistSession(s)
+			rec.finish(module.TaskError, "", "no provider is configured for the current model; connect a provider first with /login")
+			m.resize()
+			continue
+		}
+		m.touchServerActivity()
+		m.resize()
+		return cmd
+	}
+	m.updateModuleQueuePositions()
+	return nil
+}
+
+// cancelModuleTask cancels one queued or running remote task.
+// A queued task leaves the queue without touching the transcript;
+// a running one stops its turn (the same cleanup as the
+// cancelled-event handler, since cancelAgent drops that event),
+// then any local steer queued in the tab is delivered and the
+// next remote task may start.
+func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
+	state := m.ensureModuleHost()
+	rec := m.moduleTaskRecord(id)
+	if rec == nil {
+		return module.TaskStatus{}, false, nil
+	}
+	st := rec.snapshot()
+	if st.Terminal() {
+		return st, true, nil
+	}
+	if st.State == module.TaskQueued {
+		for i, queued := range state.queue {
+			if queued == id {
+				state.queue = append(state.queue[:i], state.queue[i+1:]...)
+				break
+			}
+		}
+		done := rec.finish(module.TaskCancelled, "", "")
+		m.updateModuleQueuePositions()
+		m.touchServerActivity()
+		return done, true, tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+	}
+	// Running: stop the turn first, so starting the next task in
+	// the same tab cannot be cancelled by this call.
+	var cmds []tea.Cmd
+	if s := m.sessionByID(st.SessionID); s != nil {
+		m.cancelAgent(s.id)
+		s.running = false
+		s.busyPhase = ""
+		s.interruptArmed = false
+		collapseThinking(s)
+		collapseToolRows(s)
+		failPendingToolRows(s, "cancelled")
+		clearExecutingToolRows(s)
+		m.dropEmptyStreamingAssistant(s)
+		m.finalizeRewindTurn(s)
+		m.persistSession(s)
+		m.persistOpenTabs()
+		cmds = append(cmds, m.deliverInbox(s))
+	}
+	if state.activeID == id {
+		state.activeID = ""
+	}
+	done := rec.finish(module.TaskCancelled, "", "")
+	m.touchServerActivity()
+	m.resize()
+	cmds = append(cmds, m.tryStartNextModuleTask(), m.armModuleServerTick())
+	return done, true, tea.Batch(cmds...)
+}
+
+// cancelAllModuleTasks cancels every queued and running remote
+// task (server stop, module disable, quit). deliverSteers keeps
+// a local message queued in a client tab running after its
+// remote turn is cancelled; on quit it is dropped with the app.
+func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
+	state := m.ensureModuleHost()
+	var cmds []tea.Cmd
+	for _, id := range append([]string(nil), state.queue...) {
+		if rec := m.moduleTaskRecord(id); rec != nil {
+			rec.finish(module.TaskCancelled, "", "")
+		}
+	}
+	state.queue = nil
+	if state.activeID != "" {
+		id := state.activeID
+		state.activeID = ""
+		if rec := m.moduleTaskRecord(id); rec != nil {
+			st := rec.snapshot()
+			if s := m.sessionByID(st.SessionID); s != nil {
+				m.cancelAgent(s.id)
+				s.running = false
+				s.busyPhase = ""
+				s.interruptArmed = false
+				collapseThinking(s)
+				collapseToolRows(s)
+				failPendingToolRows(s, "cancelled")
+				clearExecutingToolRows(s)
+				m.dropEmptyStreamingAssistant(s)
+				m.finalizeRewindTurn(s)
+				m.persistSession(s)
+				m.persistOpenTabs()
+				if deliverSteers {
+					cmds = append(cmds, m.deliverInbox(s))
+				} else {
+					m.discardInbox(s)
+				}
+			}
+			rec.finish(module.TaskCancelled, "", "")
+		}
+	}
+	m.touchServerActivity()
+	m.resize()
+	return tea.Batch(cmds...)
+}
+
+// cancelModuleTasksForSession cancels the remote tasks bound to
+// a tab that is closing or being deleted, so no task waits on a
+// session that no longer exists. The next task's start command
+// is queued for the caller path that can return it (mouse,
+// dialog, tab menu).
+func (m *Model) cancelModuleTasksForSession(sessionID string) {
+	state := m.ensureModuleHost()
+	var ids []string
+	for _, id := range state.queue {
+		if rec := m.moduleTaskRecord(id); rec != nil && rec.snapshot().SessionID == sessionID {
+			ids = append(ids, id)
+		}
+	}
+	if state.activeID != "" {
+		if rec := m.moduleTaskRecord(state.activeID); rec != nil && rec.snapshot().SessionID == sessionID {
+			ids = append(ids, state.activeID)
+		}
+	}
+	for _, id := range ids {
+		if _, _, cmd := m.cancelModuleTask(id); cmd != nil {
+			m.queueModuleCmd(cmd)
+		}
+	}
+	// The client keeps its identity; its next task recreates a
+	// tab. The session->client record dies with the tab.
+	delete(state.sessionClients, sessionID)
+	for clientID, id := range state.clientSessions {
+		if id == sessionID {
+			delete(state.clientSessions, clientID)
+		}
+	}
+}
+
+// queueModuleCmd parks a command produced on a path that cannot
+// return one (closing a tab from the mouse, disabling a module
+// from the dialog); the next command-returning path drains it.
+func (m *Model) queueModuleCmd(cmd tea.Cmd) {
+	if cmd != nil {
+		m.pendingModuleCmds = append(m.pendingModuleCmds, cmd)
+	}
+}
+
+func (m *Model) takePendingModuleCmd() tea.Cmd {
+	if len(m.pendingModuleCmds) == 0 {
+		return nil
+	}
+	cmds := m.pendingModuleCmds
+	m.pendingModuleCmds = nil
+	return tea.Batch(cmds...)
+}
+
+// moduleTaskActivity folds a non-terminal agent event into the
+// running remote task's activity phrase for get_task.
+func (m *Model) moduleTaskActivity(ev agentEvent) {
+	state := m.moduleHost
+	if state == nil || state.activeID == "" {
+		return
+	}
+	rec := m.moduleTaskRecord(state.activeID)
+	if rec == nil || rec.snapshot().SessionID != ev.sessionID {
+		return
+	}
+	s := m.sessionByID(ev.sessionID)
+	if s == nil {
+		return
+	}
+	phrase := s.busyPhrase(time.Now().UnixMilli())
+	if phrase == "" {
+		phrase = "Waiting for " + m.modelNameFor(s) + "…"
+	}
+	rec.update(func(st *module.TaskStatus) {
+		if st.State == module.TaskRunning {
+			st.Activity = phrase
+		}
+	})
+}
+
+// finishModuleTaskForEvent closes the running remote task on its
+// turn's terminal event (called after handleAgentEvent applied
+// it, so the transcript holds the final text), then starts the
+// next queued task. A terminal local turn also retries the
+// queue head that was waiting on that tab.
+func (m *Model) finishModuleTaskForEvent(ev agentEvent) tea.Cmd {
+	state := m.moduleHost
+	if state == nil {
+		return nil
+	}
+	if state.activeID != "" {
+		if rec := m.moduleTaskRecord(state.activeID); rec != nil && rec.snapshot().SessionID == ev.sessionID {
+			id := state.activeID
+			state.activeID = ""
+			switch ev.kind {
+			case "done":
+				result := m.moduleTaskResult(rec)
+				if result == "" {
+					result = ev.text
+				}
+				rec.finish(module.TaskDone, result, "")
+			case "error":
+				errText := "the turn failed"
+				if ev.err != nil {
+					errText = ev.err.Error()
+				}
+				rec.finish(module.TaskError, m.moduleTaskResult(rec), errText)
+			case "interrupted":
+				errText := "Step interrupted"
+				if ev.err != nil {
+					errText = "Step interrupted: " + ev.err.Error()
+				}
+				rec.finish(module.TaskError, m.moduleTaskResult(rec), errText)
+			default: // cancelled
+				rec.finish(module.TaskCancelled, m.moduleTaskResult(rec), "")
+			}
+			_ = id
+			m.touchServerActivity()
+			m.resize()
+			return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+		}
+	}
+	// A local turn ended: the queue head may have been waiting
+	// on that tab.
+	return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+}
+
+// finishModuleTaskCancelled closes the running remote task when
+// the user interrupts its turn with Esc Esc: cancelAgent bumps
+// the generation, so the loop's cancelled event is dropped as
+// stale and never reaches finishModuleTaskForEvent.
+func (m *Model) finishModuleTaskCancelled(sessionID string) tea.Cmd {
+	state := m.moduleHost
+	if state == nil || state.activeID == "" {
+		return nil
+	}
+	rec := m.moduleTaskRecord(state.activeID)
+	if rec == nil || rec.snapshot().SessionID != sessionID {
+		return nil
+	}
+	state.activeID = ""
+	rec.finish(module.TaskCancelled, m.moduleTaskResult(rec), "")
+	m.touchServerActivity()
+	m.resize()
+	return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
+}
+
+// moduleTaskResult collects the turn's assistant text from the
+// transcript (every round's answer, in order), excluding
+// thinking, tool rows, system notices and footers.
+func (m Model) moduleTaskResult(rec *moduleTaskRecord) string {
+	st := rec.snapshot()
+	s := m.sessionByID(st.SessionID)
+	if s == nil {
+		return ""
+	}
+	start := rec.startIndex
+	if start < 0 {
+		start = 0
+	}
+	if start > len(s.messages) {
+		start = len(s.messages)
+	}
+	var parts []string
+	for _, msg := range s.messages[start:] {
+		if msg.Role == "assistant" && strings.TrimSpace(msg.Body) != "" {
+			parts = append(parts, msg.Body)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}

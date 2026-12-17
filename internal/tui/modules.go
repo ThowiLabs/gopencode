@@ -170,7 +170,9 @@ func (m *Model) isModuleDisabled(id string) bool {
 // setModuleDisabled disables or re-enables a module: the
 // provider disappears from (or returns to) /models and /auth at
 // once, without a rebuild, and the choice persists in
-// settings.json.
+// settings.json. Disabling a server module also stops its
+// server and cancels its remote tasks, and its slash commands
+// leave the popup and dispatch (module_host.go).
 func (m *Model) setModuleDisabled(id string, disabled bool) {
 	if m.disabledModules == nil {
 		m.disabledModules = map[string]bool{}
@@ -178,6 +180,21 @@ func (m *Model) setModuleDisabled(id string, disabled bool) {
 	if disabled {
 		m.disabledModules[id] = true
 		m.dropModuleProvider(id)
+		if m.modules != nil {
+			if mod, ok := m.modules.Module(id); ok {
+				if sm, ok := mod.(module.ServerModule); ok && sm.Status().Running {
+					m.queueModuleCmd(m.cancelAllModuleTasks(true))
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					err := sm.Stop(ctx)
+					cancel()
+					delete(m.serverStatuses, id)
+					if err != nil && len(m.sessions) > 0 {
+						m.append(Message{Role: "system", Body: mod.Name() + " could not stop: " + err.Error()})
+					}
+				}
+			}
+		}
+		m.resize()
 	} else {
 		delete(m.disabledModules, id)
 		m.ensureModuleProviders()
@@ -198,8 +215,10 @@ func (m *Model) disabledModuleIDs() []string {
 
 // modulesDef is the /modules list: one row per registered module
 // — name, version, origin (compiled) and state — in registration
-// order. Enter opens the usage view for a provider module that
-// reports one (moduleRowAction); ctrl+t toggles the module.
+// order. A server module's row also carries its live state
+// (running/idle/stopped). Enter opens the usage view for a
+// provider module that reports one, the status view for a server
+// module (moduleRowAction); ctrl+t toggles any module.
 func (m *Model) modulesDef() []dialogSection {
 	var rows []dialogRow
 	if m.modules != nil {
@@ -208,9 +227,21 @@ func (m *Model) modulesDef() []dialogSection {
 			if m.isModuleDisabled(mod.ID()) {
 				state = "disabled"
 			}
+			detail := "v" + mod.Version() + " · compiled · " + state
+			if sm, ok := mod.(module.ServerModule); ok {
+				st := m.effectiveServerStatus(sm.Status())
+				switch {
+				case !st.Running:
+					detail += " · stopped"
+				case st.Idle:
+					detail += " · running · idle"
+				default:
+					detail += " · running"
+				}
+			}
 			rows = append(rows, dialogRow{
 				label:  mod.Name(),
-				detail: "v" + mod.Version() + " · compiled · " + state,
+				detail: detail,
 				action: moduleRowAction(mod),
 			})
 		}
@@ -219,13 +250,17 @@ func (m *Model) modulesDef() []dialogSection {
 }
 
 // moduleRowAction is the /modules row's Enter action: a provider
-// module with a usage fetcher opens its usage view; any other
-// module toggles (there is nothing else to show for it).
+// module with a usage fetcher opens its usage view; a server
+// module opens its status view; any other module toggles (there
+// is nothing else to show for it).
 func moduleRowAction(mod module.Module) string {
 	if _, ok := mod.(module.ProviderModule); ok {
 		if _, ok := mod.(module.UsageFetcher); ok {
 			return "module-usage:" + mod.ID()
 		}
+	}
+	if _, ok := mod.(module.ServerModule); ok {
+		return "module-status:" + mod.ID()
 	}
 	return "toggle-module:" + mod.ID()
 }
@@ -241,7 +276,7 @@ func (m *Model) selectedModuleID() string {
 		return ""
 	}
 	action := rows[m.dialog.sel].action
-	for _, prefix := range []string{"module-usage:", "toggle-module:"} {
+	for _, prefix := range []string{"module-usage:", "module-status:", "toggle-module:"} {
 		if strings.HasPrefix(action, prefix) {
 			return strings.TrimPrefix(action, prefix)
 		}

@@ -139,17 +139,17 @@ type Model struct {
 	// default). The transport reads them per turn through
 	// clientForProvider. ccZDR is also on when CMD_ZDR=1 is in
 	// the environment at startup, like the CLI.
-	ccZDR     bool
-	ccEffort  string
+	ccZDR    bool
+	ccEffort string
 	// subagentsEnabled is the settings.json "subagents" switch
 	// (advanced.go, prefs.go): with it off the task tool is not
 	// declared to the model and handleTask refuses direct calls.
 	// Default on; New() loads it and sets the process-wide switch
 	// registeredToolsForMode reads.
 	subagentsEnabled bool
-	dialog    Dialog
-	prefs     modelPrefs       // model.json: favorites + recent models
-	providers []customProvider // providers.json: saved custom providers
+	dialog           Dialog
+	prefs            modelPrefs       // model.json: favorites + recent models
+	providers        []customProvider // providers.json: saved custom providers
 	// providersErr is the first providers.json load failure
 	// (a provider skipped for a bad extraBody): the TUI warns
 	// at startup and notes it in /models; the provider's
@@ -168,6 +168,27 @@ type Model struct {
 	// moduleLogin is a Studio browser login in flight
 	// (module_login.go): the callback server, or nil.
 	moduleLogin *moduleBrowserLoginState
+	// moduleHost is the shared host-bridge state for
+	// non-provider modules (module_host.go): client tabs, the
+	// FIFO remote-task queue and the request channels. It is a
+	// pointer because Model is copied by value and module
+	// goroutines hold it through the TaskHost.
+	moduleHost *moduleHostState
+	// moduleDialog is the open module-command dialog's state
+	// (the /start-mcp URL dialog, /modules status), or nil.
+	moduleDialog *moduleCommandDialogState
+	// serverStatuses is each running server module's last
+	// reported status, for the status strip row. A stopped
+	// server has no entry. serverTickArmed/Gen keep exactly
+	// one 1 s idle-countdown tick in flight.
+	serverStatuses  map[string]module.ServerStatus
+	serverTickArmed bool
+	serverTickGen   int
+	// pendingModuleCmds are commands produced on paths that
+	// cannot return one (closing a client tab from the mouse,
+	// disabling a server from the dialog); the next
+	// command-returning path drains them.
+	pendingModuleCmds []tea.Cmd
 	// modelsPriority is the favorite snapshot taken when the
 	// models dialog opened (ocd sorts by it; toggling a favorite
 	// inside the dialog does not reorder the list).
@@ -492,6 +513,7 @@ func New(cwd string) Model {
 		providers:    providers,
 		providersErr: providersErr,
 		bgJobs:       newBackgroundRegistry(),
+		moduleHost:   newModuleHostState(),
 	}
 	// The plugin slash commands (skill_commands.go) for this
 	// working directory: commands/*.toml from the project, the
@@ -590,7 +612,11 @@ func allControlRunes(rs []rune) bool {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, backgroundWatcherCmd(m.bgJobs))
+	// The module host watcher (module_host.go) runs for the
+	// app's lifetime: server modules marshal client/task work
+	// onto the update loop through it, and report activity for
+	// the status strip. With no server module it simply waits.
+	return tea.Batch(textarea.Blink, backgroundWatcherCmd(m.bgJobs), waitModuleHostCmd(m.moduleHost))
 }
 
 // pasteEnterDelay is how long the plain composer Enter waits
@@ -899,6 +925,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.append(Message{Role: "system", Body: name + " API key saved (browser login)."})
 		m.resize()
 		return m, nil
+	case moduleHostMsg:
+		// A server module's host call (module_host.go): ensure
+		// a client tab, queue/cancel a remote task, list
+		// sessions, report status. Applied here, on the update
+		// loop, so sessions are only ever touched by Update.
+		return m, m.handleModuleHostRequest(msg.req)
+	case moduleActivityMsg:
+		// A server module reported activity (request, client,
+		// task, start/stop): the strip row wakes or goes idle.
+		return m, m.handleModuleActivity(msg.ev)
+	case moduleServerTickMsg:
+		// The 1 s idle-countdown tick for the server strip row;
+		// it stops re-arming once the row is idle.
+		return m, m.handleModuleServerTick(msg.gen)
 	case agentEventMsg:
 		return m.handleAgentEvents([]agentEvent{msg.ev})
 	case agentEventsMsg:
@@ -1266,6 +1306,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.moduleAuthEdit(msg)
 				return m, nil
 			}
+			// The module-command dialog (module_host.go): Tab
+			// moves between Copy link and Close, Enter activates
+			// the focused button, Esc closes only the dialog —
+			// a server the command started keeps running.
+			if m.dialog.kind == dialogModuleCommand {
+				m.handleModuleCommandDialogKey(msg)
+				return m, nil
+			}
 			// The export options dialog: arrows move the focus,
 			// ←/→/space toggle the focused option, c copies the
 			// export, Enter saves it to a file, Esc closes.
@@ -1438,12 +1486,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case "ctrl+t":
 				// The /modules list (modules.go): toggle the
-				// selected module. The dialog stays open so
-				// the state flip is visible.
+				// selected module, provider or server. The
+				// dialog stays open so the state flip is
+				// visible; disabling a server stops it.
 				if m.dialog.kind == dialogModules && m.modules != nil {
 					if id := m.selectedModuleID(); id != "" {
-						if _, ok := m.modules.Provider(id); ok {
+						if _, ok := m.modules.Module(id); ok {
 							m.setModuleDisabled(id, !m.isModuleDisabled(id))
+							return m, m.takePendingModuleCmd()
 						}
 					}
 				}
@@ -1464,7 +1514,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.dialog.kind == dialogAuth {
 					m.providerDeleteKey()
 				}
-				return m, nil
+				// Deleting a client tab cancels its remote
+				// tasks; the next task's start command rides
+				// back here.
+				return m, m.takePendingModuleCmd()
 			case "ctrl+r":
 				if m.dialog.kind == dialogSessions {
 					m.openRenameDialog()
@@ -1501,21 +1554,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// command.
 			switch msg.String() {
 			case "up":
-				cmds := slashFiltered(m.slashQuery())
+				cmds := m.slashFiltered(m.slashQuery())
 				if len(cmds) > 0 {
 					m.slashSel = (m.slashSel - 1 + len(cmds)) % len(cmds)
 				}
 				return m, nil
 			case "down":
-				cmds := slashFiltered(m.slashQuery())
+				cmds := m.slashFiltered(m.slashQuery())
 				if len(cmds) > 0 {
 					m.slashSel = (m.slashSel + 1) % len(cmds)
 				}
 				return m, nil
 			case "tab":
-				if cmds := slashFiltered(m.slashQuery()); m.slashSel < len(cmds) {
+				if cmds := m.slashFiltered(m.slashQuery()); m.slashSel < len(cmds) {
 					name := cmds[m.slashSel].name
-					if slashTakesArgs(name) {
+					if m.slashTakesArgs(name) {
 						// The space ends the "/" popup
 						// (slashActive needs no space yet),
 						// so the user types the arguments.
@@ -1628,7 +1681,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// "cancelled", which the event handler
 					// applies quietly.
 					m.cancelAgent(m.cur().id)
+					// A remote task running in this tab ends
+					// cancelled here: cancelAgent bumped the
+					// generation, so its cancelled event is
+					// dropped as stale (module_host.go). The
+					// next queued remote task may start.
+					cmd := m.finishModuleTaskCancelled(m.cur().id)
 					m.resize()
+					return m, cmd
 				} else {
 					m.cur().interruptArmed = true
 				}
@@ -2095,8 +2155,8 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		name := strings.TrimPrefix(fields[0], "/")
 		// Enter accepts the highlighted autocomplete item when the
 		// typed name is not a complete command (ocd behavior).
-		if !isKnownSlash(name) {
-			if cmds := slashFiltered(name); len(cmds) > 0 && m.slashSel < len(cmds) {
+		if !m.isKnownSlash(name) {
+			if cmds := m.slashFiltered(name); len(cmds) > 0 && m.slashSel < len(cmds) {
 				name = cmds[m.slashSel].name
 			}
 		}
@@ -2141,7 +2201,7 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		if ok, cmd := m.runSlashCommandArgs(name, fields[1:]); ok {
 			return m, cmd
 		}
-		if isKnownSlash(name) {
+		if m.isKnownSlash(name) {
 			// Known command, not implemented in this visual stage.
 			m.append(Message{Role: "system", Body: fmt.Sprintf("/%s is not available in this stage-1 skeleton (visual only).", name)})
 		} else {
@@ -2694,7 +2754,7 @@ func (m Model) View() string {
 	// It is hidden while a permission/question panel replaces the
 	// composer (the prompt is inactive then).
 	if m.permission == nil && m.question == nil && m.slashActive() {
-		if popup := slashPopupRows(m.promptWidth(), m.slashQuery(), m.slashSel); len(popup) > 0 {
+		if popup := slashPopupRowsFor(m.promptWidth(), m.slashFiltered(m.slashQuery()), m.slashSel); len(popup) > 0 {
 			rows = overlayRows(rows, popup, m.promptX(), m.composerTop-len(popup))
 		}
 	} else if m.permission == nil && m.question == nil && m.mentionActive() {
@@ -2803,6 +2863,19 @@ func (m Model) viewHome() ([]string, int) {
 		}
 		rows = append(rows, baseSpaces(w)) // spacer
 		rows = append(rows, baseSpaces(w)) // prompt paddingTop
+	}
+	// A running server module shows its state row on home too,
+	// in the blank row above the composer (the session view's
+	// status strip carries it there): the layout does not move.
+	if serverRows := m.serverStatusRows(); len(serverRows) > 0 {
+		idx := y - 1
+		if logoH > 0 {
+			idx = y + logoH + 1
+		}
+		if idx >= 0 && idx < len(rows) {
+			row := serverRows[0]
+			rows[idx] = row + baseSpaces(maxInt(0, w-lipgloss.Width(row)))
+		}
 	}
 	rows = append(rows, prompt...)
 	composerTop := stripH + len(rows) - len(prompt)
@@ -2994,6 +3067,11 @@ func (m Model) renderTab(s Session, width int, active, home bool) string {
 // Phase::Question hide the key). The other phases come from the
 // session's busy state (piece 8, ocd app/busy.rs).
 func (m Model) statusStrip() []string {
+	// A running server module adds its state row (module_host.go):
+	// animated while a task runs or the idle countdown runs,
+	// static once idle. With no server running the strip is
+	// byte-identical to ocd's.
+	serverRows := m.serverStatusRows()
 	if !m.cur().running {
 		// Queued inbox messages show discreetly in the strip's
 		// single row ("1 queued"); the jump label (when scrolled
@@ -3004,23 +3082,23 @@ func (m Model) statusStrip() []string {
 			if j := m.jumpRow(); j != "" {
 				rows = append(rows, j)
 			}
-			return rows
+			return append(rows, serverRows...)
 		}
 		if m.persistWarn != "" {
-			return []string{"  " + mutedText(m.persistWarn)}
+			return append([]string{"  " + mutedText(m.persistWarn)}, serverRows...)
 		}
-		return []string{m.jumpRow()}
+		return append([]string{m.jumpRow()}, serverRows...)
 	}
 	jump := m.jumpRow()
 	if m.permission != nil {
 		busy := "  " + accentText(m.spinnerGlyph()) + warningText(" Waiting for permission…") +
 			mutedText(fmt.Sprintf(" (%ds)", m.cur().busySecs))
-		return []string{jump, busy, ""}
+		return append(append([]string{jump, busy}, serverRows...), "")
 	}
 	if m.question != nil {
 		busy := "  " + accentText(m.spinnerGlyph()) + warningText(" Waiting for your answer…") +
 			mutedText(fmt.Sprintf(" (%ds)", m.cur().busySecs))
-		return []string{jump, busy, ""}
+		return append(append([]string{jump, busy}, serverRows...), "")
 	}
 	// The busy line is fitted to the inner width; while scrolled
 	// up it is narrower by the jump label plus one cell, like ocd
@@ -3037,6 +3115,7 @@ func (m Model) statusStrip() []string {
 		room := maxInt(0, width-4)
 		rows = append(rows, "  "+mutedText("$ ")+mutedText(truncateWidth(cmd, room)))
 	}
+	rows = append(rows, serverRows...)
 	rows = append(rows, "")
 	return rows
 }

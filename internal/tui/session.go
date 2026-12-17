@@ -224,6 +224,10 @@ func (m *Model) closeSession(i int) {
 	if i < 0 || i >= len(m.sessions) {
 		return
 	}
+	// A client tab's remote tasks end with the tab
+	// (module_host.go); its queued local steers go with it too.
+	m.discardInbox(&m.sessions[i])
+	m.cancelModuleTasksForSession(m.sessions[i].id)
 	if len(m.sessions) == 1 {
 		m.saveSession()
 		closed := m.sessions[0]
@@ -292,6 +296,10 @@ func (m *Model) deleteSession(id string) {
 		m.deleteArmed = ""
 		return
 	}
+	// A client tab's remote tasks end with the tab
+	// (module_host.go); its queued local steers go with it too.
+	m.discardInbox(&m.sessions[idx])
+	m.cancelModuleTasksForSession(id)
 	// Deleting drops the stored row too, or the session would
 	// come back on the next startup (persist.go). A session that
 	// was never saved (legacy id) has no row: a silent no-op.
@@ -641,5 +649,7 @@ func (m *Model) runTabMenuAction() tea.Cmd {
 			}
 		}
 	}
-	return nil
+	// Closing a client tab may have started the next queued
+	// remote task; its wait command rides back here.
+	return m.takePendingModuleCmd()
 }

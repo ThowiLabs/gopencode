@@ -2390,6 +2390,12 @@ func (m Model) handleAgentEvents(evs []agentEvent) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	var lastCmd tea.Cmd
 	for _, ev := range evs {
+		// Whether the event belongs to the session's current
+		// turn, judged before handling: a done handler may
+		// steer an inbox message into a new turn, bumping the
+		// generation under this event.
+		current := ev.gen == m.agentGen[ev.sessionID]
+		terminal := ev.kind == "done" || ev.kind == "error" || ev.kind == "interrupted" || ev.kind == "cancelled"
 		if cmd := m.handleAgentEvent(ev); cmd != nil {
 			lastCmd = cmd
 			// A question tool call also arms the question wait:
@@ -2399,7 +2405,7 @@ func (m Model) handleAgentEvents(evs []agentEvent) (tea.Model, tea.Cmd) {
 			if ev.kind == "toolCall" && ev.toolCall.Function.Name == "question" {
 				cmds = append(cmds, waitQuestionCmd(ev.sessionID))
 			}
-		} else if ev.gen == m.agentGen[ev.sessionID] &&
+		} else if current &&
 			(ev.kind == "done" || ev.kind == "error" || ev.kind == "cancelled") {
 			// The turn is over (or the event is stale): a
 			// finished turn closes its question gate, so a
@@ -2407,6 +2413,18 @@ func (m Model) handleAgentEvents(evs []agentEvent) (tea.Model, tea.Cmd) {
 			// events (an interrupted turn's leftovers) close
 			// nothing.
 			closeQuestionGate(ev.sessionID)
+		}
+		// Remote tasks (module_host.go): a terminal event closes
+		// the running task and starts the next queued one; any
+		// other event refreshes its activity phrase. A terminal
+		// local turn also retries a queue head that was waiting
+		// on that tab.
+		if current && terminal {
+			if cmd := m.finishModuleTaskForEvent(ev); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		} else if current {
+			m.moduleTaskActivity(ev)
 		}
 	}
 	// handleAgentEvent returns the listen command batched with

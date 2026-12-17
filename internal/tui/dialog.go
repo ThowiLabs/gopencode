@@ -160,14 +160,32 @@ func isKnownSlash(name string) bool {
 	return ok
 }
 
-// allSlashCommands is the popup's command list: the built-ins plus
-// the plugin commands, de-duplicated by name (a built-in never
-// loses to a plugin of the same name).
+// allSlashCommands is the popup's command list without module
+// commands: the built-ins plus the plugin commands,
+// de-duplicated by name (a built-in never loses to a plugin of
+// the same name). The model-aware list (module_host.go) merges
+// the enabled modules' commands in through allSlashCommandsFor.
 func allSlashCommands() []slashCommand {
+	return allSlashCommandsFor(nil)
+}
+
+// allSlashCommandsFor is allSlashCommands with module commands
+// merged between the built-ins and the plugin commands,
+// de-duplicated by name: a built-in wins over a module command,
+// a module command wins over a plugin one. Deleting or disabling
+// a module removes its commands from this list with it.
+func allSlashCommandsFor(moduleCmds []slashCommand) []slashCommand {
 	out := append([]slashCommand(nil), slashCommands...)
 	seen := map[string]bool{}
 	for _, c := range out {
 		seen[c.name] = true
+	}
+	for _, c := range moduleCmds {
+		if seen[c.name] {
+			continue
+		}
+		seen[c.name] = true
+		out = append(out, c)
 	}
 	for _, p := range pluginCommandRegistry {
 		if seen[p.Name] {
@@ -187,8 +205,14 @@ func allSlashCommands() []slashCommand {
 // variants, automation, btw, review). Within a rank the registry
 // order is kept. Empty query returns the full list in registry order.
 func slashFiltered(query string) []slashCommand {
+	return slashFilteredFor(query, allSlashCommands())
+}
+
+// slashFilteredFor is slashFiltered over an explicit command
+// list (the model's list, with module commands merged in).
+func slashFilteredFor(query string, commands []slashCommand) []slashCommand {
 	if query == "" {
-		return allSlashCommands()
+		return commands
 	}
 	q := strings.ToLower(query)
 	isSubseq := func(s string) bool {
@@ -207,7 +231,7 @@ func slashFiltered(query string) []slashCommand {
 		idx   int
 	}
 	var out []scored
-	for i, c := range allSlashCommands() {
+	for i, c := range commands {
 		name := strings.ToLower(c.name)
 		desc := strings.ToLower(c.desc)
 		score := -1
@@ -888,7 +912,12 @@ func settingsDef(settings []setting, filter string) []dialogSection {
 // #484848 on the base background at the right edge, left bar accent
 // when selected, #484848 otherwise, both without background).
 func slashPopupRows(width int, query string, sel int) []string {
-	cmds := slashFiltered(query)
+	return slashPopupRowsFor(width, slashFiltered(query), sel)
+}
+
+// slashPopupRowsFor is slashPopupRows over an explicit filtered
+// list (the model's list, with module commands merged in).
+func slashPopupRowsFor(width int, cmds []slashCommand, sel int) []string {
 	if len(cmds) == 0 {
 		return nil
 	}

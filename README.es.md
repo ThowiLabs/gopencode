@@ -46,6 +46,8 @@ Un proveedor también puede enviar parámetros extra en cada petición: el campo
 
 Módulo CommandCode (`internal/modules/commandcode`): un módulo de código Go para CommandCode — sin CLI de command-code instalado, solo una clave `user_...`. El enrutamiento es según el plan (como el modo auto de yelixir-dev/commandcode-bridge): la inferencia prueba primero la Provider API (`/provider/v1/chat/completions`) y cae al túnel `/alpha/generate` del CLI cuando el plan no tiene acceso a la API — Go ($1), GOAT y Pro responden `403 upgrade_required`, solo el plan Provider y superiores tienen acceso. El rechazo se recuerda durante el proceso, así que una cuenta Go paga un solo intento condenado por corrida. Modelos gratuitos del plan Go: Beam 1.0 Contributor Free (por defecto, ~1,05 M de contexto), Flint 1.1 Free (262K), Glyph Cluster Free (256K). El catálogo lista 70 modelos abiertos, incluido DeepSeek V4.1 Flash (el modelo por defecto actual de Command Code, 1 M de contexto, con visión) y los modelos Qwen 3.8 / Qwen 4 Max, GLM 5.3 / 5.4, Kimi K3.1 Pro, MiniMax M3.1 Flash / M4, MiMo V2.6, Step 5, Crux Alpha Free y Muse Spark Contributor; los modelos cerrados premium (Claude, GPT, Gemini, Grok) no están listados. Los tres gratuitos de Go pueden conservar prompts/salidas para entrenamiento y no corren con `CMD_ZDR=1` — ninguno es para código sensible/propietario. El módulo se puede desactivar en tiempo de ejecución en `/modules` o en `settings.json`, o quitarse del código borrando `internal/modules/commandcode/` y su import en `internal/modules/all.go`.
 
+Los módulos no son solo proveedores: el registro (`internal/module`) también aloja módulos de comando y de servidor. Un módulo puede aportar comandos slash (entran en el popup de `/` y se despachan como los integrados, y desaparecen cuando el módulo se desactiva en `/modules` o se borra del código) y, mediante una interfaz de host, conducir el bucle del agente sin importar la TUI: cada cliente conectado recibe una pestaña dedicada, sus tareas corren allí como turnos normales bajo el modo de permisos de `/settings`, y la ejecución de tareas se serializa en una cola FIFO entre clientes. Un módulo servidor en marcha muestra su estado en la tira de estado (animado mientras corre una tarea o su cuenta atrás de inactividad, estático al quedar idle) y en `/modules`, donde Enter abre su vista de estado y desactivarlo lo para.
+
 Ventana de contexto (sin máximo fijo): cada turno resuelve la ventana efectiva en este orden — el "Ctx window" fijado a mano en el formulario del proveedor, el contexto en ejecución del servidor (`GET /props`, luego `meta.n_ctx` de `/v1/models`), lo que la sesión aprendió de un rechazo por contexto lleno (solo esta sesión, nunca se guarda), la ventana del catálogo del módulo, o 4.096 tokens (el `--ctx-size` por defecto de llama.cpp). La compactación y `max_tokens` escalan a esa ventana: la compactación deja libre el 15% de ella (mínimo 1.024 tokens) para la respuesta, y el límite de salida guarda un 1% de margen más un 15% sobre el prompt estimado.
 
 ## Skills
@@ -228,10 +230,11 @@ internal/tui/         Bubble Tea model, styles, sample messages,
                       mouse handling, sessions/tabs, agent loop,
                       tools, skills, vision, rewind
 internal/openai/      OpenAI-compatible streaming client
-internal/modules/     provider modules (CommandCode)
+internal/modules/     compiled modules (CommandCode provider)
 internal/image/       image normalization (opencode rules)
 internal/store/       session persistence (SQLite)
-internal/module/      module registry
+internal/module/      module registry + host interface for
+                      command/server modules
 internal/version/     version constants
 build.ps1 / build.sh  build, optionally embedding a per-employee
                       custom prompt (see "Custom prompt builds")

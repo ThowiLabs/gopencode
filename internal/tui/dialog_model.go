@@ -70,6 +70,9 @@ func (m *Model) closeDialog() {
 	m.dialog = Dialog{kind: dialogNone}
 	m.deleteArmed = ""
 	m.renameTarget = ""
+	// A module-command dialog's state dies with it; closing it
+	// never stops a server the command started.
+	m.moduleDialog = nil
 	// A pending rewind confirmation is dropped with the dialog:
 	// a stale plan must never be confirmed later.
 	m.rewindSelected = ""
@@ -172,15 +175,27 @@ func (m *Model) currentDialog() *listDialog {
 		// /modules (modules.go): the compiled-in modules, one
 		// row each — name, version, origin and state. Enter
 		// opens the usage view for a provider module that
-		// reports one; ctrl+t toggles the module (disable/
-		// enable without a rebuild). With no modules registered
-		// the dialog says so: the app is unchanged when no
-		// module is compiled in.
+		// reports one, the status view for a server module;
+		// ctrl+t toggles any module (disable/enable without a
+		// rebuild; disabling a server stops it). With no
+		// modules registered the dialog says so: the app is
+		// unchanged when no module is compiled in. The footer's
+		// Enter label follows the selected row.
+		list := flattenList(m.modulesDef())
+		enterLabel := "usage"
+		if rows := visibleListRows(&listDialog{list: list}, m.dialog.filter); m.dialog.sel >= 0 && m.dialog.sel < len(rows) {
+			switch {
+			case strings.HasPrefix(rows[m.dialog.sel].action, "module-status:"):
+				enterLabel = "status"
+			case strings.HasPrefix(rows[m.dialog.sel].action, "toggle-module:"):
+				enterLabel = "toggle"
+			}
+		}
 		d := &listDialog{
 			title: "Search modules", headerRight: "esc", indent: 4,
-			list: flattenList(m.modulesDef()),
+			list: list,
 			footer: &dialogFooter{
-				left:  []footerPart{{text: "usage"}, {text: " enter", muted: true}},
+				left:  []footerPart{{text: enterLabel}, {text: " enter", muted: true}},
 				right: []footerPart{{text: "toggle"}, {text: " ctrl+t", muted: true}},
 			},
 			maxVisible:    10,
@@ -545,6 +560,17 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
+	if m.dialog.kind == dialogModuleCommand {
+		// The module-command dialog (module_host.go): text
+		// lines and a Copy link / Close button row, no
+		// selectable list rows.
+		rows := m.moduleCommandDialogRows()
+		sel := make([]int, len(rows))
+		for i := range sel {
+			sel[i] = -1
+		}
+		return rows, sel
+	}
 	if m.dialog.kind == dialogExport {
 		return m.exportRenderRowsWithMap()
 	}
@@ -662,15 +688,23 @@ func (m *Model) runAction(action string) tea.Cmd {
 		}
 		m.closeDialog()
 	case strings.HasPrefix(action, "toggle-module:"):
-		// The /modules list (modules.go): ctrl+t toggles the
-		// module. The dialog stays open so the state flip is
-		// visible; the next render rebuilds the rows.
+		// The /modules list (modules.go): ctrl+t (or Enter on a
+		// module with nothing else to show) toggles any module,
+		// provider or server. The dialog stays open so the
+		// state flip is visible; the next render rebuilds the
+		// rows. Disabling a server stops it and cancels its
+		// tasks (the pending command carries any steer delivery).
 		id := strings.TrimPrefix(action, "toggle-module:")
 		if m.modules != nil {
-			if _, ok := m.modules.Provider(id); ok {
+			if _, ok := m.modules.Module(id); ok {
 				m.setModuleDisabled(id, !m.isModuleDisabled(id))
+				return m.takePendingModuleCmd()
 			}
 		}
+	case strings.HasPrefix(action, "module-status:"):
+		// The /modules list: Enter on a server module opens its
+		// status view (module_host.go).
+		m.openModuleStatusDialog(strings.TrimPrefix(action, "module-status:"))
 	case strings.HasPrefix(action, "module-usage:"):
 		// The /modules list (modules.go): Enter on a provider
 		// module opens its usage view. The fetch runs in the
@@ -1036,6 +1070,13 @@ func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) 
 	case "plan":
 		m.cur().mode = "plan"
 	default:
+		// Module slash commands (module_host.go): contributed
+		// by enabled command modules, after the built-ins — a
+		// module never shadows a built-in name, and disabling
+		// or deleting the module removes the command.
+		if ok, cmd := m.runModuleCommand(name, args); ok {
+			return true, cmd
+		}
 		// Plugin slash commands (skill_commands.go): a .toml
 		// command runs here, after the built-ins — a plugin
 		// never shadows a built-in name.

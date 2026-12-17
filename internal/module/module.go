@@ -3,6 +3,7 @@ package module
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -222,7 +223,10 @@ func NewRegistry() *Registry { return &Registry{} }
 // duplicate id is a programming error (the module list is
 // compile-time) and is rejected: a broken module must never
 // silently replace a working one, and the app must never start
-// with two providers answering for the same id.
+// with two providers answering for the same id. A command module
+// is held to the same standard: command names must be usable
+// slash names (no slash, no spaces) and unique across modules,
+// so dispatch can never be ambiguous.
 func (r *Registry) Register(m Module) error {
 	if m == nil {
 		return fmt.Errorf("module: cannot register a nil module")
@@ -233,6 +237,25 @@ func (r *Registry) Register(m Module) error {
 	for _, have := range r.modules {
 		if have.ID() == m.ID() {
 			return fmt.Errorf("module: duplicate module id %q", m.ID())
+		}
+	}
+	if cm, ok := m.(CommandModule); ok {
+		seen := map[string]bool{}
+		for _, have := range r.modules {
+			if other, ok := have.(CommandModule); ok {
+				for _, cmd := range other.Commands() {
+					seen[cmd.Name] = true
+				}
+			}
+		}
+		for _, cmd := range cm.Commands() {
+			if cmd.Name == "" || strings.ContainsAny(cmd.Name, "/ \t") {
+				return fmt.Errorf("module: %q contributes an invalid command name %q", m.ID(), cmd.Name)
+			}
+			if seen[cmd.Name] {
+				return fmt.Errorf("module: duplicate command name %q", cmd.Name)
+			}
+			seen[cmd.Name] = true
 		}
 	}
 	r.modules = append(r.modules, m)
@@ -267,4 +290,40 @@ func (r *Registry) Provider(id string) (ProviderModule, bool) {
 		}
 	}
 	return nil, false
+}
+
+// Module returns the registered module with this id, whatever
+// kind it is, or false when no module has it. Toggling and
+// status work for every module, not only providers.
+func (r *Registry) Module(id string) (Module, bool) {
+	for _, m := range r.modules {
+		if m.ID() == id {
+			return m, true
+		}
+	}
+	return nil, false
+}
+
+// CommandModules returns the registered modules that contribute
+// slash commands, in registration order.
+func (r *Registry) CommandModules() []CommandModule {
+	var out []CommandModule
+	for _, m := range r.modules {
+		if cm, ok := m.(CommandModule); ok {
+			out = append(out, cm)
+		}
+	}
+	return out
+}
+
+// ServerModules returns the registered modules that run a
+// server, in registration order.
+func (r *Registry) ServerModules() []ServerModule {
+	var out []ServerModule
+	for _, m := range r.modules {
+		if sm, ok := m.(ServerModule); ok {
+			out = append(out, sm)
+		}
+	}
+	return out
 }

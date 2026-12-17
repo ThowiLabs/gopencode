@@ -64,7 +64,10 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 	case tea.MouseActionMotion:
 		return m.mouseHover(msg), nil
 	case tea.MouseActionPress:
-		return m.mousePress(msg), nil
+		// Closing a client tab (middle-click) may start the
+		// next queued remote task; its wait command rides back.
+		pressed := m.mousePress(msg)
+		return pressed, pressed.takePendingModuleCmd()
 	case tea.MouseActionRelease:
 		return m.mouseRelease(msg)
 	}
@@ -114,7 +117,7 @@ func (m Model) mouseWheel(msg tea.MouseMsg) (Model, tea.Cmd) {
 	}
 	if m.slashActive() {
 		if row := m.slashRowAt(msg.X, msg.Y); row >= 0 {
-			cmds := slashFiltered(m.slashQuery())
+			cmds := m.slashFiltered(m.slashQuery())
 			if len(cmds) > 0 {
 				if up {
 					m.slashSel = (m.slashSel - 1 + len(cmds)) % len(cmds)
@@ -245,6 +248,14 @@ func (m Model) mousePress(msg tea.MouseMsg) Model {
 			if m.dialog.kind == dialogExportResult && m.exportResultFooterHitAt(msg.X, msg.Y) {
 				m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "exportResultCopy", index: -1}
 				return m
+			}
+			// The module-command dialog's Copy link / Close
+			// buttons (module_host.go).
+			if m.dialog.kind == dialogModuleCommand {
+				if btn := m.moduleCommandDialogButtonAt(msg.X, msg.Y); btn >= 0 {
+					m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "moduleDialogButton", index: btn}
+					return m
+				}
 			}
 			if _, row := m.dialogRowAt(msg.X, msg.Y); row >= 0 {
 				m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "dialog", index: row}
@@ -391,9 +402,19 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 		// Press and release on the same tab's × closes it
 		// (closeSession, the same path as middle-click and the
 		// tab menu's Close); pressing the × and releasing
-		// elsewhere does nothing.
+		// elsewhere does nothing. Closing a client tab may
+		// start the next queued remote task.
 		if kind, i := m.tabHit(msg.X); kind == "close" && i == dn.index {
 			m.closeSession(i)
+			return m, m.takePendingModuleCmd()
+		}
+	case "moduleDialogButton":
+		if btn := m.moduleCommandDialogButtonAt(msg.X, msg.Y); btn == dn.index {
+			if btn == 0 {
+				m.moduleCommandDialogCopy()
+			} else {
+				m.closeDialog()
+			}
 		}
 	case "plus":
 		if kind, _ := m.tabHit(msg.X); kind == "plus" {
@@ -450,7 +471,7 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 		}
 	case "slash":
 		if row := m.slashRowAt(msg.X, msg.Y); row == dn.index && row >= 0 {
-			if cmds := slashFiltered(m.slashQuery()); dn.index < len(cmds) {
+			if cmds := m.slashFiltered(m.slashQuery()); dn.index < len(cmds) {
 				m.textarea.SetValue("/" + cmds[dn.index].name)
 				m.textarea.CursorEnd()
 				m.slashSel = dn.index
@@ -641,7 +662,7 @@ func (m Model) dialogHelpOKAt(x, y int) bool {
 // slashRowAt maps a screen coordinate to a "/" popup row index, or
 // -1 when outside the popup.
 func (m Model) slashRowAt(x, y int) int {
-	popup := slashPopupRows(m.promptWidth(), m.slashQuery(), m.slashSel)
+	popup := slashPopupRowsFor(m.promptWidth(), m.slashFiltered(m.slashQuery()), m.slashSel)
 	if len(popup) == 0 {
 		return -1
 	}

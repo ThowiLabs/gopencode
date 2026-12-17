@@ -184,6 +184,20 @@ at runtime in `/modules` or `settings.json`, or removed from
 source by deleting `internal/modules/commandcode/` and its import
 in `internal/modules/all.go`.
 
+Modules are not only providers: the registry (`internal/module`)
+also hosts command and server modules. A module can contribute
+slash commands (they join the `/` popup and dispatch like
+built-ins, and disappear when the module is disabled in
+`/modules` or deleted from source) and, through a host interface,
+drive the agent loop without importing the TUI: each connected
+client gets a dedicated tab, its tasks run as normal turns there
+under the `/settings` permission mode, and task execution
+serializes in a FIFO queue across clients. A running server
+module shows its state in the status strip (animated while a
+task runs or its idle countdown runs, static once idle) and in
+`/modules`, where Enter opens its status view and disabling it
+stops it.
+
 Context window (no fixed maximum): each turn resolves the
 effective window in this order — the hand-set "Ctx window" in
 the provider form, the server's running context (`GET /props`,
@@ -452,10 +466,11 @@ internal/tui/         Bubble Tea model, styles, sample messages,
                       mouse handling, sessions/tabs, agent loop,
                       tools, skills, vision, rewind
 internal/openai/      OpenAI-compatible streaming client
-internal/modules/     provider modules (CommandCode)
+internal/modules/     compiled modules (CommandCode provider)
 internal/image/       image normalization (opencode rules)
 internal/store/       session persistence (SQLite)
-internal/module/      module registry
+internal/module/      module registry + host interface for
+                      command/server modules
 internal/version/     version constants
 build.ps1 / build.sh  build, optionally embedding a per-employee
                       custom prompt (see "Custom prompt builds")

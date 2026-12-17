@@ -1,0 +1,606 @@
+package tui
+
+// Tests for the host bridge (module_host.go): a fake server
+// module contributes slash commands that appear in the popup and
+// dispatch, disabling it stops it and removes its commands, and
+// the TaskHost runs remote tasks from two clients in dedicated
+// tabs, serialized FIFO, against a fake model server. No real
+// model, key or account.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/openai"
+)
+
+// testServerModule is a fake server module: start/stop commands,
+// a status, and counters. It never opens a socket.
+type testServerModule struct {
+	mu      sync.Mutex
+	running bool
+	starts  int
+	stops   int
+}
+
+func (s *testServerModule) ID() string      { return "testserver" }
+func (s *testServerModule) Name() string    { return "Test server" }
+func (s *testServerModule) Version() string { return "0.1-test" }
+func (s *testServerModule) Commands() []module.CommandInfo {
+	return []module.CommandInfo{
+		{Name: "start-test", Description: "Start test server", TakesArgs: true},
+		{Name: "stop-test", Description: "Stop test server"},
+	}
+}
+
+func (s *testServerModule) statusLocked() module.ServerStatus {
+	if !s.running {
+		return module.ServerStatus{}
+	}
+	return module.ServerStatus{
+		Running:      true,
+		Address:      "127.0.0.1:9999",
+		URL:          "http://127.0.0.1:9999/mcp",
+		TokenURL:     "http://127.0.0.1:9999/mcp?token=test-token",
+		Clients:      2,
+		IdleAfter:    time.Minute,
+		LastActivity: time.Now(),
+	}
+}
+
+func (s *testServerModule) Start(host module.TaskHost, opts module.StartOptions) (module.ServerInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = true
+	s.starts++
+	st := s.statusLocked()
+	return module.ServerInfo{Address: st.Address, URL: st.URL, TokenURL: st.TokenURL}, nil
+}
+
+func (s *testServerModule) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		s.stops++
+	}
+	s.running = false
+	return nil
+}
+
+func (s *testServerModule) Status() module.ServerStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.statusLocked()
+}
+
+func (s *testServerModule) RunCommand(ctx context.Context, host module.TaskHost, opts module.StartOptions, name string, args []string) (module.CommandResult, error) {
+	switch name {
+	case "start-test":
+		info, err := s.Start(host, opts)
+		if err != nil {
+			return module.CommandResult{}, err
+		}
+		st := s.Status()
+		return module.CommandResult{
+			Message: "Test server running at " + info.URL,
+			Dialog: &module.CommandDialog{
+				Title:    "Test server",
+				Lines:    []string{"URL with token:", info.TokenURL},
+				CopyText: info.TokenURL,
+			},
+			Status: &st,
+		}, nil
+	case "stop-test":
+		if err := s.Stop(ctx); err != nil {
+			return module.CommandResult{}, err
+		}
+		st := s.Status()
+		return module.CommandResult{Message: "Test server stopped.", Status: &st}, nil
+	}
+	return module.CommandResult{}, fmt.Errorf("unknown command %q", name)
+}
+
+func testModelWithServerModule(t *testing.T) (Model, *testServerModule) {
+	t.Helper()
+	isolateConfigDir(t)
+	prev := pluginCommandRegistry
+	t.Cleanup(func() { pluginCommandRegistry = prev })
+	m := New(t.TempDir())
+	reg := module.NewRegistry()
+	srv := &testServerModule{}
+	if err := reg.Register(srv); err != nil {
+		t.Fatal(err)
+	}
+	m.modules = reg
+	m.disabledModules = nil
+	m.providers = nil
+	m.sessions[0].model = ""
+	m.width, m.height, m.ready = 120, 32, true
+	m.resize()
+	return m, srv
+}
+
+func TestModuleCommandAppearsDispatchesAndDisappears(t *testing.T) {
+	t.Setenv("TERM", "dumb") // copy reports failure honestly, no OSC52 in test output
+	m, srv := testModelWithServerModule(t)
+
+	// The commands are in the popup list and known to submit.
+	found := map[string]bool{}
+	for _, c := range m.slashFiltered("test") {
+		found[c.name] = true
+	}
+	if !found["start-test"] || !found["stop-test"] {
+		t.Fatalf("slashFiltered(test) = %v, want start-test and stop-test", found)
+	}
+	if !m.isKnownSlash("start-test") || !m.slashTakesArgs("start-test") {
+		t.Fatal("start-test not known / not marked as taking args")
+	}
+	// The built-in list is untouched: still ocd's 50.
+	if got := len(slashCommands); got != 50 {
+		t.Fatalf("built-in slashCommands = %d, want 50", got)
+	}
+
+	// Dispatch opens the result dialog with the copyable URL and
+	// records the server status for the strip.
+	ok, _ := m.runSlashCommandArgs("start-test", nil)
+	if !ok {
+		t.Fatal("runSlashCommandArgs(start-test) not handled")
+	}
+	if srv.starts != 1 || !srv.Status().Running {
+		t.Fatalf("server starts=%d running=%v, want 1/true", srv.starts, srv.Status().Running)
+	}
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil {
+		t.Fatalf("dialog = %v, want the module-command dialog", m.dialog.kind)
+	}
+	if !strings.Contains(m.moduleDialog.copyText, "token=test-token") {
+		t.Fatalf("dialog copy text = %q, want the token URL", m.moduleDialog.copyText)
+	}
+	if rows := m.serverStatusRows(); len(rows) != 1 || !strings.Contains(rows[0], "Test server running") {
+		t.Fatalf("server status rows = %v, want one running row", rows)
+	}
+	if strip := strings.Join(m.statusStrip(), "\n"); !strings.Contains(strip, "Test server running") {
+		t.Fatalf("status strip does not show the server:\n%s", strip)
+	}
+
+	// Enter on the focused Copy link button copies (and reports
+	// the dumb terminal honestly); the dialog stays open.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil || !m.moduleDialog.copyFailed {
+		t.Fatalf("after copy Enter: dialog=%v state=%+v, want open with copyFailed", m.dialog.kind, m.moduleDialog)
+	}
+	// Esc closes only the dialog; the server keeps running.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.dialog.kind != dialogNone {
+		t.Fatalf("dialog = %v after Esc, want closed", m.dialog.kind)
+	}
+	if !srv.Status().Running || len(m.serverStatuses) != 1 {
+		t.Fatal("Esc stopped the server, want it still running")
+	}
+
+	// /modules shows the live state; Enter opens the status view.
+	m.openDialog(dialogModules)
+	rows := m.dialogRows()
+	if len(rows) != 1 || rows[0].action != "module-status:testserver" {
+		t.Fatalf("modules rows = %+v, want the status action", rows)
+	}
+	if !strings.Contains(rows[0].detail, "running") {
+		t.Fatalf("modules detail = %q, want it to show running", rows[0].detail)
+	}
+	m.runDialogAction()
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil || !strings.Contains(m.moduleDialog.title, "status") {
+		t.Fatalf("dialog = %v, want the status view", m.dialog.kind)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// Disabling the module stops the server and removes its
+	// commands from the popup and dispatch.
+	m.setModuleDisabled("testserver", true)
+	if srv.Status().Running || srv.stops != 1 {
+		t.Fatalf("after disable: running=%v stops=%d, want stopped once", srv.Status().Running, srv.stops)
+	}
+	if m.isKnownSlash("start-test") {
+		t.Fatal("start-test still known while the module is disabled")
+	}
+	for _, c := range m.slashFiltered("test") {
+		if c.name == "start-test" || c.name == "stop-test" {
+			t.Fatalf("disabled module command %q still in the popup", c.name)
+		}
+	}
+	if ok, _ := m.runSlashCommandArgs("start-test", nil); ok {
+		t.Fatal("start-test dispatched while the module is disabled")
+	}
+	if len(m.serverStatuses) != 0 {
+		t.Fatal("server status row survived disabling the module")
+	}
+
+	// Re-enabling brings the commands back (the server stays
+	// stopped until its start command runs).
+	m.setModuleDisabled("testserver", false)
+	if !m.isKnownSlash("start-test") {
+		t.Fatal("start-test not known after re-enabling the module")
+	}
+	if srv.Status().Running {
+		t.Fatal("re-enabling restarted the server, want it stopped")
+	}
+}
+
+// blockingChatServer is a fake OpenAI-compatible model server:
+// agent turns (requests with tools) answer from the prompt, the
+// "first" prompt blocks until released, and title requests
+// (no tools) answer at once.
+type blockingChatServer struct {
+	*httptest.Server
+	release chan struct{}
+	started chan string
+	once    sync.Once
+}
+
+func newBlockingChatServer(t *testing.T) *blockingChatServer {
+	t.Helper()
+	f := &blockingChatServer{release: make(chan struct{}), started: make(chan string, 16)}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req openai.ChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		prompt := ""
+		for _, msg := range req.Messages {
+			if msg.Role == "user" {
+				prompt = msg.Content
+			}
+		}
+		answer := "answer: " + prompt
+		if len(req.Tools) == 0 {
+			answer = "Remote task"
+		} else {
+			f.started <- prompt
+			if strings.Contains(prompt, "first") {
+				select {
+				case <-f.release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", answer)
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *blockingChatServer) releaseFirst() {
+	f.once.Do(func() { close(f.release) })
+}
+
+// cmdPump simulates the Bubble Tea runtime for host tests:
+// commands run on goroutines, their messages feed back into
+// Update, and the commands Update returns run the same way.
+type cmdPump struct {
+	msgs chan tea.Msg
+}
+
+func newCmdPump() *cmdPump { return &cmdPump{msgs: make(chan tea.Msg, 256)} }
+
+func (p *cmdPump) run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				p.run(sub)
+			}
+			return
+		}
+		if msg != nil {
+			p.msgs <- msg
+		}
+	}()
+}
+
+// pumpUntil drives Update until cond holds or the deadline
+// passes. It returns the final model.
+func (p *cmdPump) pumpUntil(t *testing.T, m Model, what string, cond func(Model) bool) Model {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond(m) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		select {
+		case msg := <-p.msgs:
+			updated, cmd := m.Update(msg)
+			m = updated.(Model)
+			p.run(cmd)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return m
+}
+
+func testModelWithFakeProvider(t *testing.T, srvURL string) Model {
+	t.Helper()
+	isolateConfigDir(t)
+	prev := pluginCommandRegistry
+	t.Cleanup(func() { pluginCommandRegistry = prev })
+	m := New(t.TempDir())
+	m.providers = []customProvider{{
+		ID: "acme", Name: "Acme", BaseURL: srvURL + "/v1",
+		Models: []string{"acme-1"}, ModelCtx: map[string]int{"acme-1": 32768},
+	}}
+	m.sessions[0].model = "acme/acme-1"
+	m.width, m.height, m.ready = 120, 32, true
+	m.resize()
+	return m
+}
+
+func TestModuleHostMultiClientFIFO(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithFakeProvider(t, fake.URL)
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query"}
+	clientB := module.ClientInfo{ID: "client-b", Name: "Claude Code", AuthMethod: "token-header"}
+
+	// Both clients connect: each gets a dedicated tab, focus
+	// stays on the local session.
+	type ensureResult struct {
+		info module.SessionInfo
+		err  error
+	}
+	ensureCh := make(chan ensureResult, 2)
+	go func() {
+		info, err := host.EnsureClient(context.Background(), clientA)
+		ensureCh <- ensureResult{info, err}
+	}()
+	go func() {
+		info, err := host.EnsureClient(context.Background(), clientB)
+		ensureCh <- ensureResult{info, err}
+	}()
+	ensured := map[string]module.SessionInfo{}
+	m = pump.pumpUntil(t, m, "both clients ensured", func(m Model) bool {
+		for len(ensureCh) > 0 {
+			res := <-ensureCh
+			if res.err != nil {
+				t.Fatalf("EnsureClient: %v", res.err)
+			}
+			ensured[res.info.ClientID] = res.info
+		}
+		return len(ensured) == 2
+	})
+	if ensured["client-a"].ID == ensured["client-b"].ID {
+		t.Fatal("both clients share one session, want dedicated tabs")
+	}
+	if m.active != 0 {
+		t.Fatalf("active tab = %d, want focus unmoved (0)", m.active)
+	}
+	if len(m.sessions) != 3 {
+		t.Fatalf("sessions = %d, want local + 2 client tabs", len(m.sessions))
+	}
+
+	// A starts a blocking task; B's task queues behind it (no
+	// busy error), in B's own tab.
+	type startResult struct {
+		handle module.TaskHandle
+		err    error
+	}
+	startCh := make(chan startResult, 2)
+	go func() {
+		h, err := host.StartTask(context.Background(), module.TaskRequest{Client: clientA, Prompt: "first task"})
+		startCh <- startResult{h, err}
+	}()
+	var handleA module.TaskHandle
+	m = pump.pumpUntil(t, m, "task A accepted", func(m Model) bool {
+		select {
+		case res := <-startCh:
+			if res.err != nil {
+				t.Fatalf("StartTask A: %v", res.err)
+			}
+			handleA = res.handle
+			return true
+		default:
+			return false
+		}
+	})
+	if handleA.State != module.TaskRunning {
+		t.Fatalf("task A state = %q, want running", handleA.State)
+	}
+	if handleA.SessionID != ensured["client-a"].ID {
+		t.Fatalf("task A session = %q, want client A's tab %q", handleA.SessionID, ensured["client-a"].ID)
+	}
+	go func() {
+		h, err := host.StartTask(context.Background(), module.TaskRequest{Client: clientB, Prompt: "second task"})
+		startCh <- startResult{h, err}
+	}()
+	var handleB module.TaskHandle
+	m = pump.pumpUntil(t, m, "task B accepted", func(m Model) bool {
+		select {
+		case res := <-startCh:
+			if res.err != nil {
+				t.Fatalf("StartTask B: %v", res.err)
+			}
+			handleB = res.handle
+			return true
+		default:
+			return false
+		}
+	})
+	if handleB.State != module.TaskQueued {
+		t.Fatalf("task B state = %q, want queued behind A", handleB.State)
+	}
+	if st, ok := host.TaskStatus(handleB.ID); !ok || st.QueuePosition != 1 {
+		t.Fatalf("task B status = %+v, want queue position 1", st)
+	}
+	if handleA.ID == handleB.ID || len(handleA.ID) < 32 {
+		t.Fatalf("task ids %q / %q, want distinct high-entropy ids", handleA.ID, handleB.ID)
+	}
+
+	// A foreign session id is refused: B cannot run in A's tab.
+	foreignCh := make(chan error, 1)
+	go func() {
+		_, err := host.StartTask(context.Background(), module.TaskRequest{
+			Client: clientB, Prompt: "hijack", SessionID: ensured["client-a"].ID,
+		})
+		foreignCh <- err
+	}()
+	m = pump.pumpUntil(t, m, "foreign session refused", func(m Model) bool {
+		select {
+		case err := <-foreignCh:
+			if err == nil {
+				t.Fatal("StartTask into another client's session succeeded, want refusal")
+			}
+			return true
+		default:
+			return false
+		}
+	})
+
+	// Release A: both complete, in FIFO order, each in its tab.
+	fake.releaseFirst()
+	m = pump.pumpUntil(t, m, "both tasks done", func(m Model) bool {
+		a, _ := host.TaskStatus(handleA.ID)
+		b, _ := host.TaskStatus(handleB.ID)
+		return a.Terminal() && b.Terminal()
+	})
+	a, _ := host.TaskStatus(handleA.ID)
+	b, _ := host.TaskStatus(handleB.ID)
+	if a.State != module.TaskDone || !strings.Contains(a.Result, "answer: first task") {
+		t.Fatalf("task A = %+v, want done with its answer", a)
+	}
+	if b.State != module.TaskDone || !strings.Contains(b.Result, "answer: second task") {
+		t.Fatalf("task B = %+v, want done with its answer", b)
+	}
+	if b.FinishedAt.Before(a.FinishedAt) {
+		t.Fatal("task B finished before A, want FIFO order")
+	}
+	// Each tab holds its own transcript; the local tab is clean
+	// and still active.
+	for _, tc := range []struct{ sessionID, prompt string }{
+		{ensured["client-a"].ID, "first task"},
+		{ensured["client-b"].ID, "second task"},
+	} {
+		s := m.sessionByID(tc.sessionID)
+		if s == nil {
+			t.Fatalf("session %q gone", tc.sessionID)
+		}
+		joined := ""
+		for _, msg := range s.messages {
+			joined += msg.Role + ":" + msg.Body + "\n"
+		}
+		if !strings.Contains(joined, "user:"+tc.prompt) || !strings.Contains(joined, "answer: "+tc.prompt) {
+			t.Fatalf("tab %q transcript missing its turn:\n%s", tc.sessionID, joined)
+		}
+	}
+	if m.active != 0 || len(m.sessions[0].messages) != 0 {
+		t.Fatal("local tab was disturbed by remote tasks")
+	}
+	// list_sessions / status reflect both clients.
+	sessions := m.listSessionInfos()
+	clients := map[string]bool{}
+	for _, info := range sessions {
+		if info.ClientID != "" {
+			clients[info.ClientID] = true
+		}
+	}
+	if !clients["client-a"] || !clients["client-b"] {
+		t.Fatalf("listSessionInfos clients = %v, want both", clients)
+	}
+}
+
+func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithFakeProvider(t, fake.URL)
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT"}
+	clientB := module.ClientInfo{ID: "client-b", Name: "Claude"}
+
+	start := func(client module.ClientInfo, prompt string) module.TaskHandle {
+		ch := make(chan module.TaskHandle, 1)
+		go func() {
+			h, err := host.StartTask(context.Background(), module.TaskRequest{Client: client, Prompt: prompt})
+			if err != nil {
+				t.Errorf("StartTask %q: %v", prompt, err)
+			}
+			ch <- h
+		}()
+		var handle module.TaskHandle
+		m = pump.pumpUntil(t, m, "task accepted", func(m Model) bool {
+			select {
+			case handle = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		return handle
+	}
+	handleA := start(clientA, "first task")
+	handleB := start(clientB, "second task")
+
+	// Cancel the queued task: it never reaches the transcript.
+	cancelCh := make(chan module.TaskStatus, 1)
+	go func() {
+		st, ok, err := host.CancelTask(context.Background(), handleB.ID)
+		if err != nil || !ok {
+			t.Errorf("CancelTask queued: ok=%v err=%v", ok, err)
+		}
+		cancelCh <- st
+	}()
+	m = pump.pumpUntil(t, m, "queued task cancelled", func(m Model) bool {
+		select {
+		case st := <-cancelCh:
+			if st.State != module.TaskCancelled {
+				t.Fatalf("cancelled queued task state = %q", st.State)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	if s := m.sessionByID(handleB.SessionID); s != nil && len(s.messages) != 0 {
+		t.Fatalf("cancelled queued task left transcript messages: %+v", s.messages)
+	}
+
+	// Cancel the running task: its turn stops, the tab settles.
+	go func() {
+		st, ok, err := host.CancelTask(context.Background(), handleA.ID)
+		if err != nil || !ok {
+			t.Errorf("CancelTask running: ok=%v err=%v", ok, err)
+		}
+		cancelCh <- st
+	}()
+	m = pump.pumpUntil(t, m, "running task cancelled", func(m Model) bool {
+		select {
+		case st := <-cancelCh:
+			if st.State != module.TaskCancelled {
+				t.Fatalf("cancelled running task state = %q", st.State)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	if s := m.sessionByID(handleA.SessionID); s == nil || s.running {
+		t.Fatal("client A tab still running after cancel")
+	}
+	fake.releaseFirst()
+}

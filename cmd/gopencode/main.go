@@ -195,6 +195,9 @@ func main() {
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	finalModel, err := p.Run()
 	if fm, ok := finalModel.(tui.Model); ok {
+		// Stop server modules (and their remote tasks) on every
+		// quit path, then persist the open tabs.
+		fm.CloseModules()
 		fm.SaveSessions()
 	}
 	if err != nil {

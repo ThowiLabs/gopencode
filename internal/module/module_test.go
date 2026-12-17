@@ -1,6 +1,7 @@
 package module_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
@@ -81,3 +82,67 @@ type emptyIDModule struct{}
 func (emptyIDModule) ID() string      { return "" }
 func (emptyIDModule) Name() string    { return "Empty" }
 func (emptyIDModule) Version() string { return "0" }
+
+// stubServer is a command+server module: the non-provider shape
+// the host interface exists for. It opens no socket.
+type stubServer struct{ id, command string }
+
+func (s stubServer) ID() string      { return s.id }
+func (s stubServer) Name() string    { return "Stub Server" }
+func (s stubServer) Version() string { return "0.1-test" }
+func (s stubServer) Commands() []module.CommandInfo {
+	return []module.CommandInfo{{Name: s.command, Description: "Start the stub"}}
+}
+func (s stubServer) RunCommand(ctx context.Context, host module.TaskHost, opts module.StartOptions, name string, args []string) (module.CommandResult, error) {
+	return module.CommandResult{Message: "stub"}, nil
+}
+func (s stubServer) Start(host module.TaskHost, opts module.StartOptions) (module.ServerInfo, error) {
+	return module.ServerInfo{}, nil
+}
+func (s stubServer) Stop(ctx context.Context) error { return nil }
+func (s stubServer) Status() module.ServerStatus    { return module.ServerStatus{} }
+
+func TestRegistryCommandAndServerModules(t *testing.T) {
+	reg := module.NewRegistry()
+	if err := reg.Register(stubProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(stubServer{id: "srv", command: "start-srv"}); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := reg.Module("srv"); !ok || m.Name() != "Stub Server" {
+		t.Fatalf("Module(srv) = %v, %v", m, ok)
+	}
+	if _, ok := reg.Module("missing"); ok {
+		t.Fatal("Module(missing) found, want not found")
+	}
+	if got := reg.CommandModules(); len(got) != 1 || got[0].ID() != "srv" {
+		t.Fatalf("CommandModules() = %v, want only srv", got)
+	}
+	if got := reg.ServerModules(); len(got) != 1 || got[0].ID() != "srv" {
+		t.Fatalf("ServerModules() = %v, want only srv", got)
+	}
+	// Providers still list only provider modules: a server module
+	// never becomes a model provider.
+	if got := reg.Providers(); len(got) != 1 || got[0].ID() != "stub" {
+		t.Fatalf("Providers() = %v, want only stub", got)
+	}
+}
+
+func TestRegistryRejectsBadCommands(t *testing.T) {
+	reg := module.NewRegistry()
+	for _, cmd := range []string{"", "/start", "two words", "tab\tname"} {
+		if err := reg.Register(stubServer{id: "bad", command: cmd}); err == nil {
+			t.Errorf("Register command %q accepted, want an error", cmd)
+		}
+	}
+	if err := reg.Register(stubServer{id: "one", command: "start-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(stubServer{id: "two", command: "start-x"}); err == nil {
+		t.Fatal("Register duplicate command accepted, want an error")
+	}
+	if got := len(reg.All()); got != 1 {
+		t.Fatalf("All() = %d after rejected registers, want 1", got)
+	}
+}

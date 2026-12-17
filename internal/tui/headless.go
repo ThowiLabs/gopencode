@@ -27,8 +27,11 @@ import (
 // clientForProvider, newRealToolExecutor, persistSession): the
 // only difference from the TUI is the event sink — JSONL events
 // or streamed text on stderr instead of the Bubble Tea model —
-// and the permission gate, which is closed from the start because
-// no one can answer a prompt without a terminal.
+// and the gates that wait on the user: the permission gate is
+// closed from the start because no one can answer a prompt
+// without a terminal, and the executor is marked headless so a
+// question tool call fails at once with feedback (proceed
+// without asking) instead of blocking on its gate.
 //
 // Exit codes: 0 the turn ended with a final answer, 1 the turn
 // failed, was interrupted or timed out, 2 a usage error or an
@@ -95,7 +98,10 @@ Exit codes:
 Headless runs need permissionsMode "full access": a permission
 prompt cannot be answered without a terminal, so any other mode
 fails fast instead of hanging. Set it in /settings or in
-settings.json ("permissionsMode": "full access").
+settings.json ("permissionsMode": "full access"). A question
+tool call cannot be answered either: it fails at once with
+feedback telling the model to proceed without asking, and the
+turn continues.
 `
 
 // errRunHelp is the parseRunArgs signal for --help (and -h): the
@@ -391,6 +397,12 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	gate.close()
 	ask := makePolicyAsk(permFull, m.cwd, gate, s.id, loadPermissionRuleset())
 	exec := newRealToolExecutor(m.cwd, ask)
+	// No interactive user either: a question tool call fails
+	// at once with feedback the model can act on (proceed
+	// without asking) instead of blocking on the question
+	// gate, which has no consumer without the TUI. Task
+	// subagents inherit the mark.
+	exec.headless = true
 	exec.setClient(client, reqModel)
 	exec.setContextWindow(window)
 	exec.setSession(s.id)

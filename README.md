@@ -304,8 +304,11 @@ directory, so the session is scoped to it like the TUI.
 Headless runs need `permissionsMode` set to `"full access"` in
 `settings.json` (or `/settings`): a permission prompt cannot be
 answered without a TUI, so anything else fails fast instead of
-hanging. The session is persisted like the TUI's, so an abrupt
-stop does not lose the chat.
+hanging. A `question` tool call cannot be answered either: it
+fails at once with feedback telling the model to proceed
+without asking, and the turn continues. The session is
+persisted like the TUI's, so an abrupt stop does not lose the
+chat.
 
 With `--format json`, stdout is JSONL, one event per line, the
 last line always the `result` event: `text` (a text delta),

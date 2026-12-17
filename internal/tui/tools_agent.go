@@ -29,7 +29,9 @@ package tui
 // questionGate, modelled on the permissionGate: the handler
 // blocks on it, a tea.Cmd waits for the ask, Update opens the
 // form, and the user's choice comes back on the ask's reply
-// channel.
+// channel. A headless turn (gopencode run) has no form to open,
+// so its executor is marked headless and the handler fails the
+// call at once with feedback instead of blocking.
 //
 // todowrite (opencode "todo" + todowrite.txt): keeps the session's
 // todo list. It renders in the transcript as a "# Todos" block
@@ -396,6 +398,10 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 		return "", fmt.Errorf("task: no provider client is configured for this turn, so the subagent has no model to run on")
 	}
 	sub := newRealToolExecutor(e.workdir, e.ask)
+	// A subagent of a headless turn is headless too: its
+	// question call gets the same immediate feedback instead
+	// of hanging the run (handleQuestion).
+	sub.headless = e.headless
 	setExecutorSubagentDepth(sub, executorSubagentDepth(e)+1)
 	defer clearExecutorSubagentDepth(sub)
 	// A subagent changes files in the same project, so its
@@ -503,6 +509,15 @@ func (g *questionGate) close() {
 // errQuestionGateClosed is the ask error when the turn ended while
 // a question was waiting for the user.
 var errQuestionGateClosed = fmt.Errorf("question closed (turn ended)")
+
+// errQuestionHeadless is the question error in a headless
+// `gopencode run` turn: there is no interactive user to answer,
+// so the call fails at once — opencode's cancel-with-message for
+// a non-interactive client — and the loop feeds it back to the
+// model as a tool error, so the turn continues without asking
+// instead of hanging on a gate nobody consumes until the run
+// timeout.
+var errQuestionHeadless = fmt.Errorf("question: no interactive user is available in headless mode; proceed without asking")
 
 // ask sends one question and blocks until the user answers, the
 // turn's context is cancelled, or the gate closes. A closed gate
@@ -703,8 +718,14 @@ func formatQuestionAnswers(questions []questionInput, answers []string) string {
 // but its interactive sessions auto-allow it; gating the question
 // behind a permission panel would ask permission to ask). A
 // dismissed question ends the tool with an error, like opencode's
-// CancelledError, so the model sees the refusal and can react.
+// CancelledError, so the model sees the refusal and can react. A
+// headless turn (gopencode run) has no user at all: the call
+// fails at once with errQuestionHeadless, before any gate exists,
+// so it can never block the run.
 func handleQuestion(e *realToolExecutor, ctx context.Context, args json.RawMessage) (string, error) {
+	if e.headless {
+		return "", errQuestionHeadless
+	}
 	var in struct {
 		Questions []questionInput `json:"questions"`
 	}

@@ -113,9 +113,11 @@ que la sesión queda bajo su ámbito como en la TUI.
 Las ejecuciones sin TUI necesitan `permissionsMode` en
 `"full access"` en `settings.json` (o en `/settings`): un
 permiso no se puede contestar sin TUI, así que cualquier otro
-valor falla rápido en vez de quedarse esperando. La sesión se
-guarda como en la TUI, así que una parada abrupta no pierde el
-chat.
+valor falla rápido en vez de quedarse esperando. Una llamada a
+la herramienta `question` tampoco se puede contestar: falla al
+instante con un mensaje que le dice al modelo que siga sin
+preguntar, y el turno continúa. La sesión se guarda como en la
+TUI, así que una parada abrupta no pierde el chat.
 
 Con `--format json`, stdout es JSONL, un evento por línea, y la
 última línea siempre es el evento `result`: `text` (un fragmento

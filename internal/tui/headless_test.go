@@ -370,6 +370,50 @@ func TestRunHeadlessJSONToolCall(t *testing.T) {
 	}
 }
 
+// TestRunHeadlessQuestionFailsFast: the model calls question in
+// a headless run. There is no user to answer, so the call fails
+// at once with proceed-without-asking feedback, the model
+// continues, and the run exits 0 — it must not hang on the
+// question gate until the run timeout.
+func TestRunHeadlessQuestionFailsFast(t *testing.T) {
+	srv := newFakeChatServer(t,
+		[]string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_q","function":{"name":"question","arguments":"{\"questions\":[{\"question\":\"Which features?\",\"header\":\"Features\",\"multiple\":true,\"options\":[{\"label\":\"Dark mode\"},{\"label\":\"Export to PDF\"}]}]}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		},
+		[]string{
+			`data: {"choices":[{"delta":{"content":"Proceeding without asking."}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		},
+	)
+	_, workdir := seedHeadlessHome(t, srv.URL, "full access")
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := RunHeadless([]string{"--dir", workdir, "--format", "json", "--timeout", "30s", "ask me which features"}, &stdout, &stderr)
+	elapsed := time.Since(start)
+	if code != 0 {
+		t.Fatalf("RunHeadless = %d, stderr = %q, want 0", code, stderr.String())
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("headless question run took %v, want it to fail fast, not hang", elapsed)
+	}
+	events := parseJSONL(t, stdout.Bytes())
+	var result map[string]any
+	for _, ev := range events {
+		if ev["type"] == "tool_result" && ev["name"] == "question" {
+			result = ev
+		}
+	}
+	if result == nil || !strings.Contains(result["result"].(string),
+		"question: no interactive user is available in headless mode; proceed without asking") {
+		t.Errorf("question tool_result event = %v, want the proceed-without-asking feedback", result)
+	}
+	last := events[len(events)-1]
+	if last["type"] != "result" || last["success"] != true || last["answer"] != "Proceeding without asking." {
+		t.Errorf("last event = %v, want the successful result with the answer", last)
+	}
+}
+
 func TestRunHeadlessBareModelAndProvider(t *testing.T) {
 	srv := newFakeChatServer(t, []string{
 		`data: {"choices":[{"delta":{"content":"hi"}}]}`,

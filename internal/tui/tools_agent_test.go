@@ -348,6 +348,100 @@ func TestQuestionValidation(t *testing.T) {
 	}
 }
 
+// TestQuestionHeadlessFailsFast: a headless executor (gopencode
+// run) has no user to answer, so a question call fails at once
+// with the proceed-without-asking feedback instead of blocking
+// on the gate — and no gate is even created for the session.
+func TestQuestionHeadlessFailsFast(t *testing.T) {
+	exec := newRealToolExecutor(t.TempDir(), nil)
+	exec.setSession("sess-q-headless")
+	exec.headless = true
+	done := make(chan error, 1)
+	go func() {
+		_, err := exec.Execute(context.Background(), openai.ToolCall{
+			Function: openai.FunctionCall{
+				Name:      "question",
+				Arguments: `{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}`,
+			},
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "question: no interactive user is available in headless mode; proceed without asking" {
+			t.Errorf("headless question = %v, want the proceed-without-asking error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("headless question blocked instead of failing fast")
+	}
+	if gate := questionGateGet("sess-q-headless"); gate != nil {
+		t.Errorf("headless question created a gate (%v), want none", gate)
+	}
+}
+
+// TestTaskSubagentQuestionHeadlessFailsFast: a task subagent of
+// a headless turn inherits the headless mark, so its question
+// call gets the same immediate feedback (fed back as a tool
+// error) and the subagent finishes instead of hanging the run.
+func TestTaskSubagentQuestionHeadlessFailsFast(t *testing.T) {
+	srv := newFakeChatServer(t,
+		[]string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_q","function":{"name":"question","arguments":"{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"A\"}]}]}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		},
+		[]string{
+			`data: {"choices":[{"delta":{"content":"Proceeding without asking."}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		},
+	)
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := newRealToolExecutor(t.TempDir(), nil)
+	exec.setClient(client, "auto")
+	exec.setSession("sess-task-headless")
+	exec.headless = true
+	type outcome struct {
+		result ToolResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := exec.Execute(context.Background(), openai.ToolCall{
+			Function: openai.FunctionCall{
+				Name:      "task",
+				Arguments: `{"description":"ask then proceed","prompt":"Ask the user which option, then proceed."}`,
+			},
+		})
+		done <- outcome{result, err}
+	}()
+	var out outcome
+	select {
+	case out = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("headless subagent question blocked instead of failing fast")
+	}
+	if out.err != nil {
+		t.Fatalf("task Execute = error: %v", out.err)
+	}
+	if !strings.Contains(out.result.Text, `state="completed"`) ||
+		!strings.Contains(out.result.Text, "Proceeding without asking.") {
+		t.Errorf("task result = %q, want a completed report carrying the subagent's final answer", out.result.Text)
+	}
+	// The subagent saw the feedback as its question tool result.
+	reqs := srv.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("server saw %d requests, want 2 (subagent question round + final)", len(reqs))
+	}
+	var toolMsg string
+	for _, msg := range reqs[1].Messages {
+		if msg.Role == "tool" {
+			toolMsg = msg.Content
+		}
+	}
+	if want := "error: question: no interactive user is available in headless mode; proceed without asking"; toolMsg != want {
+		t.Errorf("subagent question tool result = %q, want %q", toolMsg, want)
+	}
+}
+
 // TestQuestionModelWiring drives the TUI side: Update opens the
 // form for a questionAskMsg, the user picks option 2, and the
 // answer comes back on the ask's reply channel (deliverQuestionOutcome).

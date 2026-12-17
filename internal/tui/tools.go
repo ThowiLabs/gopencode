@@ -825,6 +825,14 @@ type realToolExecutor struct {
 	// compaction to the same window.
 	contextWindow int
 	session       string // session id of the turn (for per-session tools like todowrite)
+	// headless marks a `gopencode run` turn: no terminal and
+	// no user to answer, so a tool that waits on the TUI (the
+	// question gate) fails at once with feedback the model can
+	// act on instead of blocking on a gate nobody consumes
+	// (tools_agent.go). Task subagents inherit it, so a
+	// subagent's question fails the same way. The TUI never
+	// sets it.
+	headless bool
 	// rewind is the running turn's checkpoint tracker (rewind.go);
 	// nil when the turn does not snapshot (tests, stage-1 echo).
 	// Task subagents inherit the parent's tracker (tools_agent.go).

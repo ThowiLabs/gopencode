@@ -217,8 +217,12 @@ type Model struct {
 	// serverStatuses is each running server module's last
 	// reported status, for the status strip row. A stopped
 	// server has no entry. serverTickArmed/Gen keep exactly
-	// one 1 s idle-countdown tick in flight.
+	// one 1 s idle-countdown tick in flight. moduleStrips is
+	// each non-server module's strip summary row (the tunnels
+	// module's up tunnels, host only), keyed by module id;
+	// no entry, no row.
 	serverStatuses  map[string]module.ServerStatus
+	moduleStrips    map[string]string
 	serverTickArmed bool
 	serverTickGen   int
 	// pendingModuleCmds are commands produced on paths that

@@ -242,9 +242,10 @@ Muse, Claude Code) le encarguen tareas:
 El módulo Tunnels expone un puerto local con una URL pública
 temporal de Gradio, para revisar un proyecto/dev server desde
 el navegador en cualquier parte. Son comandos slash del
-usuario: el modelo no puede teclearlos ni hay herramienta del
-agente para túneles; si el usuario quiere uno, dile el comando
-exacto y que lo ejecute él.
+usuario: el modelo local no puede teclearlos ni hay
+herramienta del agente para túneles; si el usuario quiere uno,
+dile el comando exacto y que lo ejecute él. Un cliente MCP
+conectado sí tiene herramientas de túneles (abajo).
 
 - `/tunnel-start <port> [label]` expone `127.0.0.1:<port>` en
   `https://<random>.gradio.live` y abre el diálogo `/tunnels`.
@@ -266,9 +267,24 @@ exacto y que lo ejecute él.
   en `/modules` o salir para todos los túneles pero conserva
   las configs, que tras relanzar se ven apagadas en `/tunnels`
   y se re-levantan con Enter. Nada se re-levanta solo.
-- Todavía no hay herramientas MCP de túneles (`tunnel_start`
-  y compañía son una fase posterior): un cliente MCP conectado
-  no puede crear túneles todavía; no se lo prometas.
+- Herramientas MCP (en el servidor MCP propio, si el módulo
+  Tunnels está activado): `tunnel_start {port, label?}`
+  devuelve el registro (`id`, `label`, `local_port`,
+  `public_url`, `status` `starting`/`up`/`unknown`/`not
+  running`, `created_at`, `uptime_s`, `started_by`; la URL
+  llega cuando el túnel sube, se consulta con
+  `tunnel_status {id}`), `tunnel_list` y `tunnel_stop {id}`.
+  Son compartidos: cualquier cliente conectado puede listar,
+  parar o revisar cualquier túnel; un id desconocido o ya
+  parado es `unknown tunnel`. Máximo 8 a la vez; arrancar un
+  puerto ya tuneleado devuelve el túnel existente; el puerto
+  del propio servidor MCP se rechaza. Cada arranque/parada
+  deja un rastro verde nombrando al cliente (o `user`), y la
+  tira resume los túneles arriba solo con el host, nunca la
+  URL completa. `/stop-mcp` y rotar el token NO paran los
+  túneles de proyecto. Todavía no hay health checks: el
+  estado sale solo del cliente del túnel, sin última
+  comprobación ni latencia.
 
 ## Advertencias
 

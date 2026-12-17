@@ -234,6 +234,13 @@ type moduleHostState struct {
 
 	mu    sync.Mutex
 	tasks map[string]*moduleTaskRecord
+	// disabled mirrors Model.disabledModules for off-loop
+	// readers (a serving module asking the host for module
+	// tools on its HTTP goroutine): the update loop syncs it
+	// on every taskHost() hand-out and on every toggle, and
+	// readers take mu. Model.disabledModules stays the
+	// loop's own copy.
+	disabled map[string]bool
 
 	queue    []string // task ids, FIFO; head may wait on a local turn
 	activeID string   // the running remote task, "" when none
@@ -292,13 +299,137 @@ func (m *Model) ensureModuleHost() *moduleHostState {
 	return m.moduleHost
 }
 
+// syncDisabledModules mirrors the loop's disabled set into
+// the shared host state for off-loop readers. Called on the
+// update loop only (taskHost hand-out, /modules toggle).
+func (m *Model) syncDisabledModules() {
+	state := m.ensureModuleHost()
+	state.mu.Lock()
+	state.disabled = make(map[string]bool, len(m.disabledModules))
+	for id, off := range m.disabledModules {
+		if off {
+			state.disabled[id] = true
+		}
+	}
+	state.mu.Unlock()
+}
+
 // moduleTaskHost is the module.TaskHost handed to server modules.
+// modules is the registry (immutable after startup) and cwd the
+// working directory at hand-out, both captured so the host can
+// collect and dispatch module tools from a serving module's
+// goroutine without touching Model state; everything session-
+// shaped still marshals onto the update loop.
 type moduleTaskHost struct {
-	state *moduleHostState
+	state   *moduleHostState
+	modules *module.Registry
+	cwd     string
 }
 
 func (m *Model) taskHost() module.TaskHost {
-	return moduleTaskHost{state: m.ensureModuleHost()}
+	m.syncDisabledModules()
+	return moduleTaskHost{state: m.ensureModuleHost(), modules: m.modules, cwd: m.cwd}
+}
+
+func (h moduleTaskHost) moduleDisabled(id string) bool {
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	return h.state.disabled[id]
+}
+
+// moduleListenPorts are the loopback ports enabled server
+// modules other than excludeID are listening on right now,
+// from their Status snapshots (mutex reads, safe off-loop).
+// A module that forwards a local port publicly must refuse
+// these (StartOptions.ModuleListenPorts).
+func (h moduleTaskHost) moduleListenPorts(excludeID string) []int {
+	if h.modules == nil {
+		return nil
+	}
+	var ports []int
+	for _, sm := range h.modules.ServerModules() {
+		if sm.ID() == excludeID || h.moduleDisabled(sm.ID()) {
+			continue
+		}
+		st := sm.Status()
+		if !st.Running {
+			continue
+		}
+		if port := listenPortOf(st.Address); port > 0 {
+			ports = append(ports, port)
+		}
+	}
+	return ports
+}
+
+// listenPortOf extracts the port from a "127.0.0.1:8765"
+// listen address (0 when unparseable).
+func listenPortOf(address string) int {
+	i := strings.LastIndexByte(address, ':')
+	if i < 0 {
+		return 0
+	}
+	port := 0
+	for _, r := range address[i+1:] {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		port = port*10 + int(r-'0')
+	}
+	if port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+// startOptions builds the host facts for one module dispatch:
+// config dir, working directory, version, and the ports other
+// modules listen on (the deny list for a forwarding module).
+func (h moduleTaskHost) startOptions(excludeID string) module.StartOptions {
+	return module.StartOptions{
+		ConfigDir:         configDir(),
+		WorkingDir:        h.cwd,
+		AppVersion:        version.Version,
+		ModuleListenPorts: h.moduleListenPorts(excludeID),
+	}
+}
+
+// ModuleTools collects the tool definitions of enabled tool-
+// provider modules, in registration order. Safe off-loop: the
+// registry is immutable and the disabled set is the synced
+// mirror.
+func (h moduleTaskHost) ModuleTools() []module.ModuleToolDef {
+	if h.modules == nil {
+		return nil
+	}
+	var out []module.ModuleToolDef
+	for _, tp := range h.modules.ToolProviders() {
+		if h.moduleDisabled(tp.ID()) {
+			continue
+		}
+		out = append(out, tp.Tools()...)
+	}
+	return out
+}
+
+// CallModuleTool dispatches one module-tool call to its enabled
+// owner, on the caller's goroutine. The owner gets this host
+// (Activity traces, never loop-waiting calls) and fresh
+// StartOptions naming the ports other modules listen on.
+func (h moduleTaskHost) CallModuleTool(ctx context.Context, req module.ModuleToolRequest) (module.ModuleToolResult, error) {
+	if h.modules != nil {
+		for _, tp := range h.modules.ToolProviders() {
+			if h.moduleDisabled(tp.ID()) {
+				continue
+			}
+			for _, def := range tp.Tools() {
+				if def.Name == req.Name {
+					return tp.CallTool(ctx, h, h.startOptions(tp.ID()), req)
+				}
+			}
+		}
+	}
+	return module.ModuleToolResult{}, fmt.Errorf("unknown tool: %s", req.Name)
 }
 
 // moduleHostRequest is one host call marshalled onto the update
@@ -633,6 +764,26 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 // open.
 func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	m.applyServerStatus(ev.ModuleID, ev.Status)
+	if ev.Strip != nil {
+		m.applyModuleStrip(ev.ModuleID, *ev.Strip)
+	}
+	if ev.Trace != "" && len(m.sessions) > 0 {
+		// The green trace row: a module action the user must
+		// see (a tunnel started/stopped, by a client or by
+		// the user) lands in the active tab, naming its
+		// actor, and persists with that session.
+		actor := sanitizeClientName(ev.TraceActor.Name)
+		if actor == "" {
+			actor = "user"
+		}
+		m.append(Message{
+			Role:         "system",
+			Body:         ev.Trace,
+			OriginClient: actor,
+			OriginKind:   sanitizeClientName(ev.TraceActor.Kind),
+		})
+		m.persistSession(m.cur())
+	}
 	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID {
 		m.openModuleCommandDialog(ev.ModuleID, *ev.Dialog)
 	}
@@ -641,6 +792,22 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	}
 	m.resize()
 	return tea.Batch(waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
+}
+
+// applyModuleStrip records (or clears, on "") one module's
+// strip summary row.
+func (m *Model) applyModuleStrip(id, strip string) {
+	if id == "" {
+		return
+	}
+	if strip == "" {
+		delete(m.moduleStrips, id)
+		return
+	}
+	if m.moduleStrips == nil {
+		m.moduleStrips = map[string]string{}
+	}
+	m.moduleStrips[id] = strip
 }
 
 // applyServerStatus records a server module's status for the
@@ -1016,18 +1183,21 @@ func (m *Model) appendCancelTrace(s *Session, st module.TaskStatus, queued bool)
 	m.markClientActivity(s)
 }
 
-// serverStatusRows is the status strip's server row(s): one per
-// running server module. While a task runs or the idle countdown
-// runs the row carries the spinner; once idle it is static text
-// and no tick is armed. While clients act, the row names the
-// client and its current action ("MCP server · ChatGPT ·
-// Running shell… · <host>", queued actions included) instead of
-// a generic task count. Full access is declared permanently
-// ("MCP server · FULL ACCESS · …"), in activity and in idle
-// alike: anyone with the URL has it, and it is never a silent
-// state. The token URL is never shown here.
+// serverStatusRows is the status strip's module row(s): one per
+// running server module, then one summary row per module with
+// live non-server state (the tunnels module's up tunnels —
+// label and public host only, never the full URL). While a task
+// runs or the idle countdown runs the server row carries the
+// spinner; once idle it is static text and no tick is armed.
+// While clients act, the row names the client and its current
+// action ("MCP server · ChatGPT · Running shell… · <host>",
+// queued actions included) instead of a generic task count.
+// Full access is declared permanently ("MCP server · FULL
+// ACCESS · …"), in activity and in idle alike: anyone with the
+// URL has it, and it is never a silent state. The token URL is
+// never shown here.
 func (m Model) serverStatusRows() []string {
-	if len(m.serverStatuses) == 0 {
+	if len(m.serverStatuses) == 0 && len(m.moduleStrips) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(m.serverStatuses))
@@ -1092,6 +1262,21 @@ func (m Model) serverStatusRows() []string {
 		} else {
 			rows = append(rows, "  "+accentText(m.spinnerGlyph())+" "+baseText(truncateWidth(text, maxInt(0, m.width-4))))
 		}
+	}
+	// Module strip summaries (tunnels up): static text, green
+	// dot, no tick — the summary changes only on a transition
+	// the module reports.
+	stripIDs := make([]string, 0, len(m.moduleStrips))
+	for id := range m.moduleStrips {
+		stripIDs = append(stripIDs, id)
+	}
+	sort.Strings(stripIDs)
+	for _, id := range stripIDs {
+		text := m.moduleStrips[id]
+		if text == "" {
+			continue
+		}
+		rows = append(rows, "  "+successText("●")+" "+baseText(truncateWidth(text, maxInt(0, m.width-4))))
 	}
 	return rows
 }
@@ -1186,12 +1371,8 @@ func (m *Model) runModuleCommand(name string, args []string) (bool, tea.Cmd) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	opts := module.StartOptions{
-		ConfigDir:  configDir(),
-		WorkingDir: m.cwd,
-		AppVersion: version.Version,
-	}
-	result, err := ref.owner.RunCommand(ctx, m.taskHost(), opts, name, args)
+	host := m.taskHost().(moduleTaskHost)
+	result, err := ref.owner.RunCommand(ctx, host, host.startOptions(ref.owner.ID()), name, args)
 	if err != nil {
 		m.append(Message{Role: "system", Body: ref.owner.Name() + ": " + err.Error()})
 		m.resize()
@@ -1289,6 +1470,7 @@ func (m *Model) CloseModules() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = cm.Close(ctx)
 		cancel()
+		delete(m.moduleStrips, cm.ID())
 	}
 }
 
@@ -1516,12 +1698,8 @@ func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	opts := module.StartOptions{
-		ConfigDir:  configDir(),
-		WorkingDir: m.cwd,
-		AppVersion: version.Version,
-	}
-	result, err := lm.ListAction(ctx, m.taskHost(), opts, action, rowID)
+	host := m.taskHost().(moduleTaskHost)
+	result, err := lm.ListAction(ctx, host, host.startOptions(mod.ID()), action, rowID)
 	if err != nil {
 		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
 		m.resize()
@@ -1545,6 +1723,9 @@ func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandR
 		if !st.Running {
 			cmds = append(cmds, m.cancelAllModuleTasks(true))
 		}
+	}
+	if result.Strip != nil {
+		m.applyModuleStrip(moduleID, *result.Strip)
 	}
 	if result.Dialog != nil {
 		m.openModuleCommandDialog(moduleID, *result.Dialog)

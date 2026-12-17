@@ -237,8 +237,11 @@ task execution serializes FIFO across clients. Tools:
 (long-poll, max 20 s), `cancel_task`, `get_status`,
 `list_sessions`, plus session controls for the client's own
 tabs: `list_models`, `set_model`, `open_session`,
-`close_session`, `rename_session`. A client holds a default
-tab (created on first use, recreated if closed) and may open
+`close_session`, `rename_session`, plus any module tools the
+host offers (the tunnels module's `tunnel_start`/`tunnel_list`/
+`tunnel_stop`/`tunnel_status` while it is enabled, dispatched
+through the host — the modules never import each other).
+A client holds a default tab (created on first use, recreated if closed) and may open
 more; `start_task` takes an explicit `session_id` to continue
 a specific tab of its own, and `list_sessions` marks those
 `yours: true`. Controls and explicit-session tasks act only
@@ -344,8 +347,24 @@ copies a live URL (OSC52, clip.exe fallback on Windows) or
 re-raises a saved config, `x` stops the selected tunnel, Esc
 closes only the dialog, and with no tunnels it explains how
 to start one. `/tunnel-stop <id-or-label>` stops one.
-Explicit start only: nothing auto-raises on startup or
-`/start-mcp`, and `/stop-mcp` does not stop project tunnels.
+Connected MCP clients get the same manager as tools on the
+existing MCP server: `tunnel_start {port, label?}` returns
+the record (`id`, `label`, `local_port`, `public_url`,
+`status` `starting`/`up`/`unknown`/`not running`,
+`created_at`, `uptime_s`, `started_by` — no last-check or
+latency until health checks land), `tunnel_list`,
+`tunnel_stop {id}` and `tunnel_status {id}`. Tunnels are
+shared/global: any connected client may list, stop or check
+any tunnel (an unknown or stopped id is `unknown tunnel`),
+and every start/stop leaves a green trace row naming the
+actor (the client, or `user` for slash commands), with a
+strip summary while tunnels are up (host only, never the
+full URL). At most 8 tunnels run at once, starting an
+already-tunnelled port returns the existing tunnel, and a
+port another module listens on (the MCP server's own) is
+refused. Explicit start only: nothing auto-raises on startup
+or `/start-mcp`, `/stop-mcp` does not stop project tunnels,
+and rotating the MCP token does not either.
 Anyone with a tunnel URL can reach that local port — the URL
 is the only barrier, so treat it like a password; it changes
 on every reconnect, expires in 72 h–7 d and dies with the
@@ -356,7 +375,8 @@ in `/modules` or quitting stops every tunnel and keeps the
 configs muted in `/tunnels` for a one-keypress re-raise
 after relaunch. Removing the module — delete
 `internal/modules/tunnels/` plus its line in
-`internal/modules/all.go` — removes the three commands.
+`internal/modules/all.go` — removes the three commands and
+the four tunnel tools; the MCP server keeps working.
 
 Context window (no fixed maximum): each turn resolves the
 effective window in this order — the hand-set "Ctx window" in

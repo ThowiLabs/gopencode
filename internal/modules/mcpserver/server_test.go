@@ -45,6 +45,11 @@ type fakeHost struct {
 	// test temp dir); shareCalls records every share.
 	shareDir   string
 	shareCalls []module.ShareFileRequest
+	// moduleTools are the module tools the host offers (the
+	// tunnels module's, in the real host); moduleCalls
+	// records every dispatch through CallModuleTool.
+	moduleTools []module.ModuleToolDef
+	moduleCalls []module.ModuleToolRequest
 }
 
 var fakeModels = []module.SelectableModel{
@@ -441,6 +446,33 @@ func (h *fakeHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (
 		return module.ShareFileResult{}, fmt.Errorf("file not found: %s", req.Path)
 	}
 	return module.ShareFileResult{SessionID: info.ID, Name: base, Data: data}, nil
+}
+
+// ModuleTools mirrors the host seam: whatever module tools
+// the test installed (none by default — the provider module
+// disabled or deleted).
+func (h *fakeHost) ModuleTools() []module.ModuleToolDef {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]module.ModuleToolDef(nil), h.moduleTools...)
+}
+
+// CallModuleTool records the dispatch and answers canned
+// output for an offered tool; anything else is the host's
+// "unknown tool".
+func (h *fakeHost) CallModuleTool(ctx context.Context, req module.ModuleToolRequest) (module.ModuleToolResult, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, def := range h.moduleTools {
+		if def.Name == req.Name {
+			h.moduleCalls = append(h.moduleCalls, req)
+			return module.ModuleToolResult{
+				Text:       "module tool " + req.Name + " " + string(req.Args),
+				Structured: json.RawMessage(`{"ok":true}`),
+			}, nil
+		}
+	}
+	return module.ModuleToolResult{}, fmt.Errorf("unknown tool: %s", req.Name)
 }
 
 func (h *fakeHost) Consent(ctx context.Context, req module.ConsentRequest) (bool, error) {
@@ -1646,5 +1678,88 @@ func TestMCPServerImplicitIdentityStable(t *testing.T) {
 	}
 	if got := host.sessionCount(); got != 3 {
 		t.Fatalf("tabs = %d, want local + 2 implicit clients", got)
+	}
+}
+
+// TestMCPServerModuleTools: module tools the host offers (the
+// tunnels module's in the real host) ride tools/list and
+// dispatch through the host seam, naming the caller; with
+// none offered (provider disabled/deleted) they are absent
+// and unknown, and get_status gains no tunnels block.
+func TestMCPServerModuleTools(t *testing.T) {
+	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+	cl := &rpcClient{t: t, base: info.URL, token: token}
+	cl.initialize("ChatGPT", "2025-11-25")
+
+	// None offered: absent from tools/list, unknown on call.
+	if toolNames(t, cl)["tunnel_start"] {
+		t.Fatal("tunnel_start listed with no module tools offered")
+	}
+	res := cl.tool("tunnel_start", map[string]any{"port": 5173})
+	if res["isError"] != true {
+		t.Fatalf("tunnel_start with no provider = %v, want unknown-tool error", res)
+	}
+
+	host.mu.Lock()
+	host.moduleTools = []module.ModuleToolDef{
+		{Name: "tunnel_start", Title: "Start a public tunnel", Description: "Expose a port.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"port":{"type":"integer"}},"required":["port"],"additionalProperties":false}`),
+			Destructive: true, OpenWorld: true},
+		{Name: "tunnel_list", Title: "List public tunnels", Description: "List tunnels.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+			ReadOnly:    true, Idempotent: true},
+	}
+	host.mu.Unlock()
+
+	out := cl.call("tools/list", nil)
+	tools := out["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range tools {
+		tool := raw.(map[string]any)
+		byName[tool["name"].(string)] = tool
+	}
+	start, ok := byName["tunnel_start"]
+	if !ok {
+		t.Fatal("tunnel_start missing from tools/list with provider offered")
+	}
+	if start["title"] != "Start a public tunnel" ||
+		start["annotations"].(map[string]any)["destructiveHint"] != true ||
+		start["annotations"].(map[string]any)["openWorldHint"] != true {
+		t.Fatalf("tunnel_start definition = %v", start)
+	}
+	if byName["tunnel_list"]["annotations"].(map[string]any)["readOnlyHint"] != true {
+		t.Fatalf("tunnel_list definition = %v", byName["tunnel_list"])
+	}
+
+	// Dispatch reaches the host with the caller's identity and
+	// the raw arguments; no tab is created for it.
+	before := host.sessionCount()
+	res = cl.tool("tunnel_start", map[string]any{"port": 5173})
+	if res["isError"] == true {
+		t.Fatalf("tunnel_start dispatch = %v", res)
+	}
+	if got := host.sessionCount(); got != before {
+		t.Fatalf("tabs after module tool = %d, want %d (no tab created)", got, before)
+	}
+	host.mu.Lock()
+	calls := append([]module.ModuleToolRequest(nil), host.moduleCalls...)
+	host.mu.Unlock()
+	if len(calls) != 1 || calls[0].Name != "tunnel_start" || calls[0].Client.Name != "ChatGPT" ||
+		!strings.Contains(string(calls[0].Args), "5173") {
+		t.Fatalf("module calls = %+v", calls)
+	}
+
+	// get_status has no tunnels block in v1.
+	status := toolJSON(t, cl.tool("get_status", map[string]any{}))
+	if _, ok := status["tunnels"]; ok {
+		t.Fatalf("get_status grew a tunnels block: %v", status)
+	}
+
+	// Instructions name the module tools while offered.
+	cl2 := &rpcClient{t: t, base: info.URL, token: token}
+	init := cl2.initialize("Claude", "2025-11-25")
+	instructions := init["result"].(map[string]any)["instructions"].(string)
+	if !strings.Contains(instructions, "tunnel_start") {
+		t.Fatalf("instructions do not name module tools: %q", instructions)
 	}
 }

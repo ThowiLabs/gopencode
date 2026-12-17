@@ -174,7 +174,9 @@ func (m *Model) isModuleDisabled(id string) bool {
 // server and cancels its remote tasks; disabling a closable
 // module closes its live resources (the tunnels module stops
 // every tunnel, keeping the saved configs). Either way its
-// slash commands leave the popup and dispatch (module_host.go).
+// slash commands leave the popup and dispatch (module_host.go),
+// and its module tools leave the clients' tools/list (the host's
+// synced disabled mirror).
 func (m *Model) setModuleDisabled(id string, disabled bool) {
 	if m.disabledModules == nil {
 		m.disabledModules = map[string]bool{}
@@ -198,6 +200,7 @@ func (m *Model) setModuleDisabled(id string, disabled bool) {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					err := cm.Close(ctx)
 					cancel()
+					delete(m.moduleStrips, id)
 					if err != nil && len(m.sessions) > 0 {
 						m.append(Message{Role: "system", Body: mod.Name() + " could not stop: " + err.Error()})
 					}
@@ -209,6 +212,7 @@ func (m *Model) setModuleDisabled(id string, disabled bool) {
 		delete(m.disabledModules, id)
 		m.ensureModuleProviders()
 	}
+	m.syncDisabledModules()
 	saveDisabledModules(m.disabledModuleIDs())
 }
 

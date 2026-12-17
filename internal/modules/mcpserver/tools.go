@@ -33,9 +33,13 @@ import (
 // Full access is not a setting: anyone with the URL and token
 // has it. tools/list always carries the direct harness tools —
 // shell/read/write/edit/apply_patch/glob/grep/list/webfetch/
-// websearch, the host's own declarations — and share_file
-// (files.go). A direct call is synchronous, queued FIFO with
-// tasks in the host, visible live as a green tool row in the
+// websearch, the host's own declarations — share_file
+// (files.go), and the module tools the host offers (another
+// enabled module's tools, e.g. the tunnels module's
+// tunnel_start/list/stop/status, dispatched through the host
+// seam so the modules never import each other). A direct call
+// is synchronous, queued FIFO with tasks in the host, visible
+// live as a green tool row in the
 // client's tab, and runs with full access: no permission panel
 // ever appears for remote work, whatever /settings says for
 // local turns; the deny rules still win. share_file rides the
@@ -182,11 +186,29 @@ func baseToolDefinitions() []mcpproto.Tool {
 }
 
 // toolDefinitions is the tools/list answer: the base tools,
-// share_file, and the direct harness tools — always, for any
-// connected client. Full access is not a setting.
+// share_file, the module tools the host offers (another
+// module's tools, tunnel_start and friends — collected and
+// dispatched through the host, never imported), and the
+// direct harness tools — always, for any connected client.
+// Full access is not a setting.
 func (s *server) toolDefinitions() []mcpproto.Tool {
 	tools := baseToolDefinitions()
 	tools = append(tools, shareFileTool())
+	for _, def := range s.host.ModuleTools() {
+		tools = append(tools, mcpproto.Tool{
+			Name:        def.Name,
+			Title:       def.Title,
+			Description: def.Description,
+			InputSchema: def.InputSchema,
+			Annotations: &mcpproto.ToolAnnotations{
+				Title:           def.Title,
+				ReadOnlyHint:    def.ReadOnly,
+				DestructiveHint: def.Destructive,
+				IdempotentHint:  def.Idempotent,
+				OpenWorldHint:   def.OpenWorld,
+			},
+		})
+	}
 	for _, def := range s.host.DirectTools() {
 		tools = append(tools, mcpproto.Tool{
 			Name:        def.Name,
@@ -213,6 +235,49 @@ func (s *server) directToolNames() map[string]bool {
 		names[def.Name] = true
 	}
 	return names
+}
+
+// moduleToolNames is the module-tool surface the host offers,
+// by name, for dispatch: tools another enabled module
+// provides (the tunnels module's tunnel_start/list/stop/
+// status), collected through the host so this module never
+// imports the provider. A disabled or deleted provider's
+// tools are absent here and from tools/list alike.
+func (s *server) moduleToolNames() map[string]bool {
+	names := map[string]bool{}
+	for _, def := range s.host.ModuleTools() {
+		names[def.Name] = true
+	}
+	return names
+}
+
+// toolModule runs one module-tool call through the host: the
+// owning module executes it on this goroutine and traces it
+// visibly itself (a green row naming the client); the answer
+// is its text with the structured record beside it. No tab is
+// created for the caller — a module tool is machine-level,
+// not work in a client's tab — and it does not queue FIFO
+// with tasks: it neither runs the agent nor touches the
+// working directory.
+func (s *server) toolModule(ctx context.Context, cl *client, name string, raw json.RawMessage) mcpproto.ToolResult {
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	s.touch(module.ActivityDirect)
+	result, err := s.host.CallModuleTool(ctx, module.ModuleToolRequest{
+		Client: cl.info,
+		Name:   name,
+		Args:   raw,
+	})
+	s.touch(module.ActivityDirect)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	return mcpproto.ToolResult{
+		Content:           []mcpproto.ContentPart{{Type: "text", Text: result.Text}},
+		StructuredContent: result.Structured,
+		IsError:           result.IsError,
+	}
 }
 
 // handleCallTool dispatches one tools/call. With a progressToken
@@ -291,8 +356,12 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 	case "share_file":
 		return s.toolShareFile(ctx, cl, params.Arguments, progress)
 	default:
-		// Direct harness tools are always available to a
-		// connected client; anything else is unknown.
+		// Module tools (another module's, through the host)
+		// and the direct harness tools are always available
+		// to a connected client; anything else is unknown.
+		if s.moduleToolNames()[params.Name] {
+			return s.toolModule(ctx, cl, params.Name, params.Arguments)
+		}
 		if s.directToolNames()[params.Name] {
 			return s.toolDirect(ctx, cl, params.Name, params.Arguments, progress)
 		}

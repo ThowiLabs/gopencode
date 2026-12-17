@@ -51,12 +51,17 @@ type CommandDialog struct {
 
 // CommandResult is what running a module command produced: a
 // transcript message, a dialog, and/or the module's new server
-// status for the status strip. Any field may be empty.
+// status for the status strip. Any field may be empty. Strip,
+// when set, replaces the module's strip summary row ("" clears
+// it): a one-line summary for a module with live state that is
+// not a server (the tunnels module's up tunnels, host only —
+// never a full URL or token).
 type CommandResult struct {
 	Message string
 	Dialog  *CommandDialog
 	List    *ListDialog
 	Status  *ServerStatus
+	Strip   *string
 }
 
 // ListDialog is an interactive list a module command can ask
@@ -118,10 +123,17 @@ type ListRow struct {
 // there); WorkingDir is gopencode's working directory, where
 // remote tasks run. AppVersion is gopencode's version string, for
 // protocol handshakes that report a server version.
+// ModuleListenPorts are the loopback ports other enabled modules
+// are listening on right now (a running server module's listener):
+// a module that forwards a local port to the public (the tunnels
+// module) must refuse these, or it would publish another module's
+// endpoint outside that module's management. It is a snapshot at
+// dispatch time, empty when no other module is listening.
 type StartOptions struct {
-	ConfigDir  string
-	WorkingDir string
-	AppVersion string
+	ConfigDir         string
+	WorkingDir        string
+	AppVersion        string
+	ModuleListenPorts []int
 }
 
 // ServerInfo describes a started server: where it listens and the
@@ -366,18 +378,26 @@ const (
 // (the tunnel URL arriving after /start-mcp); List likewise
 // replaces the module's open list dialog (a tunnel URL arriving
 // while /tunnels is open), keeping the selection. Both are
-// ignored when no dialog of that module is open. Activity never
-// blocks the caller.
+// ignored when no dialog of that module is open. Trace, when
+// set, leaves a green system row naming TraceActor in the
+// active tab (a tunnel started/stopped by a client or by the
+// user — TraceActor.Name "user" for the local user), persisted
+// with that session. Strip, when set, replaces the module's
+// strip summary row ("" clears it), like CommandResult.Strip.
+// Activity never blocks the caller.
 type ActivityEvent struct {
-	ModuleID  string
-	Kind      string
-	Status    ServerStatus
-	ClientID  string
-	TaskID    string
-	SessionID string
-	Message   string
-	Dialog    *CommandDialog
-	List      *ListDialog
+	ModuleID   string
+	Kind       string
+	Status     ServerStatus
+	ClientID   string
+	TaskID     string
+	SessionID  string
+	Message    string
+	Dialog     *CommandDialog
+	List       *ListDialog
+	Trace      string
+	TraceActor ClientInfo
+	Strip      *string
 }
 
 // DirectToolDef is one harness tool a client may call directly:
@@ -428,6 +448,66 @@ type DirectToolResult struct {
 	Text      string
 	Diff      string
 	IsError   bool
+}
+
+// ModuleToolDef is one tool a module offers to connected
+// external clients, through the host: the module hands the host
+// its definitions and a dispatch callback (ToolProviderModule),
+// and whichever module serves clients (the MCP server) asks the
+// host for them — modules never import each other, and deleting
+// the provider or the server leaves the other compiling and
+// working. Title is the human name; ReadOnly/Destructive/
+// OpenWorld/Idempotent are the MCP annotation hints.
+type ModuleToolDef struct {
+	Name        string
+	Title       string
+	Description string
+	InputSchema json.RawMessage
+	ReadOnly    bool
+	Destructive bool
+	OpenWorld   bool
+	Idempotent  bool
+}
+
+// ModuleToolRequest is one module-tool call from a client: who
+// is calling, the tool name, and its arguments object. Tools
+// are shared/global unless the provider says otherwise in its
+// descriptions: the token is the gate, and visibility (a green
+// trace naming the client) is the counterweight, not ownership.
+type ModuleToolRequest struct {
+	Client ClientInfo
+	Name   string
+	Args   json.RawMessage
+}
+
+// ModuleToolResult is a finished module-tool call: the text the
+// client reads (a one-line summary plus the record as JSON, for
+// the tunnel tools), the same record as structured content when
+// the provider has one, and whether the call failed at the tool
+// level (validation, unknown id — the text is the error). A
+// call that never ran as asked (no enabled module offers the
+// tool) is an error from CallModuleTool instead.
+type ModuleToolResult struct {
+	Text       string
+	Structured json.RawMessage
+	IsError    bool
+}
+
+// ToolProviderModule is a module that offers tools to connected
+// external clients (the tunnels module's tunnel_start/list/
+// stop/status). The host collects the definitions of enabled
+// providers and dispatches calls to the owner; a disabled or
+// deleted module's tools vanish from the client's tools/list
+// with it. CallTool runs on the serving module's goroutine (an
+// HTTP handler), never on the TUI update loop, so it must not
+// call host methods that wait for the loop (StartTask,
+// EnsureClient, ListSessions, Status); Activity is the visible
+// trace channel and never blocks. Tool-level failures come back
+// as a ModuleToolResult with IsError, not as an error.
+type ToolProviderModule interface {
+	Module
+	Tools() []ModuleToolDef
+	CallTool(ctx context.Context, host TaskHost, opts StartOptions, req ModuleToolRequest) (ModuleToolResult, error)
 }
 
 // ShareFileRequest is one request from a client to share a
@@ -550,6 +630,17 @@ type TaskHost interface {
 	// tool call id), and direct edits are not covered by
 	// /rewind.
 	DirectTool(ctx context.Context, req DirectToolRequest) (DirectToolResult, error)
+	// ModuleTools lists the tools enabled modules offer to
+	// connected clients (ToolProviderModule), in registration
+	// order. A disabled module contributes none.
+	ModuleTools() []ModuleToolDef
+	// CallModuleTool dispatches one module-tool call to the
+	// enabled module that offers it, handing it this host and
+	// the current StartOptions (config dir, the ports other
+	// modules listen on). No enabled module offering the name
+	// is an error ("unknown tool"), indistinguishable from a
+	// tool that never existed.
+	CallModuleTool(ctx context.Context, req ModuleToolRequest) (ModuleToolResult, error)
 	// ShareFile snapshots one file from the working directory
 	// for the client and waits for it: queued FIFO behind
 	// remote tasks and direct calls, then checked exactly

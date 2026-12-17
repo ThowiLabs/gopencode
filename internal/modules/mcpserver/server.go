@@ -395,11 +395,12 @@ func (s *server) startDialog() *module.CommandDialog {
 	lines = append(lines,
 		"",
 		"FULL ACCESS: anyone with the URL and token can queue tasks, call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
-			"directly, as you, and share_file a file from the working directory through a temporary download URL with its "+
+			"directly, as you, call any module tools in tools/list (for example exposing a local port through a public tunnel, when that module is enabled), "+
+			"and share_file a file from the working directory through a temporary download URL with its "+
 			"own token (default 15 minutes, 5 downloads; sensitive files are always refused; the link dies with the "+
 			"server or the tunnel). There is no permission setting and no prompt: remote work never asks, whatever "+
 			"/settings says for your own turns — the token is the only gate. Deny rules still win (.env, private keys, "+
-			"destructive shell), and every call is visible live in the client's tab. "+
+			"destructive shell), and every call is visible live in the terminal. "+
 			"Direct edits are not covered by /rewind.",
 	)
 	lines = append(lines,
@@ -712,6 +713,15 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		"share_file shares one file from the working directory through a temporary download URL with its own " +
 		"token (default 15 minutes, 5 downloads, at most 25 MiB; sensitive files always refused); for an image " +
 		"it also returns an MCP image block and a text summary."
+	if defs := s.host.ModuleTools(); len(defs) > 0 {
+		names := make([]string, 0, len(defs))
+		for _, def := range defs {
+			names = append(names, def.Name)
+		}
+		instructions += " Additional module tools are available (" + strings.Join(names, ", ") +
+			"): see their descriptions in tools/list; they act on this machine, are shared between " +
+			"clients, and every action is visible in the user's terminal, naming you."
+	}
 	writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.InitializeResult{
 		ProtocolVersion: cl.protocol,
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": false}},

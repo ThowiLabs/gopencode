@@ -82,7 +82,22 @@ Tools: `start_task` (returns a `task_id` at once), `get_task`
 tabs: `list_models`, `set_model`, `open_session`,
 `close_session`, `rename_session`. A client only ever sees
 its own tasks. `get_status` also reports the tunnel
-(`public_url`, `tunnel: up|starting|failed|disabled`).
+(`public_url`, `tunnel: up|starting|failed|disabled`); it
+has no tunnels block — project tunnels report through
+`tunnel_list`.
+
+`tools/list` also carries the module tools the host offers:
+tools another enabled module provides, collected and
+dispatched through the host seam (`module.ToolProviderModule`)
+so this module never imports the provider. Today that is the
+tunnels module's `tunnel_start {port, label?}` /
+`tunnel_list` / `tunnel_stop {id}` / `tunnel_status {id}`
+(public Gradio tunnels for local projects; shared/global
+ownership, green trace naming the client, cap 8, this
+server's own listener port refused — see that module's
+README). Disabling or deleting the provider removes its
+tools from `tools/list` and dispatch alike; a module-tool
+call creates no tab and does not queue FIFO with tasks.
 
 ## Session controls (own tabs only)
 

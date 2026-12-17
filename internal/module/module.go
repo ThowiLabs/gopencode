@@ -226,7 +226,8 @@ func NewRegistry() *Registry { return &Registry{} }
 // with two providers answering for the same id. A command module
 // is held to the same standard: command names must be usable
 // slash names (no slash, no spaces) and unique across modules,
-// so dispatch can never be ambiguous.
+// so dispatch can never be ambiguous; a tool provider's tool
+// names likewise.
 func (r *Registry) Register(m Module) error {
 	if m == nil {
 		return fmt.Errorf("module: cannot register a nil module")
@@ -256,6 +257,25 @@ func (r *Registry) Register(m Module) error {
 				return fmt.Errorf("module: duplicate command name %q", cmd.Name)
 			}
 			seen[cmd.Name] = true
+		}
+	}
+	if tp, ok := m.(ToolProviderModule); ok {
+		seen := map[string]bool{}
+		for _, have := range r.modules {
+			if other, ok := have.(ToolProviderModule); ok {
+				for _, tool := range other.Tools() {
+					seen[tool.Name] = true
+				}
+			}
+		}
+		for _, tool := range tp.Tools() {
+			if tool.Name == "" || strings.ContainsAny(tool.Name, "/ \t") {
+				return fmt.Errorf("module: %q contributes an invalid tool name %q", m.ID(), tool.Name)
+			}
+			if seen[tool.Name] {
+				return fmt.Errorf("module: duplicate tool name %q", tool.Name)
+			}
+			seen[tool.Name] = true
 		}
 	}
 	r.modules = append(r.modules, m)
@@ -323,6 +343,20 @@ func (r *Registry) ServerModules() []ServerModule {
 	for _, m := range r.modules {
 		if sm, ok := m.(ServerModule); ok {
 			out = append(out, sm)
+		}
+	}
+	return out
+}
+
+// ToolProviders returns the registered modules that offer
+// tools to connected clients, in registration order. The host
+// collects their definitions and dispatches calls to the owner,
+// so a serving module never imports a providing one.
+func (r *Registry) ToolProviders() []ToolProviderModule {
+	var out []ToolProviderModule
+	for _, m := range r.modules {
+		if tp, ok := m.(ToolProviderModule); ok {
+			out = append(out, tp)
 		}
 	}
 	return out

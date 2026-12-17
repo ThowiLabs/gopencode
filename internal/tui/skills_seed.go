@@ -78,8 +78,11 @@ var skillsSeedFS embed.FS
 // Version 13 teaches it the tunnels module (/tunnels,
 // /tunnel-start, /tunnel-stop: explicit start, URL as the
 // only barrier, configs persist muted, no MCP tunnel tools
-// yet) — same caveat.
-const skillsSeedVersion = 13
+// yet) — same caveat. Version 14 teaches it the MCP tunnel
+// tools (tunnel_start/list/stop/status through the host seam:
+// shared ownership, cap 8, deny list, green traces, no health
+// checks yet) — same caveat.
+const skillsSeedVersion = 14
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

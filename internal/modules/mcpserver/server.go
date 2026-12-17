@@ -262,7 +262,7 @@ func (s *server) startDialog() *module.CommandDialog {
 		"",
 		"Authenticate with that token as an Authorization: "+
 			"Bearer header or the ?token= above. Each client "+
-			"gets its own tab; tasks run one at a time, in "+
+			"gets its own tabs; tasks run one at a time, in "+
 			"order, under your /settings permission mode.",
 		"",
 		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
@@ -499,6 +499,12 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		Instructions: "gopencode runs coding tasks in the user's project, visibly in their terminal. " +
 			"Use start_task to queue a task (it returns a task_id at once), then poll get_task until it is done; " +
 			"tasks from several clients run one at a time in FIFO order. " +
+			"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
+			"(created on first use, recreated if closed); pass session_id to continue a specific tab of yours " +
+			"(open_session opens another, list_sessions marks yours with yours:true). " +
+			"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
+			"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
+			"steals their focus — every action is visible live in their terminal. " +
 			"Permissions follow the user's /settings mode exactly, like a local turn; " +
 			"a permission or question prompt appears on their screen and the task waits for their answer.",
 	}))

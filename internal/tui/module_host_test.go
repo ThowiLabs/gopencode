@@ -246,6 +246,8 @@ type blockingChatServer struct {
 	release chan struct{}
 	started chan string
 	once    sync.Once
+	mu      sync.Mutex
+	models  []string // model of each agent-turn request, in order
 }
 
 func newBlockingChatServer(t *testing.T) *blockingChatServer {
@@ -264,6 +266,9 @@ func newBlockingChatServer(t *testing.T) *blockingChatServer {
 		if len(req.Tools) == 0 {
 			answer = "Remote task"
 		} else {
+			f.mu.Lock()
+			f.models = append(f.models, req.Model)
+			f.mu.Unlock()
 			f.started <- prompt
 			if strings.Contains(prompt, "first") {
 				select {
@@ -279,6 +284,13 @@ func newBlockingChatServer(t *testing.T) *blockingChatServer {
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// recordedModels is the model each agent-turn request carried.
+func (f *blockingChatServer) recordedModels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.models...)
 }
 
 func (f *blockingChatServer) releaseFirst() {

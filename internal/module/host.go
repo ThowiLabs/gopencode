@@ -18,7 +18,7 @@ import (
 //
 // The contract is deliberately client-shaped rather than
 // server-shaped: several external clients may be connected at the
-// same time, each with its own identity and dedicated session.
+// same time, each with its own identity and dedicated sessions.
 // Task execution may serialize behind the host, but clients,
 // sessions and task ownership never collapse into one implicit
 // client.
@@ -132,8 +132,9 @@ type ServerModule interface {
 // (the MCP server module reports "mcp"): the host stamps it, with
 // the name snapshot, as the origin of the client's tab and
 // messages, so the TUI can mark them without knowing which module
-// connected the client. The host keeps one dedicated session per
-// client ID.
+// connected the client. The host keeps dedicated sessions per
+// client ID: one default tab, plus any extra tabs the client
+// opens for itself.
 type ClientInfo struct {
 	ID         string
 	Name       string
@@ -143,10 +144,13 @@ type ClientInfo struct {
 }
 
 // TaskRequest is one unit of remote work: a prompt from a client.
-// SessionID optionally names the client's own dedicated session to
-// continue (the id an earlier task returned); empty uses the
-// client's dedicated session, creating it on first use. A session
-// belonging to another client or to the local user is refused.
+// SessionID optionally names one of the client's own sessions to
+// continue (the id an earlier task or OpenSession returned, or a
+// session ListSessions reports as the client's); empty uses the
+// client's default session, creating it on first use and
+// recreating it after it was closed. A session belonging to
+// another client or to the local user is refused as unknown,
+// indistinguishable from a session that does not exist.
 type TaskRequest struct {
 	Client    ClientInfo
 	Prompt    string
@@ -207,12 +211,29 @@ type SessionInfo struct {
 	Mode       string
 	Running    bool
 	Active     bool
-	ClientID   string // dedicated client session, "" for a local tab
+	ClientID   string // owning client, "" for a local tab
 	ClientName string
 }
 
+// SelectableModel is one model a client may select for its own
+// sessions: the "provider/model" id a session carries, and the
+// provider it belongs to. No keys, no URLs: selecting a model
+// never exposes how it is reached.
+type SelectableModel struct {
+	ID       string
+	Provider string
+}
+
+// ModelCatalog is the answer to ListModels: every model the
+// client may select, plus the client's own sessions with the
+// model each one currently uses.
+type ModelCatalog struct {
+	Models   []SelectableModel
+	Sessions []SessionInfo
+}
+
 // HostStatus is the application's side of a status report: where
-// tasks run, which model/provider a new dedicated session gets,
+// tasks run, which model/provider a new client session gets,
 // the configured permission mode (remote tasks use exactly the
 // /settings mode, like local turns), and the task queue depth.
 type HostStatus struct {
@@ -268,14 +289,51 @@ type ActivityEvent struct {
 // modules. StartTask accepts work from any number of clients at
 // once; execution serializes FIFO behind the host, so StartTask
 // returns a queued handle instead of a busy error. Each task is a
-// normal turn in the client's dedicated tab: visible live,
+// normal turn in one of the client's tabs: visible live,
 // persisted like any session, and governed by the same
 // /settings permission mode and deny rules as a local turn.
 type TaskHost interface {
-	// EnsureClient creates (or reuses) the client's dedicated
+	// EnsureClient creates (or reuses) the client's default
 	// tab without stealing focus, so a connected client is
-	// visible before its first task.
+	// visible before its first task. Closing the default tab
+	// does not end the client: the next EnsureClient or task
+	// without a session recreates it.
 	EnsureClient(ctx context.Context, client ClientInfo) (SessionInfo, error)
+	// OpenSession creates one more tab bound to the client,
+	// titled title (the client's name when empty), without
+	// stealing focus. The new tab is origin-stamped like the
+	// default one and carries a visible trace of who opened
+	// it. A client may hold several tabs at once; tasks name
+	// the tab they continue.
+	OpenSession(ctx context.Context, client ClientInfo, title string) (SessionInfo, error)
+	// CloseSession closes one of the client's own tabs: its
+	// queued/running remote tasks are cancelled, the tab joins
+	// the recently-closed list and its stored row persists
+	// (deleting a row is the local user's alone, never a
+	// client's). A session belonging to another client or to
+	// the local user is refused as unknown, indistinguishable
+	// from a session that does not exist. The returned info
+	// describes the tab as it was when closed.
+	CloseSession(ctx context.Context, client ClientInfo, sessionID string) (SessionInfo, error)
+	// RenameSession renames one of the client's own tabs,
+	// leaving a visible trace in it. Foreign, local and
+	// unknown sessions are refused as unknown, like
+	// CloseSession.
+	RenameSession(ctx context.Context, client ClientInfo, sessionID, title string) (SessionInfo, error)
+	// SetModel changes the model of one of the client's own
+	// sessions. The model id is validated against the known
+	// models; an unknown id fails with a short list of valid
+	// ones. Only that session changes: the local user's model
+	// preferences (selected/recent) are never touched, a turn
+	// already running keeps the model it captured, and a
+	// queued task picks the new model up when it starts.
+	// Foreign, local and unknown sessions are refused as
+	// unknown, like CloseSession.
+	SetModel(ctx context.Context, client ClientInfo, sessionID, modelID string) (SessionInfo, error)
+	// ListModels reports the models the client may select and
+	// which model each of its own sessions currently uses.
+	// Read-only; no keys or URLs.
+	ListModels(ctx context.Context, client ClientInfo) (ModelCatalog, error)
 	// StartTask queues a prompt for the client and returns its
 	// handle at once. It fails only when the task cannot ever
 	// run as asked (no provider configured, unknown or foreign

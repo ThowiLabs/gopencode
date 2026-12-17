@@ -29,8 +29,13 @@ import (
 // long-poll never queues behind the UI.
 //
 // Clients are first-class and plural: each connected client gets
-// its own dedicated tab (created without stealing focus) and its
-// own task ownership. Execution serializes FIFO across clients —
+// its own default tab (created without stealing focus), may open
+// more tabs of its own, and owns its tasks. A client controls
+// only its own tabs — open, close, rename, change model, run a
+// task in a named one; the local user's tabs and other clients'
+// tabs are refused as unknown, indistinguishable from tabs that
+// do not exist, and there is no focus or delete-row control.
+// Execution serializes FIFO across clients —
 // the permission/question panels are singleton, so two remote
 // turns at once could steal each other's prompt — but start_task
 // never fails busy: it queues. A remote turn is an ordinary turn
@@ -46,8 +51,12 @@ import (
 // tab shows a green spinner/dot, the strip names the client and
 // its current action (queued tasks included, without putting
 // the queued prompt in the transcript early), and cancelling a
-// task leaves a green system row in its tab. The origin is
-// display-only and persists with the session; deleting a server
+// task leaves a green system row in its tab. Session controls
+// are just as visible: opening a tab, changing its model or
+// renaming it leaves a green system row in that tab, closing
+// one names itself on the strip (and in another of the client's
+// tabs when it has one), and no control ever steals focus. The
+// origin is display-only and persists with the session; deleting a server
 // module leaves it inert (no client ever stamps it again).
 
 // dialogModuleCommand is the module-command result dialog (the
@@ -123,10 +132,25 @@ type moduleHostState struct {
 	mu    sync.Mutex
 	tasks map[string]*moduleTaskRecord
 
-	queue          []string // task ids, FIFO; head may wait on a local turn
-	activeID       string   // the running remote task, "" when none
-	clientSessions map[string]string
+	queue    []string // task ids, FIFO; head may wait on a local turn
+	activeID string   // the running remote task, "" when none
+	// clientSessions is each client's set of open tabs;
+	// clientDefault is the one tab EnsureClient and a task
+	// without a session use (recreated after it closes, even
+	// while extra tabs stay open). sessionClients
+	// (session -> client) is the ownership source of truth:
+	// every control checks it, never the client's word.
+	clientSessions map[string]map[string]bool
+	clientDefault  map[string]string
 	sessionClients map[string]module.ClientInfo
+	// lastControl is the latest session-control action, named
+	// on the strip for a few seconds so opening/closing/
+	// renaming a tab or changing its model is seen live even
+	// from another tab. It expires on its own; the idle row
+	// and its no-tick rest state are unchanged.
+	lastControlClient string
+	lastControlText   string
+	lastControlAt     time.Time
 }
 
 func newModuleHostState() *moduleHostState {
@@ -134,7 +158,8 @@ func newModuleHostState() *moduleHostState {
 		requests:       make(chan moduleHostRequest, 64),
 		activity:       make(chan module.ActivityEvent, 64),
 		tasks:          map[string]*moduleTaskRecord{},
-		clientSessions: map[string]string{},
+		clientSessions: map[string]map[string]bool{},
+		clientDefault:  map[string]string{},
 		sessionClients: map[string]module.ClientInfo{},
 	}
 }
@@ -161,15 +186,21 @@ func (m *Model) taskHost() module.TaskHost {
 // moduleHostRequest is one host call marshalled onto the update
 // loop. reply is buffered so the loop never blocks answering.
 type moduleHostRequest struct {
-	kind   string // "ensure-client", "start-task", "cancel-task", "list-sessions", "status"
-	client module.ClientInfo
-	task   module.TaskRequest
-	taskID string
-	reply  chan moduleHostReply
+	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "list-sessions", "status"
+	// client is the acting client for ensure/control kinds;
+	// sessionID/title/modelID carry the control's target.
+	client    module.ClientInfo
+	sessionID string
+	title     string
+	modelID   string
+	task      module.TaskRequest
+	taskID    string
+	reply     chan moduleHostReply
 }
 
 type moduleHostReply struct {
 	session  module.SessionInfo
+	catalog  module.ModelCatalog
 	handle   module.TaskHandle
 	status   module.TaskStatus
 	sessions []module.SessionInfo
@@ -227,6 +258,31 @@ func (h moduleTaskHost) call(ctx context.Context, req moduleHostRequest) (module
 func (h moduleTaskHost) EnsureClient(ctx context.Context, client module.ClientInfo) (module.SessionInfo, error) {
 	reply, err := h.call(ctx, moduleHostRequest{kind: "ensure-client", client: client})
 	return reply.session, err
+}
+
+func (h moduleTaskHost) OpenSession(ctx context.Context, client module.ClientInfo, title string) (module.SessionInfo, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "open-session", client: client, title: title})
+	return reply.session, err
+}
+
+func (h moduleTaskHost) CloseSession(ctx context.Context, client module.ClientInfo, sessionID string) (module.SessionInfo, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "close-session", client: client, sessionID: sessionID})
+	return reply.session, err
+}
+
+func (h moduleTaskHost) RenameSession(ctx context.Context, client module.ClientInfo, sessionID, title string) (module.SessionInfo, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "rename-session", client: client, sessionID: sessionID, title: title})
+	return reply.session, err
+}
+
+func (h moduleTaskHost) SetModel(ctx context.Context, client module.ClientInfo, sessionID, modelID string) (module.SessionInfo, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "set-model", client: client, sessionID: sessionID, modelID: modelID})
+	return reply.session, err
+}
+
+func (h moduleTaskHost) ListModels(ctx context.Context, client module.ClientInfo) (module.ModelCatalog, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "list-models", client: client})
+	return reply.catalog, err
 }
 
 func (h moduleTaskHost) StartTask(ctx context.Context, req module.TaskRequest) (module.TaskHandle, error) {
@@ -321,6 +377,33 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 			reply.session = m.sessionInfo(s)
 			reply.ok = true
 		}
+	case "open-session":
+		var s *Session
+		s, reply.err = m.openClientSession(req.client, req.title)
+		if s != nil {
+			reply.session = m.sessionInfo(s)
+			reply.ok = true
+		}
+	case "close-session":
+		reply.session, cmd, reply.err = m.closeClientSession(req.client, req.sessionID)
+		reply.ok = reply.err == nil
+	case "rename-session":
+		var s *Session
+		s, reply.err = m.renameClientSession(req.client, req.sessionID, req.title)
+		if s != nil {
+			reply.session = m.sessionInfo(s)
+			reply.ok = true
+		}
+	case "set-model":
+		var s *Session
+		s, reply.err = m.setClientSessionModel(req.client, req.sessionID, req.modelID)
+		if s != nil {
+			reply.session = m.sessionInfo(s)
+			reply.ok = true
+		}
+	case "list-models":
+		reply.catalog, reply.err = m.listClientModels(req.client)
+		reply.ok = reply.err == nil
 	case "start-task":
 		reply.handle, cmd, reply.err = m.startModuleTask(req.task)
 		reply.ok = reply.err == nil
@@ -398,10 +481,20 @@ func (m Model) moduleTaskCounts() (active, queued int) {
 }
 
 // serverNeedsTick reports whether any running server is in its
-// idle countdown (listening, no task, not yet idle): the only
-// state that needs the 1 s tick. A running task animates through
-// the ordinary spinner/second ticks; an idle server arms nothing.
+// idle countdown (listening, no task, not yet idle), or a
+// session-control action is still named on the strip: the only
+// states that need the 1 s tick. A running task animates through
+// the ordinary spinner/second ticks; an idle server with no
+// fresh control detail arms nothing, so the row rests static.
 func (m Model) serverNeedsTick() bool {
+	if m.moduleHost != nil && m.moduleHost.lastControlText != "" &&
+		time.Since(m.moduleHost.lastControlAt) < controlStripWindow {
+		for _, st := range m.serverStatuses {
+			if st.Running {
+				return true
+			}
+		}
+	}
 	for _, st := range m.serverStatuses {
 		st = m.effectiveServerStatus(st)
 		if st.Running && !st.Idle && st.IdleAfter > 0 && st.ActiveTasks == 0 && st.QueuedTasks == 0 {
@@ -489,18 +582,30 @@ func firstPromptLine(prompt string) string {
 	return "(empty)"
 }
 
+// controlStripWindow is how long a session-control action
+// (open/close/rename tab, change model) stays named on the
+// strip. The 1 s tick stays armed while the detail is fresh
+// (serverNeedsTick), so it clears itself and the row returns
+// to its static idle form with no tick armed.
+const controlStripWindow = 10 * time.Second
+
 // moduleActivityParts names what external clients are doing
-// right now, for the strip: the running task's client and its
-// current busy action ("ChatGPT", "Running shell…"), then the
-// head of the queue ("Claude", "queued: <first line>") and a
-// count of any further queued tasks. Empty when nothing remote
-// is running or queued.
+// right now, for the strip: the latest session-control action
+// while it is fresh ("ChatGPT", "changed the model to …"),
+// the running task's client and its current busy action
+// ("ChatGPT", "Running shell…"), then the head of the queue
+// ("Claude", "queued: <first line>") and a count of any
+// further queued tasks. Empty when nothing remote is running,
+// queued or just controlled.
 func (m Model) moduleActivityParts() []string {
 	state := m.moduleHost
 	if state == nil {
 		return nil
 	}
 	var parts []string
+	if state.lastControlText != "" && time.Since(state.lastControlAt) < controlStripWindow {
+		parts = append(parts, state.lastControlClient, state.lastControlText)
+	}
 	if state.activeID != "" {
 		if rec := m.moduleTaskRecord(state.activeID); rec != nil {
 			st := rec.snapshot()
@@ -1114,36 +1219,78 @@ func sanitizeClientName(name string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ensureClientSession creates or reuses the client's dedicated
-// tab, without stealing focus. The tab is a normal session:
-// durable id, the current model, build mode, persisted and
-// registered as an open tab, titled after the client (a custom
-// title, so title generation never renames it away).
-func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) {
-	if client.ID == "" {
-		return nil, fmt.Errorf("client id is required")
+// bindClientSession records sessionID as one of the client's
+// tabs and the client as its owner. Ownership lives in
+// sessionClients; clientSessions is the client's tab set.
+func (m *Model) bindClientSession(client module.ClientInfo, sessionID string) {
+	state := m.ensureModuleHost()
+	if state.clientSessions[client.ID] == nil {
+		state.clientSessions[client.ID] = map[string]bool{}
+	}
+	state.clientSessions[client.ID][sessionID] = true
+	state.sessionClients[sessionID] = client
+}
+
+// unbindClientSession drops a closing tab from its owner's set
+// (and from the default slot when it was the default, so the
+// next ensure/task recreates a default). The client keeps its
+// identity and its other tabs.
+func (m *Model) unbindClientSession(sessionID string) {
+	state := m.ensureModuleHost()
+	owner, ok := state.sessionClients[sessionID]
+	delete(state.sessionClients, sessionID)
+	if !ok {
+		return
+	}
+	if set := state.clientSessions[owner.ID]; set != nil {
+		delete(set, sessionID)
+		if len(set) == 0 {
+			delete(state.clientSessions, owner.ID)
+		}
+	}
+	if state.clientDefault[owner.ID] == sessionID {
+		delete(state.clientDefault, owner.ID)
+	}
+}
+
+// ownedClientSession resolves a session the client claims as
+// its own: the tab must be open and sessionClients must name
+// this client as its owner. Anything else — the local user's
+// tab, another client's tab, a closed or invented id — is the
+// same nil, so callers refuse them all as "unknown session"
+// and ids leak nothing across clients. On success the stored
+// client identity is refreshed (name/auth may have been
+// re-reported on reconnect).
+func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *Session {
+	if client.ID == "" || sessionID == "" {
+		return nil
+	}
+	state := m.ensureModuleHost()
+	owner, ok := state.sessionClients[sessionID]
+	if !ok || owner.ID != client.ID {
+		return nil
+	}
+	s := m.sessionByID(sessionID)
+	if s == nil {
+		return nil
 	}
 	client.Name = sanitizeClientName(client.Name)
-	state := m.ensureModuleHost()
-	if id, ok := state.clientSessions[client.ID]; ok {
-		if s := m.sessionByID(id); s != nil {
-			state.sessionClients[s.id] = client
-			if stampSessionOrigin(s, client) {
-				m.persistSession(s)
-			}
-			m.markClientActivity(s)
-			return s, nil
-		}
-		delete(state.clientSessions, client.ID)
+	state.sessionClients[s.id] = client
+	if stampSessionOrigin(s, client) {
+		m.persistSession(s)
 	}
-	model := ""
-	if len(m.sessions) > 0 {
-		model = m.cur().model
+	return s
+}
+
+// clientDisplayTitle is the title a new client tab gets when
+// the client asked for none (or the name collides): the
+// client's name, disambiguated with the id's tail like the
+// default tab always was.
+func (m *Model) clientDisplayTitle(client module.ClientInfo, title string) string {
+	title = sanitizeClientName(title)
+	if title == "" {
+		title = client.Name
 	}
-	if model == "" {
-		model = m.resolveStartupModel()
-	}
-	title := client.Name
 	if title == "" {
 		title = "MCP client"
 	}
@@ -1153,24 +1300,247 @@ func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) 
 			if len(short) > 4 {
 				short = short[len(short)-4:]
 			}
-			title = title + " · " + short
-			break
+			return title + " · " + short
 		}
 	}
+	return title
+}
+
+// createClientSession appends one new tab bound to the client,
+// without stealing focus: a normal session with a durable id,
+// the current model, build mode, the client's origin stamped,
+// persisted and registered as an open tab, titled as asked (a
+// custom title, so title generation never renames it away).
+// The caller decides whether it becomes the default tab and
+// what trace it carries.
+func (m *Model) createClientSession(client module.ClientInfo, title string) *Session {
+	model := ""
+	if len(m.sessions) > 0 {
+		model = m.cur().model
+	}
+	if model == "" {
+		model = m.resolveStartupModel()
+	}
 	s := newSession(NewDurableSessionID(), model, "build")
-	s.title = title
+	s.title = m.clientDisplayTitle(client, title)
 	s.customTitle = true
 	s.dir = m.cwd
 	stampSessionOrigin(&s, client)
 	m.sessions = append(m.sessions, s)
-	state.clientSessions[client.ID] = s.id
-	state.sessionClients[s.id] = client
+	m.bindClientSession(client, s.id)
 	created := &m.sessions[len(m.sessions)-1]
 	m.markClientActivity(created)
 	m.persistSession(created)
 	m.persistOpenTabs()
 	m.resize()
-	return created, nil
+	return created
+}
+
+// ensureClientSession creates or reuses the client's default
+// tab, without stealing focus. Closing the default tab (by the
+// client or the local user) does not end the client: the next
+// ensure recreates a default, even while extra tabs the client
+// opened stay open.
+func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) {
+	if client.ID == "" {
+		return nil, fmt.Errorf("client id is required")
+	}
+	client.Name = sanitizeClientName(client.Name)
+	state := m.ensureModuleHost()
+	if id, ok := state.clientDefault[client.ID]; ok {
+		if s := m.ownedClientSession(client, id); s != nil {
+			m.markClientActivity(s)
+			return s, nil
+		}
+		delete(state.clientDefault, client.ID)
+	}
+	s := m.createClientSession(client, "")
+	state.clientDefault[client.ID] = s.id
+	return s, nil
+}
+
+// appendClientTrace leaves the green system row a client's
+// session-control action leaves in a tab, so the history shows
+// what the client did. The caller persists the session.
+func (m *Model) appendClientTrace(s *Session, client module.ClientInfo, body string) {
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	kind := sanitizeClientName(client.Kind)
+	if kind == "" {
+		kind = s.OriginKind
+	}
+	m.appendToSession(s, Message{Role: "system", Body: body, OriginClient: name, OriginKind: kind})
+	m.markClientActivity(s)
+}
+
+// noteClientControl names a session-control action on the
+// strip for a few seconds and restarts the idle countdown, so
+// the action is seen live from any tab and the row then
+// settles back to static idle with no tick armed.
+func (m *Model) noteClientControl(client module.ClientInfo, text string) {
+	state := m.ensureModuleHost()
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		name = "External client"
+	}
+	state.lastControlClient = name
+	state.lastControlText = text
+	state.lastControlAt = time.Now()
+	m.touchServerActivity()
+	m.resize()
+}
+
+// openClientSession opens one more tab for the client, without
+// stealing focus. The new tab says who opened it.
+func (m *Model) openClientSession(client module.ClientInfo, title string) (*Session, error) {
+	if client.ID == "" {
+		return nil, fmt.Errorf("client id is required")
+	}
+	client.Name = sanitizeClientName(client.Name)
+	s := m.createClientSession(client, title)
+	name := client.Name
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	m.appendClientTrace(s, client, name+" opened this tab.")
+	m.persistSession(s)
+	m.noteClientControl(client, "opened tab “"+s.title+"”")
+	return s, nil
+}
+
+// closeClientSession closes one of the client's own tabs,
+// reusing closeSession: its remote tasks are cancelled, it
+// joins recently-closed, and its stored row persists (no
+// delete-row control exists). The closing tab's history and,
+// when the client has another tab, that tab both trace the
+// close; the strip names it either way. Focus never moves to
+// the client: closeSession only adjusts the active index when
+// the closed tab was the one being looked at.
+func (m *Model) closeClientSession(client module.ClientInfo, sessionID string) (module.SessionInfo, tea.Cmd, error) {
+	s := m.ownedClientSession(client, sessionID)
+	if s == nil {
+		return module.SessionInfo{}, nil, fmt.Errorf("unknown session")
+	}
+	info := m.sessionInfo(s)
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	m.appendClientTrace(s, client, name+" closed this tab.")
+	m.persistSession(s)
+	// Another of the client's tabs traces the close too, so it
+	// is visible in a tab that stays open.
+	otherID := ""
+	for i := range m.sessions {
+		if m.sessions[i].id != sessionID && m.ownedClientSession(client, m.sessions[i].id) != nil {
+			otherID = m.sessions[i].id
+			break
+		}
+	}
+	idx := -1
+	for i := range m.sessions {
+		if m.sessions[i].id == sessionID {
+			idx = i
+			break
+		}
+	}
+	m.closeSession(idx)
+	if otherID != "" {
+		if still := m.sessionByID(otherID); still != nil {
+			m.appendClientTrace(still, client, name+" closed the tab “"+info.Title+"”.")
+			m.persistSession(still)
+		}
+	}
+	m.noteClientControl(client, "closed tab “"+info.Title+"”")
+	// Closing cancelled the tab's remote tasks; the next queued
+	// task's start command rides back instead of waiting for a
+	// later path to drain it.
+	return info, m.takePendingModuleCmd(), nil
+}
+
+// renameClientSession renames one of the client's own tabs,
+// with a green trace in the tab and the strip naming it.
+func (m *Model) renameClientSession(client module.ClientInfo, sessionID, title string) (*Session, error) {
+	s := m.ownedClientSession(client, sessionID)
+	if s == nil {
+		return nil, fmt.Errorf("unknown session")
+	}
+	title = sanitizeClientName(title)
+	if title == "" {
+		return nil, fmt.Errorf("title is required")
+	}
+	s.title = title
+	s.customTitle = true
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	m.appendClientTrace(s, client, name+" renamed this tab to “"+title+"”.")
+	m.persistSession(s)
+	m.persistOpenTabs()
+	m.noteClientControl(client, "renamed tab to “"+title+"”")
+	return s, nil
+}
+
+// setClientSessionModel changes the model of one of the
+// client's own sessions, validated exactly like a turn's model
+// (providerForModel). Only the session changes: the local
+// user's selected/recent preferences are never touched, a
+// running turn keeps the model it captured at start, and a
+// queued task reads the new model when it starts. An unknown
+// id fails with a short list of valid ones.
+func (m *Model) setClientSessionModel(client module.ClientInfo, sessionID, modelID string) (*Session, error) {
+	s := m.ownedClientSession(client, sessionID)
+	if s == nil {
+		return nil, fmt.Errorf("unknown session")
+	}
+	modelID = strings.TrimSpace(modelID)
+	if _, ok := m.providerForModel(modelID); !ok {
+		valid := make([]string, 0, len(m.knownModels()))
+		for _, k := range m.knownModels() {
+			valid = append(valid, k.sessionID)
+		}
+		if len(valid) == 0 {
+			return nil, fmt.Errorf("unknown model %q; no models are configured", modelID)
+		}
+		short := valid
+		more := ""
+		if len(short) > 20 {
+			short = short[:20]
+			more = fmt.Sprintf(", +%d more (list_models)", len(valid)-20)
+		}
+		return nil, fmt.Errorf("unknown model %q; valid models: %s%s", modelID, strings.Join(short, ", "), more)
+	}
+	s.model = modelID
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		name = m.clientDisplayName(s.id)
+	}
+	m.appendClientTrace(s, client, name+" changed the model to "+modelID+".")
+	m.persistSession(s)
+	m.noteClientControl(client, "changed the model to "+modelID)
+	return s, nil
+}
+
+// listClientModels reports the known models (id + provider,
+// never keys or URLs) and the client's own sessions with the
+// model each currently uses.
+func (m *Model) listClientModels(client module.ClientInfo) (module.ModelCatalog, error) {
+	if client.ID == "" {
+		return module.ModelCatalog{}, fmt.Errorf("client id is required")
+	}
+	catalog := module.ModelCatalog{}
+	for _, k := range m.knownModels() {
+		catalog.Models = append(catalog.Models, module.SelectableModel{ID: k.sessionID, Provider: k.key.Provider})
+	}
+	for i := range m.sessions {
+		if owner, ok := m.ensureModuleHost().sessionClients[m.sessions[i].id]; ok && owner.ID == client.ID {
+			catalog.Sessions = append(catalog.Sessions, m.sessionInfo(&m.sessions[i]))
+		}
+	}
+	return catalog, nil
 }
 
 // sessionInfo reports one tab to a module.
@@ -1231,8 +1601,11 @@ func newModuleTaskID() (string, error) {
 	return "task_" + hex.EncodeToString(raw[:]), nil
 }
 
-// startModuleTask accepts one remote prompt: the client's tab is
-// ensured, the task queues FIFO, and the head starts at once
+// startModuleTask accepts one remote prompt: with an explicit
+// session it continues that tab of the client's (a local,
+// foreign, closed or invented id is refused as unknown); with
+// none it ensures the client's default tab, recreating it after
+// a close. The task queues FIFO, and the head starts at once
 // when nothing remote is running. The prompt enters the
 // transcript only when its turn starts, so a queued prompt never
 // leaks into an earlier turn's history.
@@ -1246,18 +1619,10 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 	state := m.ensureModuleHost()
 	var s *Session
 	if req.SessionID != "" {
-		if state.clientSessions[req.Client.ID] != req.SessionID {
-			return module.TaskHandle{}, nil, fmt.Errorf("session %q does not belong to this client", req.SessionID)
-		}
-		s = m.sessionByID(req.SessionID)
+		s = m.ownedClientSession(req.Client, req.SessionID)
 		if s == nil {
-			return module.TaskHandle{}, nil, fmt.Errorf("session %q is not open", req.SessionID)
+			return module.TaskHandle{}, nil, fmt.Errorf("unknown session")
 		}
-		// Refresh the stored client identity (name/auth may
-		// have been re-reported on reconnect).
-		req.Client.Name = sanitizeClientName(req.Client.Name)
-		state.sessionClients[s.id] = req.Client
-		stampSessionOrigin(s, req.Client)
 	} else {
 		var err error
 		s, err = m.ensureClientSession(req.Client)
@@ -1536,14 +1901,10 @@ func (m *Model) cancelModuleTasksForSession(sessionID string) {
 			m.queueModuleCmd(cmd)
 		}
 	}
-	// The client keeps its identity; its next task recreates a
-	// tab. The session->client record dies with the tab.
-	delete(state.sessionClients, sessionID)
-	for clientID, id := range state.clientSessions {
-		if id == sessionID {
-			delete(state.clientSessions, clientID)
-		}
-	}
+	// The client keeps its identity and its other tabs; if
+	// this was its default, the next task recreates one. The
+	// ownership record dies with the tab.
+	m.unbindClientSession(sessionID)
 }
 
 // queueModuleCmd parks a command produced on a path that cannot

@@ -141,7 +141,7 @@ Muse, Claude Code) le encarguen tareas:
 - `/start-mcp --rotate-token` genera un token nuevo e invalida
   el anterior al instante.
 - Varios clientes pueden estar conectados a la vez; cada uno
-  tiene su pestaña dedicada en la TUI y solo ve sus tareas.
+  tiene sus propias pestañas en la TUI y solo ve sus tareas.
   Las tareas se ejecutan de una en una, en orden FIFO, como
   turnos normales en el directorio de trabajo de gopencode y
   bajo el modo de permisos de `/settings`, igual que un turno
@@ -149,7 +149,20 @@ Muse, Claude Code) le encarguen tareas:
   y la tarea espera la respuesta del usuario.
 - Herramientas que expone: `start_task` (devuelve un `task_id`
   al instante), `get_task` (poll con espera de hasta 20 s),
-  `cancel_task`, `get_status` y `list_sessions`.
+  `cancel_task`, `get_status`, `list_sessions` y controles de
+  sesión para las pestañas propias del cliente: `list_models`,
+  `set_model`, `open_session`, `close_session` y
+  `rename_session`. Cada cliente tiene una pestaña por defecto
+  (se crea al conectar y se recrea si se cierra y llega otra
+  tarea) y puede abrir más; `start_task` acepta un
+  `session_id` explícito para continuar una pestaña concreta
+  suya, y `list_sessions` las marca con `yours: true`. Los
+  controles solo actúan sobre pestañas propias: las del
+  usuario y las de otros clientes se rechazan como
+  desconocidas. No hay herramienta de focus ni de borrado
+  (cerrar conserva la sesión guardada). `set_model` cambia
+  solo esa sesión, sin tocar las preferencias de modelo del
+  usuario.
 - Configuración no secreta en `~/.gopencode/settings.json`,
   clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
   "tunnel": true}`. Puerto 0 = efímero; si el puerto está
@@ -170,8 +183,10 @@ Muse, Claude Code) le encarguen tareas:
   nombra cliente y acción (`MCP server · ChatGPT · Running
   shell… · <host>`, en cola: `Claude · queued: <primera
   línea>`). Cancelar una tarea deja una fila system verde en
-  su pestaña. El origen persiste con la sesión y sobrevive a
-  un reinicio; el export lo nombra (`## User (ChatGPT via
+  su pestaña, y cada control de sesión también (abrir, cambiar
+  modelo, renombrar; cerrar se nombra en la tira). El origen
+  persiste con la sesión y sobrevive a un reinicio; el export
+  lo nombra (`## User (ChatGPT via
   MCP)`). Nunca roba el foco. Sin actividad, la fila pasa a
   idle estática y ningún tick queda armado.
 

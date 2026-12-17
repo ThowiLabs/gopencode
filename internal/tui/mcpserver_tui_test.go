@@ -22,6 +22,21 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
+// requireMCPServerModule skips when the mcpserver module is not
+// compiled in: deleting the module (its package plus the import
+// and Register line in internal/modules/all.go) must leave the
+// CLI building and the suite green — the golden rule. When the
+// module is present these tests run in full.
+func requireMCPServerModule(t *testing.T, m Model) {
+	t.Helper()
+	if m.modules == nil {
+		t.Skip("mcpserver module not compiled in")
+	}
+	if _, ok := m.modules.Module("mcpserver"); !ok {
+		t.Skip("mcpserver module not compiled in")
+	}
+}
+
 func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 	fake := newBlockingChatServer(t)
 	cfg := isolateConfigDir(t)
@@ -36,6 +51,7 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(t.TempDir())
+	requireMCPServerModule(t, m)
 	m.providers = []customProvider{{
 		ID: "acme", Name: "Acme", BaseURL: fake.URL + "/v1",
 		Models: []string{"acme-1"}, ModelCtx: map[string]int{"acme-1": 32768},
@@ -254,6 +270,7 @@ func TestStartMCPDialogRefreshAndCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(t.TempDir())
+	requireMCPServerModule(t, m)
 	m.providers = []customProvider{{
 		ID: "acme", Name: "Acme", BaseURL: fake.URL + "/v1",
 		Models: []string{"acme-1"}, ModelCtx: map[string]int{"acme-1": 32768},

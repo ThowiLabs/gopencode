@@ -190,7 +190,7 @@ slash commands (they join the `/` popup and dispatch like
 built-ins, and disappear when the module is disabled in
 `/modules` or deleted from source) and, through a host interface,
 drive the agent loop without importing the TUI: each connected
-client gets a dedicated tab, its tasks run as normal turns there
+client gets its own tabs, its tasks run as normal turns there
 under the `/settings` permission mode, and task execution
 serializes in a FIFO queue across clients. A running server
 module shows its state in the status strip (animated while a
@@ -221,13 +221,28 @@ static token, sent as an `Authorization: Bearer` header or as
 the old at once. No or invalid credential answers 401 with a
 `WWW-Authenticate` challenge. OAuth is a later phase on this
 same endpoint. Several clients connect at once, each with its
-own MCP session and dedicated tab, seeing only its own tasks;
+own MCP session and its own tabs, seeing only its own tasks;
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
-`list_sessions`. Each task is a normal turn in the client's
-tab, in gopencode's working directory, under the `/settings`
-permission mode exactly like a local turn. Client activity is
+`list_sessions`, plus session controls for the client's own
+tabs: `list_models`, `set_model`, `open_session`,
+`close_session`, `rename_session`. A client holds a default
+tab (created on first use, recreated if closed) and may open
+more; `start_task` takes an explicit `session_id` to continue
+a specific tab of its own, and `list_sessions` marks those
+`yours: true`. Controls and explicit-session tasks act only
+on the caller's own tabs — the local user's tabs and other
+clients' tabs are refused as unknown, indistinguishable from
+tabs that do not exist. There is no focus tool and no delete
+tool: closing a tab cancels its tasks and keeps its stored
+session. `set_model` validates against the known models
+(unknown id = error with the valid list) and changes only
+that session — never the user's selected/recent preferences;
+a running turn keeps its model, a queued task applies the
+new one when it starts. Each task is a normal turn in the
+client's tab, in gopencode's working directory, under the
+`/settings` permission mode exactly like a local turn. Client activity is
 fully visible, never a generic "task running": the client's
 messages render in its tab with a green bar and a
 `ChatGPT · MCP` label (white body; a local message typed in
@@ -239,7 +254,11 @@ its current action (`MCP server · ChatGPT · Running shell… ·
 <host>`), including queued tasks (`Claude · queued: <first
 line>`) without putting the queued prompt in the transcript
 early. Cancelling a task leaves a green system row in its
-tab. The origin (client name snapshot, never the ephemeral
+tab, and so does every session control: opening a tab,
+changing its model or renaming it traces in that tab, closing
+one names itself on the strip (and in another of the client's
+tabs when it has one), all live and without stealing focus.
+The origin (client name snapshot, never the ephemeral
 connection id) persists with the session, so the green
 marking and tab dot survive a relaunch; exports name it
 (`## User (ChatGPT via MCP)`). Focus is never stolen. After

@@ -63,7 +63,9 @@ var skillsSeedFS embed.FS
 // install keeps its old copy until deleted and reseeded.
 // Version 7 teaches it the green client-origin visibility
 // (label, tab dot, strip naming, cancel trace) — same caveat.
-const skillsSeedVersion = 7
+// Version 8 teaches it the client session controls (own tabs
+// only: list_models/set_model/open/close/rename) — same caveat.
+const skillsSeedVersion = 8
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

@@ -26,7 +26,11 @@ in visible tabs, one at a time in FIFO order, under the
   ChatGPT · Running shell… · <host>`), queued tasks included
   (`Claude · queued: <first line>`) without putting the queued
   prompt in the transcript early. Cancelling a task leaves a
-  green system row in its tab. The origin (client name
+  green system row in its tab, and so does every session
+  control (below): opening a tab, changing its model or
+  renaming it traces in that tab; closing one names itself on
+  the strip and in another of the client's tabs when it has
+  one. The origin (client name
   snapshot) persists with the session and survives a relaunch;
   exports name it (`## User (ChatGPT via MCP)`). Focus is
   never stolen.
@@ -36,7 +40,8 @@ in visible tabs, one at a time in FIFO order, under the
 Streamable HTTP `POST /mcp`, legacy initialize dialect
 (2025-03-26 / 2025-06-18 / 2025-11-25), loopback bind only.
 Each `initialize` issues an `Mcp-Session-Id`: one connected
-client, one dedicated tab. Several clients connect at once.
+client, one default tab (plus any it opens). Several clients
+connect at once.
 
 Auth is the persistent static token, as
 `Authorization: Bearer <token>` or `?token=<token>`. No or
@@ -47,9 +52,32 @@ password. OAuth is a later phase on this same endpoint.
 
 Tools: `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
-`list_sessions`. A client only ever sees its own tasks.
-`get_status` also reports the tunnel (`public_url`,
-`tunnel: up|starting|failed|disabled`).
+`list_sessions`, and session controls for the client's own
+tabs: `list_models`, `set_model`, `open_session`,
+`close_session`, `rename_session`. A client only ever sees
+its own tasks. `get_status` also reports the tunnel
+(`public_url`, `tunnel: up|starting|failed|disabled`).
+
+## Session controls (own tabs only)
+
+Each client holds a default tab (ensured at connect, recreated
+by the next task after it closes) and may open more with
+`open_session {title?}`. `start_task` takes an explicit
+`session_id` to continue a specific tab of its own; omit it
+for the default. `list_sessions` marks the caller's tabs
+`yours: true`. `list_models` reports the selectable models
+(`provider/model` + provider, no keys/URLs) and which model
+each of the caller's sessions uses; `set_model` changes one
+own session's model, validated against that catalog (unknown
+id = error with the valid list), never touching the user's
+selected/recent preferences — a running turn keeps its model,
+a queued task applies the new one at start. `close_session`
+closes an own tab (its tasks are cancelled, the stored row
+persists); `rename_session` renames one. There is no focus
+tool and no delete tool. Every control on the local user's
+tab, another client's tab, or an invented id is refused as
+`unknown session`, indistinguishable from a tab that does not
+exist.
 
 ## Public tunnel (phase 2)
 

@@ -1,0 +1,422 @@
+package tui
+
+// Tests for external-client session controls (module_host.go):
+// multi-tab ownership, open/close/rename/set-model/list-models
+// through the TaskHost, green traces, the strip naming the
+// action, model preferences untouched, and foreign/local/
+// unknown sessions refused indistinguishably. Fake model server
+// only; no real model, key or account.
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
+)
+
+// hostCall runs one TaskHost call from a goroutine (as a module
+// handler would) and pumps Update until it answers.
+func hostCall[T any](t *testing.T, pump *cmdPump, m *Model, what string, fn func() (T, error)) (T, error) {
+	t.Helper()
+	type result struct {
+		value T
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		value, err := fn()
+		ch <- result{value, err}
+	}()
+	var out result
+	done := false
+	*m = pump.pumpUntil(t, *m, what, func(Model) bool {
+		select {
+		case out = <-ch:
+			done = true
+		default:
+		}
+		return done
+	})
+	return out.value, out.err
+}
+
+func testModelWithTwoModels(t *testing.T, srvURL string) Model {
+	t.Helper()
+	m := testModelWithFakeProvider(t, srvURL)
+	m.providers[0].Models = []string{"acme-1", "acme-2"}
+	m.providers[0].ModelCtx = map[string]int{"acme-1": 32768, "acme-2": 32768}
+	return m
+}
+
+func lastTrace(s *Session) Message {
+	if s == nil || len(s.messages) == 0 {
+		return Message{}
+	}
+	return s.messages[len(s.messages)-1]
+}
+
+func TestModuleClientSessionControls(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithTwoModels(t, fake.URL)
+	m.sessionStore = openTestPersistStore(t)
+	// The local user's model preferences: set_model must never
+	// touch them, in memory or on disk.
+	selected := modelKey{Provider: "acme", Model: "acme-1"}
+	m.prefs.Selected = &selected
+	m.prefs.Recent = []modelKey{{Provider: "acme", Model: "acme-1"}}
+	m.prefs.save()
+	prefsBefore, err := os.ReadFile(modelPrefsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A running server row, so the strip can name control actions.
+	m.serverStatuses = map[string]module.ServerStatus{
+		"testserver": {
+			Running: true, Address: "127.0.0.1:9999", Clients: 2,
+			IdleAfter: time.Minute, LastActivity: time.Now(),
+		},
+	}
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	ctx := context.Background()
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+	clientB := module.ClientInfo{ID: "client-b", Name: "Claude Code", AuthMethod: "token-header", Kind: "mcp"}
+	localID := m.sessions[0].id
+
+	aDefault, err := hostCall(t, pump, &m, "ensure A", func() (module.SessionInfo, error) {
+		return host.EnsureClient(ctx, clientA)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bDefault, err := hostCall(t, pump, &m, "ensure B", func() (module.SessionInfo, error) {
+		return host.EnsureClient(ctx, clientB)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.active != 0 {
+		t.Fatalf("active = %d after ensures, want focus unmoved", m.active)
+	}
+
+	// open_session: a second tab for A, origin-stamped, traced,
+	// unseen, focus unmoved.
+	opened, err := hostCall(t, pump, &m, "open second", func() (module.SessionInfo, error) {
+		return host.OpenSession(ctx, clientA, "Second")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.ID == aDefault.ID || opened.Title != "Second" || opened.ClientID != "client-a" {
+		t.Fatalf("opened = %+v, want a new tab owned by A", opened)
+	}
+	second := m.sessionByID(opened.ID)
+	if second == nil || second.OriginClient != "ChatGPT" || second.OriginKind != "mcp" {
+		t.Fatalf("second tab origin = %+v, want ChatGPT/mcp", second)
+	}
+	if trace := lastTrace(second); trace.Role != "system" || trace.OriginClient != "ChatGPT" ||
+		!strings.Contains(trace.Body, "opened this tab") {
+		t.Fatalf("open trace = %+v, want a green system row", trace)
+	}
+	if !second.unseenActivity {
+		t.Fatal("second tab has no unseen-activity dot after open")
+	}
+	if m.active != 0 || len(m.sessions) != 4 {
+		t.Fatalf("active=%d sessions=%d, want focus unmoved with local+A+B+second", m.active, len(m.sessions))
+	}
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "ChatGPT") ||
+		!strings.Contains(strip, "opened tab") {
+		t.Fatalf("strip does not name the open action: %q", strip)
+	}
+
+	// list_models: catalog + only A's sessions with their models.
+	catalog, err := hostCall(t, pump, &m, "list models", func() (module.ModelCatalog, error) {
+		return host.ListModels(ctx, clientA)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 2 || catalog.Models[0].ID != "acme/acme-1" ||
+		catalog.Models[1].ID != "acme/acme-2" || catalog.Models[1].Provider != "acme" {
+		t.Fatalf("catalog models = %+v", catalog.Models)
+	}
+	if len(catalog.Sessions) != 2 {
+		t.Fatalf("catalog sessions = %+v, want A's two tabs only", catalog.Sessions)
+	}
+	for _, info := range catalog.Sessions {
+		if info.ClientID != "client-a" || info.Model != "acme/acme-1" {
+			t.Fatalf("catalog session = %+v, want A's tab on acme-1", info)
+		}
+		if info.ID == bDefault.ID || info.ID == localID {
+			t.Fatalf("catalog leaked a foreign/local session: %+v", info)
+		}
+	}
+
+	// set_model on A's second tab: session only, prefs intact.
+	set, err := hostCall(t, pump, &m, "set model", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientA, opened.ID, "acme/acme-2")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Model != "acme/acme-2" || m.sessionByID(opened.ID).model != "acme/acme-2" {
+		t.Fatalf("set_model = %+v, session model %q", set, m.sessionByID(opened.ID).model)
+	}
+	if m.sessionByID(aDefault.ID).model != "acme/acme-1" {
+		t.Fatal("set_model changed the default tab too")
+	}
+	if m.prefs.Selected == nil || *m.prefs.Selected != selected ||
+		len(m.prefs.Recent) != 1 || m.prefs.Recent[0] != selected {
+		t.Fatalf("prefs after set_model = %+v, want untouched", m.prefs)
+	}
+	prefsAfter, err := os.ReadFile(modelPrefsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(prefsAfter) != string(prefsBefore) {
+		t.Fatalf("model.json changed by set_model:\n%s\nwant:\n%s", prefsAfter, prefsBefore)
+	}
+	if trace := lastTrace(m.sessionByID(opened.ID)); trace.OriginClient != "ChatGPT" ||
+		!strings.Contains(trace.Body, "changed the model to acme/acme-2") {
+		t.Fatalf("set_model trace = %+v", trace)
+	}
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "changed the model to acme/acme-2") {
+		t.Fatalf("strip does not name the model change: %q", strip)
+	}
+
+	// Invalid model: error with the valid list; session unchanged.
+	_, err = hostCall(t, pump, &m, "set invalid model", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientA, opened.ID, "nope/nope-9")
+	})
+	if err == nil || !strings.Contains(err.Error(), "unknown model") ||
+		!strings.Contains(err.Error(), "acme/acme-1") || !strings.Contains(err.Error(), "acme/acme-2") {
+		t.Fatalf("invalid model error = %v, want the valid list", err)
+	}
+	if m.sessionByID(opened.ID).model != "acme/acme-2" {
+		t.Fatal("invalid set_model changed the session model")
+	}
+
+	// Ownership: foreign, local and invented sessions are the
+	// same "unknown session" on every control and on an
+	// explicit-session task.
+	attempts := []struct {
+		what   string
+		client module.ClientInfo
+		target string
+	}{
+		{"B on A's second", clientB, opened.ID},
+		{"B on A's default", clientB, aDefault.ID},
+		{"A on local", clientA, localID},
+		{"A on invented", clientA, "ses_invented"},
+	}
+	for _, attempt := range attempts {
+		if _, err := hostCall(t, pump, &m, attempt.what+" set", func() (module.SessionInfo, error) {
+			return host.SetModel(ctx, attempt.client, attempt.target, "acme/acme-2")
+		}); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("%s set_model err = %v, want unknown session", attempt.what, err)
+		}
+		if _, err := hostCall(t, pump, &m, attempt.what+" rename", func() (module.SessionInfo, error) {
+			return host.RenameSession(ctx, attempt.client, attempt.target, "Hijacked")
+		}); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("%s rename err = %v, want unknown session", attempt.what, err)
+		}
+		if _, err := hostCall(t, pump, &m, attempt.what+" close", func() (module.SessionInfo, error) {
+			return host.CloseSession(ctx, attempt.client, attempt.target)
+		}); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("%s close err = %v, want unknown session", attempt.what, err)
+		}
+		if _, err := hostCall(t, pump, &m, attempt.what+" task", func() (module.TaskHandle, error) {
+			return host.StartTask(ctx, module.TaskRequest{Client: attempt.client, Prompt: "hijack", SessionID: attempt.target})
+		}); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("%s start_task err = %v, want unknown session", attempt.what, err)
+		}
+	}
+	if m.sessionByID(opened.ID) == nil || m.sessionByID(opened.ID).title != "Second" {
+		t.Fatal("foreign attempts disturbed A's second tab")
+	}
+	if m.active != 0 {
+		t.Fatal("foreign attempts stole focus")
+	}
+
+	// rename own tab, traced.
+	renamed, err := hostCall(t, pump, &m, "rename second", func() (module.SessionInfo, error) {
+		return host.RenameSession(ctx, clientA, opened.ID, "Renamed")
+	})
+	if err != nil || renamed.Title != "Renamed" {
+		t.Fatalf("rename = %+v, %v", renamed, err)
+	}
+	if trace := lastTrace(m.sessionByID(opened.ID)); trace.OriginClient != "ChatGPT" ||
+		!strings.Contains(trace.Body, "renamed this tab to “Renamed”") {
+		t.Fatalf("rename trace = %+v", trace)
+	}
+
+	// close the second tab: tab gone, recently-closed holds it,
+	// the stored row persists with its traces, A's default tab
+	// traces the close, the strip names it, focus unmoved.
+	closed, err := hostCall(t, pump, &m, "close second", func() (module.SessionInfo, error) {
+		return host.CloseSession(ctx, clientA, opened.ID)
+	})
+	if err != nil || closed.Title != "Renamed" {
+		t.Fatalf("close = %+v, %v", closed, err)
+	}
+	if m.sessionByID(opened.ID) != nil {
+		t.Fatal("closed tab is still open")
+	}
+	inClosed := false
+	for _, s := range m.closed {
+		if s.id == opened.ID {
+			inClosed = true
+		}
+	}
+	if !inClosed {
+		t.Fatal("closed tab is not in recently-closed")
+	}
+	stored, err := LoadPersistedSession(m.sessionStore, opened.ID)
+	if err != nil {
+		t.Fatalf("closed session row does not persist: %v", err)
+	}
+	storedTrace := false
+	for _, msg := range stored.messages {
+		if strings.Contains(msg.Body, "closed this tab") && msg.OriginClient == "ChatGPT" {
+			storedTrace = true
+		}
+	}
+	if !storedTrace {
+		t.Fatalf("stored closed session lacks the close trace: %+v", stored.messages)
+	}
+	if trace := lastTrace(m.sessionByID(aDefault.ID)); trace.OriginClient != "ChatGPT" ||
+		!strings.Contains(trace.Body, "closed the tab “Renamed”") {
+		t.Fatalf("close trace in default tab = %+v", trace)
+	}
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "ChatGPT") ||
+		!strings.Contains(strip, "closed tab") {
+		t.Fatalf("strip does not name the close: %q", strip)
+	}
+	if m.active != 0 {
+		t.Fatal("close stole focus")
+	}
+
+	// Close the default tab too: the next task without a session
+	// recreates a fresh default and runs there.
+	if _, err := hostCall(t, pump, &m, "close default", func() (module.SessionInfo, error) {
+		return host.CloseSession(ctx, clientA, aDefault.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := hostCall(t, pump, &m, "task after close", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "hello again"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.SessionID == aDefault.ID || handle.SessionID == opened.ID {
+		t.Fatalf("task session = %q, want a recreated default tab", handle.SessionID)
+	}
+	m = pump.pumpUntil(t, m, "recreated-default task done", func(Model) bool {
+		st, ok := host.TaskStatus(handle.ID)
+		return ok && st.Terminal()
+	})
+	st, _ := host.TaskStatus(handle.ID)
+	if st.State != module.TaskDone || !strings.Contains(st.Result, "answer: hello again") {
+		t.Fatalf("recreated-default task = %+v", st)
+	}
+	if m.active != 0 {
+		t.Fatal("recreated default stole focus")
+	}
+
+	// Idle preserved: while the control detail is fresh the
+	// tick stays armed so it can clear itself; once it expires
+	// and the idle window passes, the row is static idle text
+	// and no countdown tick is needed.
+	status0 := m.serverStatuses["testserver"]
+	status0.LastActivity = time.Now().Add(-2 * time.Minute)
+	m.serverStatuses["testserver"] = status0
+	m.moduleHost.lastControlAt = time.Now()
+	if !m.serverNeedsTick() {
+		t.Fatal("fresh control detail does not arm the tick that clears it")
+	}
+	m.moduleHost.lastControlAt = time.Now().Add(-time.Minute)
+	status := m.serverStatuses["testserver"]
+	status.LastActivity = time.Now().Add(-2 * time.Minute)
+	m.serverStatuses["testserver"] = status
+	rows := m.serverStatusRows()
+	if len(rows) != 1 || !strings.Contains(stripANSI(rows[0]), "idle") ||
+		strings.Contains(stripANSI(rows[0]), "closed tab") {
+		t.Fatalf("idle row = %v, want static idle without the control detail", rows)
+	}
+	if m.serverNeedsTick() {
+		t.Fatal("idle server still needs a tick")
+	}
+}
+
+// TestModuleSetModelRunningAndQueued: a running turn keeps the
+// model it captured, a queued task picks up the model set while
+// it waited.
+func TestModuleSetModelRunningAndQueued(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithTwoModels(t, fake.URL)
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	ctx := context.Background()
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+
+	aDefault, err := hostCall(t, pump, &m, "ensure A", func() (module.SessionInfo, error) {
+		return host.EnsureClient(ctx, clientA)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := hostCall(t, pump, &m, "open second", func() (module.SessionInfo, error) {
+		return host.OpenSession(ctx, clientA, "Second")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := hostCall(t, pump, &m, "first task", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "first task", SessionID: aDefault.ID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the first turn's request reached the fake
+	// server (its model is captured by then), pumping Update so
+	// the host watcher stays armed.
+	m = pump.pumpUntil(t, m, "first request in flight", func(Model) bool {
+		return len(fake.recordedModels()) == 1
+	})
+	second, err := hostCall(t, pump, &m, "second task queued", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "second task", SessionID: opened.ID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.State != module.TaskQueued {
+		t.Fatalf("second task state = %q, want queued behind the first", second.State)
+	}
+	// Change both models mid-flight: the running turn keeps
+	// acme-1, the queued task starts on acme-2.
+	if _, err := hostCall(t, pump, &m, "set running model", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientA, aDefault.ID, "acme/acme-2")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostCall(t, pump, &m, "set queued model", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientA, opened.ID, "acme/acme-2")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake.releaseFirst()
+	m = pump.pumpUntil(t, m, "both tasks done", func(Model) bool {
+		a, _ := host.TaskStatus(first.ID)
+		b, _ := host.TaskStatus(second.ID)
+		return a.Terminal() && b.Terminal()
+	})
+	if got := fake.recordedModels(); len(got) != 2 || got[0] != "acme-1" || got[1] != "acme-2" {
+		t.Fatalf("request models = %v, want [acme-1 acme-2] (running kept, queued applied)", got)
+	}
+}

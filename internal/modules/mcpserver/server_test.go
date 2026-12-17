@@ -23,11 +23,15 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
-// fakeHost simulates the TUI host: a dedicated session per
-// client and a FIFO task queue with one running task.
+// fakeHost simulates the TUI host: a default session per client
+// plus extra tabs the client opens, ownership checked on every
+// control (foreign/local/unknown all "unknown session"), a model
+// catalog, and a FIFO task queue with one running task.
 type fakeHost struct {
 	mu       sync.Mutex
-	sessions map[string]module.SessionInfo // client id -> session
+	byID     map[string]module.SessionInfo // session id -> info (local included)
+	order    []string                      // session ids, local first
+	defaults map[string]string             // client id -> default session id
 	tasks    map[string]*module.TaskStatus
 	queue    []string
 	active   string
@@ -35,40 +39,166 @@ type fakeHost struct {
 	activity []module.ActivityEvent
 }
 
+var fakeModels = []module.SelectableModel{
+	{ID: "acme/acme-1", Provider: "acme"},
+	{ID: "acme/acme-2", Provider: "acme"},
+	{ID: "beta/beta-1", Provider: "beta"},
+}
+
 func newFakeHost() *fakeHost {
+	local := module.SessionInfo{ID: "ses_local", Title: "Local", Directory: "/work", Model: "acme/acme-1", Mode: "build", Active: true}
 	return &fakeHost{
-		sessions: map[string]module.SessionInfo{},
+		byID:     map[string]module.SessionInfo{local.ID: local},
+		order:    []string{local.ID},
+		defaults: map[string]string{},
 		tasks:    map[string]*module.TaskStatus{},
 	}
 }
 
-func (h *fakeHost) EnsureClient(ctx context.Context, client module.ClientInfo) (module.SessionInfo, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if info, ok := h.sessions[client.ID]; ok {
-		return info, nil
-	}
+// createLocked adds one tab for the client; the caller holds mu.
+func (h *fakeHost) createLocked(client module.ClientInfo, title string) module.SessionInfo {
 	h.seq++
+	if title == "" {
+		title = client.Name
+	}
 	info := module.SessionInfo{
 		ID:         fmt.Sprintf("ses_client_%d", h.seq),
-		Title:      client.Name,
+		Title:      title,
 		Directory:  "/work",
 		Model:      "acme/acme-1",
 		Mode:       "build",
 		ClientID:   client.ID,
 		ClientName: client.Name,
 	}
-	h.sessions[client.ID] = info
+	h.byID[info.ID] = info
+	h.order = append(h.order, info.ID)
+	return info
+}
+
+// ownedLocked resolves the client's own session; foreign, local
+// and unknown ids are the same miss. The caller holds mu.
+func (h *fakeHost) ownedLocked(client module.ClientInfo, sessionID string) (module.SessionInfo, bool) {
+	info, ok := h.byID[sessionID]
+	if !ok || info.ClientID == "" || info.ClientID != client.ID {
+		return module.SessionInfo{}, false
+	}
+	return info, true
+}
+
+func (h *fakeHost) EnsureClient(ctx context.Context, client module.ClientInfo) (module.SessionInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if id, ok := h.defaults[client.ID]; ok {
+		if info, ok := h.ownedLocked(client, id); ok {
+			return info, nil
+		}
+		delete(h.defaults, client.ID)
+	}
+	info := h.createLocked(client, "")
+	h.defaults[client.ID] = info.ID
 	return info, nil
 }
 
-func (h *fakeHost) StartTask(ctx context.Context, req module.TaskRequest) (module.TaskHandle, error) {
-	info, err := h.EnsureClient(ctx, req.Client)
-	if err != nil {
-		return module.TaskHandle{}, err
+func (h *fakeHost) OpenSession(ctx context.Context, client module.ClientInfo, title string) (module.SessionInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.createLocked(client, title), nil
+}
+
+func (h *fakeHost) CloseSession(ctx context.Context, client module.ClientInfo, sessionID string) (module.SessionInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	info, ok := h.ownedLocked(client, sessionID)
+	if !ok {
+		return module.SessionInfo{}, fmt.Errorf("unknown session")
 	}
-	if req.SessionID != "" && req.SessionID != info.ID {
-		return module.TaskHandle{}, fmt.Errorf("session %q does not belong to this client", req.SessionID)
+	delete(h.byID, sessionID)
+	for i, id := range h.order {
+		if id == sessionID {
+			h.order = append(h.order[:i], h.order[i+1:]...)
+			break
+		}
+	}
+	if h.defaults[client.ID] == sessionID {
+		delete(h.defaults, client.ID)
+	}
+	// The tab's tasks end with it, like closeSession.
+	for _, st := range h.tasks {
+		if st.SessionID == sessionID && !st.Terminal() {
+			st.State = module.TaskCancelled
+			st.FinishedAt = time.Now()
+			h.promoteLocked(st.ID)
+		}
+	}
+	return info, nil
+}
+
+func (h *fakeHost) RenameSession(ctx context.Context, client module.ClientInfo, sessionID, title string) (module.SessionInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	info, ok := h.ownedLocked(client, sessionID)
+	if !ok {
+		return module.SessionInfo{}, fmt.Errorf("unknown session")
+	}
+	if strings.TrimSpace(title) == "" {
+		return module.SessionInfo{}, fmt.Errorf("title is required")
+	}
+	info.Title = title
+	h.byID[sessionID] = info
+	return info, nil
+}
+
+func (h *fakeHost) SetModel(ctx context.Context, client module.ClientInfo, sessionID, modelID string) (module.SessionInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	info, ok := h.ownedLocked(client, sessionID)
+	if !ok {
+		return module.SessionInfo{}, fmt.Errorf("unknown session")
+	}
+	valid := make([]string, 0, len(fakeModels))
+	found := false
+	for _, model := range fakeModels {
+		valid = append(valid, model.ID)
+		if model.ID == modelID {
+			found = true
+		}
+	}
+	if !found {
+		return module.SessionInfo{}, fmt.Errorf("unknown model %q; valid models: %s", modelID, strings.Join(valid, ", "))
+	}
+	info.Model = modelID
+	h.byID[sessionID] = info
+	return info, nil
+}
+
+func (h *fakeHost) ListModels(ctx context.Context, client module.ClientInfo) (module.ModelCatalog, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	catalog := module.ModelCatalog{Models: append([]module.SelectableModel(nil), fakeModels...)}
+	for _, id := range h.order {
+		if info := h.byID[id]; info.ClientID == client.ID && client.ID != "" {
+			catalog.Sessions = append(catalog.Sessions, info)
+		}
+	}
+	return catalog, nil
+}
+
+func (h *fakeHost) StartTask(ctx context.Context, req module.TaskRequest) (module.TaskHandle, error) {
+	var info module.SessionInfo
+	if req.SessionID != "" {
+		h.mu.Lock()
+		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		h.mu.Unlock()
+		if !ok {
+			return module.TaskHandle{}, fmt.Errorf("unknown session")
+		}
+		info = owned
+	} else {
+		var err error
+		info, err = h.EnsureClient(ctx, req.Client)
+		if err != nil {
+			return module.TaskHandle{}, err
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -173,9 +303,9 @@ func (h *fakeHost) promoteLocked(finished string) {
 }
 
 func (h *fakeHost) listSessionsLocked() []module.SessionInfo {
-	out := []module.SessionInfo{{ID: "ses_local", Title: "Local", Directory: "/work", Model: "acme/acme-1", Mode: "build", Active: true}}
-	for _, info := range h.sessions {
-		out = append(out, info)
+	out := make([]module.SessionInfo, 0, len(h.order))
+	for _, id := range h.order {
+		out = append(out, h.byID[id])
 	}
 	return out
 }
@@ -434,8 +564,8 @@ func TestMCPServerMultiClientTools(t *testing.T) {
 	// tools/list: the five tools with annotations.
 	out := a.call("tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 5 {
-		t.Fatalf("tools/list = %d tools, want 5", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("tools/list = %d tools, want 10", len(tools))
 	}
 	byName := map[string]map[string]any{}
 	for _, raw := range tools {
@@ -448,7 +578,7 @@ func TestMCPServerMultiClientTools(t *testing.T) {
 	if byName["get_task"]["annotations"].(map[string]any)["readOnlyHint"] != true {
 		t.Fatal("get_task lacks readOnlyHint")
 	}
-	for _, name := range []string{"start_task", "get_task", "cancel_task", "get_status", "list_sessions"} {
+	for _, name := range []string{"start_task", "get_task", "cancel_task", "get_status", "list_sessions", "list_models", "set_model", "open_session", "close_session", "rename_session"} {
 		if byName[name]["title"] == nil || byName[name]["inputSchema"] == nil {
 			t.Fatalf("tool %s lacks title/schema", name)
 		}
@@ -826,4 +956,219 @@ func TestMCPServerTunnelFailureStaysLocal(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// toolErrorText extracts a tool error's message, failing when
+// the result is not an error.
+func toolErrorText(t *testing.T, result map[string]any) string {
+	t.Helper()
+	if result["isError"] != true {
+		t.Fatalf("result = %v, want a tool error", result)
+	}
+	content, ok := result["content"].([]any)
+	if !ok || len(content) == 0 {
+		t.Fatalf("tool error without content: %v", result)
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	return text
+}
+
+// TestMCPServerSessionControls covers phase 2 over real HTTP:
+// multi-tab ownership, yours marking, list_models/set_model,
+// open/close/rename, and foreign/local/unknown sessions refused
+// indistinguishably on every control and on explicit-session
+// start_task. Closing the default tab recreates it on the next
+// task.
+func TestMCPServerSessionControls(t *testing.T) {
+	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
+	a := &rpcClient{t: t, base: info.URL, token: token}
+	b := &rpcClient{t: t, base: info.URL, token: token}
+	initA := a.initialize("ChatGPT", "2025-11-25")
+	b.initialize("Claude Code", "2025-06-18")
+	// The initialize instructions name the session controls.
+	instructions, _ := initA["result"].(map[string]any)["instructions"].(string)
+	for _, want := range []string{"open_session", "list_sessions", "yours:true", "set_model", "close_session"} {
+		if !strings.Contains(instructions, want) {
+			t.Fatalf("instructions %q do not mention %q", instructions, want)
+		}
+	}
+
+	sessionsOf := func(c *rpcClient) []map[string]any {
+		out := toolJSON(t, c.tool("list_sessions", map[string]any{}))
+		raw := out["sessions"].([]any)
+		sessions := make([]map[string]any, 0, len(raw))
+		for _, item := range raw {
+			sessions = append(sessions, item.(map[string]any))
+		}
+		return sessions
+	}
+	yoursOf := func(c *rpcClient) []map[string]any {
+		var yours []map[string]any
+		for _, session := range sessionsOf(c) {
+			if session["yours"] == true {
+				yours = append(yours, session)
+			}
+		}
+		return yours
+	}
+
+	// yours marks only the caller's tab: local and B's are false.
+	aYours := yoursOf(a)
+	if len(aYours) != 1 {
+		t.Fatalf("A yours = %v, want its default tab only", aYours)
+	}
+	aDefault := aYours[0]["id"].(string)
+	bYours := yoursOf(b)
+	if len(bYours) != 1 || bYours[0]["id"] == aDefault {
+		t.Fatalf("B yours = %v, want its own default tab", bYours)
+	}
+	bDefault := bYours[0]["id"].(string)
+	for _, session := range sessionsOf(a) {
+		if session["id"] == "ses_local" && session["yours"] != false {
+			t.Fatalf("local session marked yours for A: %v", session)
+		}
+		if session["id"] == bDefault && session["yours"] != false {
+			t.Fatalf("B's session marked yours for A: %v", session)
+		}
+	}
+
+	// open_session adds a second tab bound to A.
+	opened := toolJSON(t, a.tool("open_session", map[string]any{"title": "Second"}))
+	aSecond, _ := opened["session_id"].(string)
+	if aSecond == "" || aSecond == aDefault || opened["title"] != "Second" {
+		t.Fatalf("open_session = %v, want a new titled tab", opened)
+	}
+	if got := len(yoursOf(a)); got != 2 {
+		t.Fatalf("A yours after open = %d, want 2 (multi-tab)", got)
+	}
+	if got := len(yoursOf(b)); got != 1 {
+		t.Fatalf("B yours after A opened = %d, want still 1", got)
+	}
+
+	// list_models: catalog ids + provider, and A's sessions with
+	// their models; B's and the local session are not A's.
+	catalog := toolJSON(t, a.tool("list_models", map[string]any{}))
+	models := catalog["models"].([]any)
+	if len(models) != 3 {
+		t.Fatalf("list_models = %v, want 3 models", models)
+	}
+	byID := map[string]map[string]any{}
+	for _, raw := range models {
+		model := raw.(map[string]any)
+		byID[model["id"].(string)] = model
+	}
+	if byID["acme/acme-2"]["provider"] != "acme" || byID["beta/beta-1"]["provider"] != "beta" {
+		t.Fatalf("list_models providers = %v", byID)
+	}
+	yourSessions := catalog["your_sessions"].([]any)
+	if len(yourSessions) != 2 {
+		t.Fatalf("your_sessions = %v, want A's two tabs", yourSessions)
+	}
+	usedBy := byID["acme/acme-1"]["used_by"].([]any)
+	if len(usedBy) != 2 {
+		t.Fatalf("acme/acme-1 used_by = %v, want A's two sessions", usedBy)
+	}
+
+	// set_model on A's own second tab; the catalog reflects it.
+	set := toolJSON(t, a.tool("set_model", map[string]any{"session_id": aSecond, "model": "acme/acme-2"}))
+	if set["model"] != "acme/acme-2" || set["session_id"] != aSecond {
+		t.Fatalf("set_model = %v", set)
+	}
+	catalog = toolJSON(t, a.tool("list_models", map[string]any{}))
+	for _, raw := range catalog["your_sessions"].([]any) {
+		session := raw.(map[string]any)
+		if session["id"] == aSecond && session["model"] != "acme/acme-2" {
+			t.Fatalf("second tab model after set_model = %v", session)
+		}
+		if session["id"] == aDefault && session["model"] != "acme/acme-1" {
+			t.Fatalf("default tab model changed too: %v", session)
+		}
+	}
+	// Invalid model: error naming the valid ids.
+	errText := toolErrorText(t, a.tool("set_model", map[string]any{"session_id": aSecond, "model": "nope/nope-9"}))
+	if !strings.Contains(errText, "unknown model") || !strings.Contains(errText, "acme/acme-1") || !strings.Contains(errText, "beta/beta-1") {
+		t.Fatalf("invalid model error = %q, want the valid list", errText)
+	}
+
+	// Ownership: every control on a foreign, local or invented
+	// session is the same "unknown session".
+	for _, target := range []string{aSecond, aDefault, "ses_local", "ses_invented"} {
+		caller := b
+		if target == "ses_local" || target == "ses_invented" {
+			caller = a
+		}
+		if got := toolErrorText(t, caller.tool("set_model", map[string]any{"session_id": target, "model": "acme/acme-2"})); got != "unknown session" {
+			t.Fatalf("set_model on %s = %q, want unknown session", target, got)
+		}
+		if got := toolErrorText(t, caller.tool("rename_session", map[string]any{"session_id": target, "title": "Hijacked"})); got != "unknown session" {
+			t.Fatalf("rename_session on %s = %q, want unknown session", target, got)
+		}
+		if got := toolErrorText(t, caller.tool("close_session", map[string]any{"session_id": target})); got != "unknown session" {
+			t.Fatalf("close_session on %s = %q, want unknown session", target, got)
+		}
+		if got := toolErrorText(t, caller.tool("start_task", map[string]any{"prompt": "hijack", "session_id": target})); got != "unknown session" {
+			t.Fatalf("start_task on %s = %q, want unknown session", target, got)
+		}
+	}
+	// A's tabs survived B's attempts untouched.
+	if got := len(yoursOf(a)); got != 2 {
+		t.Fatalf("A yours after foreign attempts = %d, want 2", got)
+	}
+
+	// A task runs in the explicitly named second tab.
+	started := toolJSON(t, a.tool("start_task", map[string]any{"prompt": "in second", "session_id": aSecond}))
+	if started["session_id"] != aSecond {
+		t.Fatalf("start_task session = %v, want the second tab %s", started["session_id"], aSecond)
+	}
+	cancelled := toolJSON(t, a.tool("cancel_task", map[string]any{"task_id": started["task_id"]}))
+	if cancelled["state"] != "cancelled" {
+		t.Fatalf("cancel in second tab = %v", cancelled)
+	}
+
+	// rename own tab; missing arguments are honest errors.
+	renamed := toolJSON(t, a.tool("rename_session", map[string]any{"session_id": aSecond, "title": "Renamed"}))
+	if renamed["title"] != "Renamed" {
+		t.Fatalf("rename_session = %v", renamed)
+	}
+	if got := toolErrorText(t, a.tool("rename_session", map[string]any{"session_id": aSecond})); !strings.Contains(got, "title") {
+		t.Fatalf("rename without title = %q", got)
+	}
+	if got := toolErrorText(t, a.tool("set_model", map[string]any{"session_id": aSecond})); !strings.Contains(got, "model") {
+		t.Fatalf("set_model without model = %q", got)
+	}
+	if got := toolErrorText(t, a.tool("close_session", map[string]any{})); !strings.Contains(got, "session_id") {
+		t.Fatalf("close without session_id = %q", got)
+	}
+
+	// close the second tab: gone from yours, and every later use
+	// is unknown session.
+	closed := toolJSON(t, a.tool("close_session", map[string]any{"session_id": aSecond}))
+	if closed["closed"] != true || closed["title"] != "Renamed" {
+		t.Fatalf("close_session = %v", closed)
+	}
+	if got := len(yoursOf(a)); got != 1 {
+		t.Fatalf("A yours after close = %d, want the default only", got)
+	}
+	if got := toolErrorText(t, a.tool("set_model", map[string]any{"session_id": aSecond, "model": "acme/acme-1"})); got != "unknown session" {
+		t.Fatalf("set_model on closed tab = %q, want unknown session", got)
+	}
+	if got := toolErrorText(t, a.tool("start_task", map[string]any{"prompt": "x", "session_id": aSecond})); got != "unknown session" {
+		t.Fatalf("start_task on closed tab = %q, want unknown session", got)
+	}
+
+	// Close the default tab: the next task without session_id
+	// recreates a fresh default.
+	toolJSON(t, a.tool("close_session", map[string]any{"session_id": aDefault}))
+	if got := len(yoursOf(a)); got != 0 {
+		t.Fatalf("A yours after closing default = %d, want 0", got)
+	}
+	recreated := toolJSON(t, a.tool("start_task", map[string]any{"prompt": "again"}))
+	newDefault, _ := recreated["session_id"].(string)
+	if newDefault == "" || newDefault == aDefault {
+		t.Fatalf("recreated default = %v, want a fresh tab", recreated)
+	}
+	if got := yoursOf(a); len(got) != 1 || got[0]["id"] != newDefault {
+		t.Fatalf("A yours after recreate = %v, want the new default", got)
+	}
+	toolJSON(t, a.tool("cancel_task", map[string]any{"task_id": recreated["task_id"]}))
 }

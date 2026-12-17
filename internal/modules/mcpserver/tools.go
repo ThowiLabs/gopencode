@@ -19,6 +19,16 @@ import (
 // clients may be connected at once; their tasks queue FIFO in
 // the host and each client only ever sees its own tasks —
 // ownership is checked on every poll and cancel.
+//
+// Session controls (list_models, set_model, open_session,
+// close_session, rename_session) act only on the calling
+// client's own tabs: the local user's tabs and other clients'
+// tabs are refused as "unknown session", indistinguishable from
+// tabs that do not exist. There is no focus tool (a client
+// never steals the user's view) and no delete tool (closing a
+// tab keeps its stored session). Every control is visible live
+// in the TUI: a green trace row in the affected tab and the
+// strip naming the client and the action.
 
 func toolDefinitions() []mcpproto.Tool {
 	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
@@ -28,12 +38,16 @@ func toolDefinitions() []mcpproto.Tool {
 			Title: "Start a coding task",
 			Description: "Queue a coding task for the gopencode agent in the user's project. " +
 				"Returns a task_id immediately; poll get_task for progress and the result. " +
-				"The task runs visibly in a dedicated tab in the user's terminal, under their " +
+				"The task runs visibly in one of your own tabs in the user's terminal, under their " +
 				"/settings permission mode exactly like a local turn. Tasks from several clients " +
-				"run one at a time in FIFO order, so a queued state is normal.",
+				"run one at a time in FIFO order, so a queued state is normal. " +
+				"Pass session_id to continue a specific tab of yours (from open_session, an earlier " +
+				"task, or list_sessions where yours is true); omit it to use your default tab, which " +
+				"is created on first use and recreated if you closed it. You cannot run tasks in the " +
+				"user's own tabs or another client's tabs.",
 			InputSchema: schema(`{"type":"object","properties":{` +
 				`"prompt":{"type":"string","description":"The task for the agent, in full."},` +
-				`"session_id":{"type":"string","description":"Optional: continue your own earlier session (the session_id a previous task returned)."}},` +
+				`"session_id":{"type":"string","description":"Optional: continue this tab of yours (open_session, an earlier task, or list_sessions with yours:true). Omit for your default tab."}},` +
 				`"required":["prompt"],"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "Start a coding task", DestructiveHint: true, OpenWorldHint: true,
@@ -75,12 +89,79 @@ func toolDefinitions() []mcpproto.Tool {
 			},
 		},
 		{
-			Name:        "list_sessions",
-			Title:       "List sessions",
-			Description: "Every open session/tab in gopencode, local and per-client, with model, mode and running state.",
+			Name:  "list_sessions",
+			Title: "List sessions",
+			Description: "Every open session/tab in gopencode, local and per-client, with model, mode and " +
+				"running state. yours:true marks your own tabs — the only ones start_task, set_model, " +
+				"close_session and rename_session accept.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "List sessions", ReadOnlyHint: true, IdempotentHint: true,
+			},
+		},
+		{
+			Name:  "list_models",
+			Title: "List models",
+			Description: "The models you may select for your own sessions (id provider/model, with its " +
+				"provider), and which model each of your sessions currently uses. Read-only.",
+			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
+			Annotations: &mcpproto.ToolAnnotations{
+				Title: "List models", ReadOnlyHint: true, IdempotentHint: true,
+			},
+		},
+		{
+			Name:  "set_model",
+			Title: "Set a session's model",
+			Description: "Change the model of one of your own sessions (session_id from open_session, an " +
+				"earlier task, or list_sessions with yours:true; model from list_models). Only that " +
+				"session changes — the user's own model preferences are never touched. A task already " +
+				"running keeps its model; a queued task uses the new one when it starts. The change is " +
+				"visible in the user's terminal.",
+			InputSchema: schema(`{"type":"object","properties":{` +
+				`"session_id":{"type":"string","description":"Your session to change (yours:true in list_sessions)."},` +
+				`"model":{"type":"string","description":"Model id provider/model, from list_models."}},` +
+				`"required":["session_id","model"],"additionalProperties":false}`),
+			Annotations: &mcpproto.ToolAnnotations{
+				Title: "Set a session's model", IdempotentHint: true,
+			},
+		},
+		{
+			Name:  "open_session",
+			Title: "Open a session tab",
+			Description: "Open a new tab bound to you, next to your default tab, without taking the user's " +
+				"focus. Returns its session_id; pass it to start_task to run tasks there. You may hold " +
+				"several tabs at once. The new tab is visible in the user's terminal.",
+			InputSchema: schema(`{"type":"object","properties":{` +
+				`"title":{"type":"string","description":"Optional tab title (your name when omitted)."}},` +
+				`"additionalProperties":false}`),
+			Annotations: &mcpproto.ToolAnnotations{
+				Title: "Open a session tab",
+			},
+		},
+		{
+			Name:  "close_session",
+			Title: "Close a session tab",
+			Description: "Close one of your own tabs (yours:true in list_sessions): its queued/running tasks " +
+				"are cancelled and the tab leaves the strip, but its stored session is kept — this never " +
+				"deletes history. Closing your default tab is fine; your next task without session_id " +
+				"recreates it. You cannot close the user's tabs or another client's.",
+			InputSchema: schema(`{"type":"object","properties":{` +
+				`"session_id":{"type":"string","description":"Your session to close (yours:true in list_sessions)."}},` +
+				`"required":["session_id"],"additionalProperties":false}`),
+			Annotations: &mcpproto.ToolAnnotations{
+				Title: "Close a session tab", DestructiveHint: true,
+			},
+		},
+		{
+			Name:        "rename_session",
+			Title:       "Rename a session tab",
+			Description: "Rename one of your own tabs (yours:true in list_sessions). The rename is visible in the user's terminal.",
+			InputSchema: schema(`{"type":"object","properties":{` +
+				`"session_id":{"type":"string","description":"Your session to rename (yours:true in list_sessions)."},` +
+				`"title":{"type":"string","description":"The new tab title."}},` +
+				`"required":["session_id","title"],"additionalProperties":false}`),
+			Annotations: &mcpproto.ToolAnnotations{
+				Title: "Rename a session tab", IdempotentHint: true,
 			},
 		},
 	}
@@ -148,7 +229,17 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 	case "get_status":
 		return s.toolGetStatus()
 	case "list_sessions":
-		return s.toolListSessions()
+		return s.toolListSessions(cl)
+	case "list_models":
+		return s.toolListModels(cl, params.Arguments)
+	case "set_model":
+		return s.toolSetModel(cl, params.Arguments)
+	case "open_session":
+		return s.toolOpenSession(cl, params.Arguments)
+	case "close_session":
+		return s.toolCloseSession(cl, params.Arguments)
+	case "rename_session":
+		return s.toolRenameSession(cl, params.Arguments)
 	default:
 		return mcpproto.ErrorResult("unknown tool: " + params.Name)
 	}
@@ -377,7 +468,7 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 	})
 }
 
-func (s *server) toolListSessions() mcpproto.ToolResult {
+func (s *server) toolListSessions(cl *client) mcpproto.ToolResult {
 	sessions := s.host.ListSessions()
 	out := make([]map[string]any, 0, len(sessions))
 	for _, info := range sessions {
@@ -390,10 +481,162 @@ func (s *server) toolListSessions() mcpproto.ToolResult {
 			"running":     info.Running,
 			"active":      info.Active,
 			"client_name": info.ClientName,
+			// yours marks the caller's own tabs: the only
+			// ones its controls and explicit-session tasks
+			// accept. The owner's client id itself is never
+			// reported (it is a credential of a sort).
+			"yours": info.ClientID != "" && info.ClientID == cl.info.ID,
 		})
 	}
 	return mcpproto.TextResult(map[string]any{
 		"sessions": out,
 		"clients":  s.clientList(),
+	})
+}
+
+// hostCallCtx bounds one host call, like start_task's: a wedged
+// TUI cannot hang the handler forever.
+func hostCallCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 30*time.Second)
+}
+
+func (s *server) toolListModels(cl *client, raw json.RawMessage) mcpproto.ToolResult {
+	var args struct{}
+	if err := decodeArgs(raw, &args); err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	ctx, cancel := hostCallCtx()
+	defer cancel()
+	catalog, err := s.host.ListModels(ctx, cl.info)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	usedBy := map[string][]string{}
+	yours := make([]map[string]any, 0, len(catalog.Sessions))
+	for _, info := range catalog.Sessions {
+		usedBy[info.Model] = append(usedBy[info.Model], info.ID)
+		yours = append(yours, map[string]any{
+			"id":      info.ID,
+			"title":   info.Title,
+			"model":   info.Model,
+			"running": info.Running,
+			"active":  info.Active,
+		})
+	}
+	models := make([]map[string]any, 0, len(catalog.Models))
+	for _, model := range catalog.Models {
+		used := usedBy[model.ID]
+		if used == nil {
+			used = []string{}
+		}
+		models = append(models, map[string]any{
+			"id":       model.ID,
+			"provider": model.Provider,
+			"used_by":  used,
+		})
+	}
+	return mcpproto.TextResult(map[string]any{
+		"models":        models,
+		"your_sessions": yours,
+	})
+}
+
+func (s *server) toolSetModel(cl *client, raw json.RawMessage) mcpproto.ToolResult {
+	var args struct {
+		SessionID string `json:"session_id"`
+		Model     string `json:"model"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	if args.SessionID == "" {
+		return mcpproto.ErrorResult("session_id is required")
+	}
+	if strings.TrimSpace(args.Model) == "" {
+		return mcpproto.ErrorResult("model is required")
+	}
+	ctx, cancel := hostCallCtx()
+	defer cancel()
+	info, err := s.host.SetModel(ctx, cl.info, args.SessionID, args.Model)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	s.touch(module.ActivityClient)
+	return mcpproto.TextResult(map[string]any{
+		"session_id": info.ID,
+		"title":      info.Title,
+		"model":      info.Model,
+	})
+}
+
+func (s *server) toolOpenSession(cl *client, raw json.RawMessage) mcpproto.ToolResult {
+	var args struct {
+		Title string `json:"title"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	ctx, cancel := hostCallCtx()
+	defer cancel()
+	info, err := s.host.OpenSession(ctx, cl.info, args.Title)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	s.touch(module.ActivityClient)
+	return mcpproto.TextResult(map[string]any{
+		"session_id": info.ID,
+		"title":      info.Title,
+		"model":      info.Model,
+	})
+}
+
+func (s *server) toolCloseSession(cl *client, raw json.RawMessage) mcpproto.ToolResult {
+	var args struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	if args.SessionID == "" {
+		return mcpproto.ErrorResult("session_id is required")
+	}
+	ctx, cancel := hostCallCtx()
+	defer cancel()
+	info, err := s.host.CloseSession(ctx, cl.info, args.SessionID)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	s.touch(module.ActivityClient)
+	return mcpproto.TextResult(map[string]any{
+		"session_id": info.ID,
+		"title":      info.Title,
+		"closed":     true,
+	})
+}
+
+func (s *server) toolRenameSession(cl *client, raw json.RawMessage) mcpproto.ToolResult {
+	var args struct {
+		SessionID string `json:"session_id"`
+		Title     string `json:"title"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	if args.SessionID == "" {
+		return mcpproto.ErrorResult("session_id is required")
+	}
+	if strings.TrimSpace(args.Title) == "" {
+		return mcpproto.ErrorResult("title is required")
+	}
+	ctx, cancel := hostCallCtx()
+	defer cancel()
+	info, err := s.host.RenameSession(ctx, cl.info, args.SessionID, args.Title)
+	if err != nil {
+		return mcpproto.ErrorResult(err.Error())
+	}
+	s.touch(module.ActivityClient)
+	return mcpproto.TextResult(map[string]any{
+		"session_id": info.ID,
+		"title":      info.Title,
 	})
 }

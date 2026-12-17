@@ -171,6 +171,16 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 		s := m.sessionByID(started["session_id"].(string))
 		return s != nil && s.running && len(s.messages) >= 2
 	})
+	// The real module stamps the origin (kind "mcp" from the
+	// module, name snapshot from initialize), and the strip
+	// names the client and its action instead of a task count.
+	if s := m.sessionByID(started["session_id"].(string)); s.OriginClient != "ChatGPT" || s.OriginKind != "mcp" ||
+		len(s.messages) == 0 || s.messages[0].OriginClient != "ChatGPT" || s.messages[0].OriginKind != "mcp" {
+		t.Fatalf("client tab/message origin not stamped: tab %q/%q messages %+v", s.OriginClient, s.OriginKind, s.messages)
+	}
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "MCP server · ChatGPT ·") || strings.Contains(strip, "task running") {
+		t.Fatalf("strip does not name the client action:\n%s", strip)
+	}
 	fake.releaseFirst()
 	m = pump.pumpUntil(t, m, "task done in tab", func(m Model) bool {
 		s := m.sessionByID(started["session_id"].(string))

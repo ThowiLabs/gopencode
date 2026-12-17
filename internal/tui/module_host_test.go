@@ -355,8 +355,8 @@ func TestModuleHostMultiClientFIFO(t *testing.T) {
 	pump := newCmdPump()
 	pump.run(waitModuleHostCmd(m.moduleHost))
 
-	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query"}
-	clientB := module.ClientInfo{ID: "client-b", Name: "Claude Code", AuthMethod: "token-header"}
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+	clientB := module.ClientInfo{ID: "client-b", Name: "Claude Code", AuthMethod: "token-header", Kind: "mcp"}
 
 	// Both clients connect: each gets a dedicated tab, focus
 	// stays on the local session.
@@ -530,8 +530,8 @@ func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
 	pump := newCmdPump()
 	pump.run(waitModuleHostCmd(m.moduleHost))
 
-	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT"}
-	clientB := module.ClientInfo{ID: "client-b", Name: "Claude"}
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", Kind: "mcp"}
+	clientB := module.ClientInfo{ID: "client-b", Name: "Claude", Kind: "mcp"}
 
 	start := func(client module.ClientInfo, prompt string) module.TaskHandle {
 		ch := make(chan module.TaskHandle, 1)
@@ -556,7 +556,8 @@ func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
 	handleA := start(clientA, "first task")
 	handleB := start(clientB, "second task")
 
-	// Cancel the queued task: it never reaches the transcript.
+	// Cancel the queued task: its prompt never reaches the
+	// transcript, but the cancellation leaves its green trace.
 	cancelCh := make(chan module.TaskStatus, 1)
 	go func() {
 		st, ok, err := host.CancelTask(context.Background(), handleB.ID)
@@ -576,8 +577,10 @@ func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
 			return false
 		}
 	})
-	if s := m.sessionByID(handleB.SessionID); s != nil && len(s.messages) != 0 {
-		t.Fatalf("cancelled queued task left transcript messages: %+v", s.messages)
+	if s := m.sessionByID(handleB.SessionID); s == nil || len(s.messages) != 1 ||
+		s.messages[0].Role != "system" || s.messages[0].OriginClient != "Claude" ||
+		!strings.Contains(s.messages[0].Body, "Claude cancelled the queued task: second task") {
+		t.Fatalf("cancelled queued task trace = %+v, want one green system row", s.messages)
 	}
 
 	// Cancel the running task: its turn stops, the tab settles.
@@ -601,6 +604,17 @@ func TestModuleHostCancelQueuedAndRunning(t *testing.T) {
 	})
 	if s := m.sessionByID(handleA.SessionID); s == nil || s.running {
 		t.Fatal("client A tab still running after cancel")
+	}
+	// The running task's cancellation also traces, origin-stamped,
+	// as the tab's last row; its prompt carries the origin too.
+	sA := m.sessionByID(handleA.SessionID)
+	if len(sA.messages) == 0 || sA.messages[0].OriginClient != "ChatGPT" {
+		t.Fatalf("task A prompt not origin-stamped: %+v", sA.messages)
+	}
+	last := sA.messages[len(sA.messages)-1]
+	if last.Role != "system" || last.OriginClient != "ChatGPT" || last.OriginKind != "mcp" ||
+		!strings.Contains(last.Body, "ChatGPT cancelled the task.") {
+		t.Fatalf("running cancel trace = %+v, want the green system row last", last)
 	}
 	fake.releaseFirst()
 }

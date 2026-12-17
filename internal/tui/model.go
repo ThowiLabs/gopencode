@@ -95,6 +95,33 @@ type Message struct {
 	// call's persisted arguments (persist.go), so each call
 	// keeps showing the list it wrote.
 	Todos []todoItem
+	// OriginClient/OriginKind mark a message that came from an
+	// external client instead of the local user (module_host.go
+	// stamps them when a remote task's turn starts, and on the
+	// system rows its actions leave): OriginClient is the
+	// client's display-name snapshot ("ChatGPT" — never its
+	// ephemeral connection id), OriginKind the channel the
+	// module reported ("mcp"). Empty OriginClient is the local
+	// user, even inside a client's tab. Display-only: the block
+	// renders with a green bar and a "ChatGPT · MCP" label, the
+	// export names it, and agentHistory never sends it to the
+	// model — the prompt arrives as a plain user message.
+	OriginClient string
+	OriginKind   string
+}
+
+// originLabel is the transcript label of an external client's
+// message ("ChatGPT · MCP"), or "" for a local message. The kind
+// is data from the module, upper-cased for display; the host
+// itself knows no channel names.
+func (msg Message) originLabel() string {
+	if msg.OriginClient == "" {
+		return ""
+	}
+	if msg.OriginKind == "" {
+		return msg.OriginClient
+	}
+	return msg.OriginClient + " · " + strings.ToUpper(msg.OriginKind)
 }
 
 // Model is the Bubble Tea model for the gopencode TUI.
@@ -2297,6 +2324,7 @@ type msgRenderKey struct {
 	width                                        int
 	mode, permMode, diffView, diffWrapping       string
 	role, title, body, detail, patch, pendingDiff string
+	originClient, originKind                      string
 	images                                        []image.AttachedImage
 	files                                         []diffFile
 	todos                                         []todoItem
@@ -2311,6 +2339,7 @@ func (k msgRenderKey) equal(o msgRenderKey) bool {
 		k.diffView != o.diffView || k.diffWrapping != o.diffWrapping ||
 		k.role != o.role || k.title != o.title || k.body != o.body ||
 		k.detail != o.detail || k.patch != o.patch || k.pendingDiff != o.pendingDiff ||
+		k.originClient != o.originClient || k.originKind != o.originKind ||
 		k.expanded != o.expanded || k.pending != o.pending || k.failed != o.failed ||
 		k.executing != o.executing || !k.thinkStarted.Equal(o.thinkStarted) ||
 		!k.thinkEnded.Equal(o.thinkEnded) || k.thinkingShow != o.thinkingShow ||
@@ -2331,6 +2360,7 @@ func (m *Model) messageRenderKeyEnv(msg Message, width int, mode string, env ren
 		width: width, mode: mode,
 		permMode: env.permMode, diffView: env.diffView, diffWrapping: env.diffWrapping,
 		role: msg.Role, title: msg.Title, body: msg.Body, detail: msg.Detail,
+		originClient: msg.OriginClient, originKind: msg.OriginKind,
 		images: msg.Images, files: msg.Files, todos: msg.Todos,
 		expanded: msg.expanded, pending: msg.pending, failed: msg.failed, executing: msg.executing,
 		patch: msg.Patch, pendingDiff: msg.PendingDiff,
@@ -2524,10 +2554,24 @@ func (m Model) renderTranscript() string {
 func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 	switch msg.Role {
 	case "user":
+		// An external client's message (OriginClient set) keeps
+		// the user block's shape and white body, but its bar is
+		// the success green and a green label line names the
+		// client ("ChatGPT · MCP") — interaction like the local
+		// user's, visibly not the local user. A local message in
+		// the same tab renders in the agent colour as always.
+		bar := agentColor(mode)
+		if msg.OriginClient != "" {
+			bar = successFG
+		}
 		var out []string
-		out = append(out, blockBarRow(width, agentColor(mode)))
+		out = append(out, blockBarRow(width, bar))
+		if label := msg.originLabel(); label != "" {
+			label = truncateWidth(label, width-5)
+			out = append(out, blockBarSeg(bar)+blockSpaces(2)+fgBgText(successFG, bgBlock, label)+blockSpaces(width-3-lipgloss.Width(label)))
+		}
 		for _, line := range wrapText(msg.Body, width-5) {
-			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+fgBgText(fgBase, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
+			out = append(out, blockBarSeg(bar)+blockSpaces(2)+fgBgText(fgBase, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
 		}
 		// Attached images render as muted lines inside the
 		// user block, one per image: opencode shows the
@@ -2536,9 +2580,9 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		// so the name, dimensions, mime and size stand in.
 		for i, img := range msg.Images {
 			line := truncateWidth(img.SizeLabel(i+1), width-5)
-			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+fgBgText(fgMuted, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
+			out = append(out, blockBarSeg(bar)+blockSpaces(2)+fgBgText(fgMuted, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
 		}
-		out = append(out, blockBarRow(width, agentColor(mode)))
+		out = append(out, blockBarRow(width, bar))
 		return out
 	case "assistant":
 		// Piece 9: assistant text is markdown (ocd
@@ -2678,9 +2722,16 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		return []string{line}
 	default:
 		// System notices (ocd's muted notices are pad(3) too).
+		// A notice an external client's action left (its cancel
+		// trace, say) is green instead of muted, so the history
+		// shows what the client did.
 		var out []string
 		for _, line := range wrapText(msg.Body, width-3) {
-			out = append(out, "   "+mutedText(line))
+			if msg.OriginClient != "" {
+				out = append(out, "   "+successText(line))
+			} else {
+				out = append(out, "   "+mutedText(line))
+			}
 		}
 		return out
 	}
@@ -3004,7 +3055,9 @@ func (m Model) tabStripWithPlus(showPlus bool) string {
 
 // renderTab renders one tab of the given width: the indicator (2
 // cells + 1 space, empty when idle, a spinner while the session
-// runs), the title, padded to width, and a visible close mark
+// runs — green while an external client's task runs, with a
+// green dot for its unseen activity), the title, padded to
+// width, and a visible close mark
 // (" ×", the last 2 cells) that closes the tab on click. ocd has
 // NO visible close mark on its tabs (only middle-click / the tab
 // menu close them); the × is a deliberate addition beyond ocd 1:1,
@@ -3016,6 +3069,16 @@ func (m Model) tabStripWithPlus(showPlus bool) string {
 // "New session" tab whose indicator is " + "), so it shows that
 // indicator instead of the blank one.
 func (m Model) renderTab(s Session, width int, active, home bool) string {
+	// The indicator: a spinner while the session runs (green
+	// while an external client's task is the one running), else
+	// a green dot on a client tab with activity the user has
+	// not seen yet (module_host.go tabIndicator). Local tabs at
+	// rest keep ocd's blank indicator, byte for byte.
+	glyph, green, show := m.tabIndicator(s)
+	indColor := accent
+	if green {
+		indColor = successFG
+	}
 	if width < 6 {
 		// Too narrow for the close mark: the old layout.
 		title := truncateWidth(s.title, maxInt(0, width-3))
@@ -3024,16 +3087,21 @@ func (m Model) renderTab(s Session, width int, active, home bool) string {
 			ind := raisedSpaces(3)
 			if home {
 				ind = lipgloss.NewStyle().Foreground(tabPlus).Background(bgRaised).Render(" + ")
-			} else if s.running {
-				ind = lipgloss.NewStyle().Foreground(accent).Background(bgRaised).Render(m.spinnerGlyph()) + raisedSpaces(2)
+			} else if show {
+				ind = lipgloss.NewStyle().Foreground(indColor).Background(bgRaised).Render(glyph) + raisedSpaces(2)
 			}
 			return ind + lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(title) + pad
 		}
-		ind := "   "
-		if s.running {
-			ind = m.spinnerGlyph() + "  "
+		rest := title + strings.Repeat(" ", maxInt(0, width-3-lipgloss.Width(title)))
+		if show && green {
+			return lipgloss.NewStyle().Foreground(successFG).Background(bgBase).Render(glyph) +
+				lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render("  "+rest)
 		}
-		return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + title + strings.Repeat(" ", maxInt(0, width-3-lipgloss.Width(title))))
+		ind := "   "
+		if show {
+			ind = glyph + "  "
+		}
+		return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + rest)
 	}
 	title := truncateWidth(s.title, maxInt(0, width-5))
 	pad := raisedSpaces(maxInt(0, width-5-lipgloss.Width(title)))
@@ -3041,19 +3109,24 @@ func (m Model) renderTab(s Session, width int, active, home bool) string {
 		ind := raisedSpaces(3)
 		if home {
 			ind = lipgloss.NewStyle().Foreground(tabPlus).Background(bgRaised).Render(" + ")
-		} else if s.running {
+		} else if show {
 			// Piece 8: the tab spinner animates with the status
 			// strip (ocd's tab pulse, same 80 ms frames).
-			ind = lipgloss.NewStyle().Foreground(accent).Background(bgRaised).Render(m.spinnerGlyph()) + raisedSpaces(2)
+			ind = lipgloss.NewStyle().Foreground(indColor).Background(bgRaised).Render(glyph) + raisedSpaces(2)
 		}
 		return ind + lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(title) + pad +
 			lipgloss.NewStyle().Foreground(fgBase).Bold(true).Background(bgRaised).Render(" ×")
 	}
-	ind := "   "
-	if s.running {
-		ind = m.spinnerGlyph() + "  "
+	rest := title + strings.Repeat(" ", maxInt(0, width-5-lipgloss.Width(title))) + " ×"
+	if show && green {
+		return lipgloss.NewStyle().Foreground(successFG).Background(bgBase).Render(glyph) +
+			lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render("  "+rest)
 	}
-	return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + title + strings.Repeat(" ", maxInt(0, width-5-lipgloss.Width(title))) + " ×")
+	ind := "   "
+	if show {
+		ind = glyph + "  "
+	}
+	return lipgloss.NewStyle().Foreground(fgMuted).Background(bgBase).Render(ind + rest)
 }
 
 // statusStrip is ocd's busy strip: idle = one row, the "Jump to

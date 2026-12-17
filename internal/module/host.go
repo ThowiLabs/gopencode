@@ -128,13 +128,18 @@ type ServerModule interface {
 // stable identity for the connection (an MCP session id, an OAuth
 // subject, ...); Name/Version are what the client reported;
 // AuthMethod names how it authenticated ("token-header",
-// "token-query", "oauth", ...). The host keeps one dedicated
-// session per client ID.
+// "token-query", "oauth", ...). Kind names the client channel
+// (the MCP server module reports "mcp"): the host stamps it, with
+// the name snapshot, as the origin of the client's tab and
+// messages, so the TUI can mark them without knowing which module
+// connected the client. The host keeps one dedicated session per
+// client ID.
 type ClientInfo struct {
 	ID         string
 	Name       string
 	Version    string
 	AuthMethod string
+	Kind       string
 }
 
 // TaskRequest is one unit of remote work: a prompt from a client.

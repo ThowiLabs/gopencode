@@ -41,6 +41,19 @@ type Session struct {
 	// todowrite has completed in this session yet; an empty
 	// non-nil list means the model cleared it.
 	todos []todoItem
+	// OriginClient/OriginKind: the external client this tab
+	// belongs to (name snapshot + channel, as on Message),
+	// stamped when the client's tab is ensured and persisted
+	// with the session, so the tab's green indicator survives a
+	// relaunch. Empty is a local tab. unseenActivity is the
+	// in-memory "the client did something here since you last
+	// looked" flag behind the tab's green dot: set by remote
+	// activity while another tab is active (and on restore of
+	// an origin tab), cleared when the tab is visited. Never
+	// persisted.
+	OriginClient   string
+	OriginKind     string
+	unseenActivity bool
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting
 	// phase ("Waiting for <model>…"). Permission/Question are
@@ -143,6 +156,8 @@ func (m *Model) saveSession() {
 // widgets: draft text, transcript content, and scroll position.
 func (m *Model) loadSession() {
 	s := m.cur()
+	// Visiting the tab clears its unseen-activity dot.
+	s.unseenActivity = false
 	m.textarea.SetValue(s.draft)
 	m.textarea.CursorEnd()
 	m.resize() // rebuilds the viewport content for this session

@@ -160,8 +160,20 @@ Muse, Claude Code) le encarguen tareas:
   loopback).
 - El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
   archivo nunca se pega para depurar; `settings.json` sí.
-- La tira de estado muestra el servidor mientras corre
-  (tareas, clientes, cuenta atrás de idle o idle estático).
+- La tira de estado muestra el servidor mientras corre. La
+  actividad de cada cliente se ve entera: sus mensajes van en
+  su pestaña con barra verde y etiqueta `ChatGPT · MCP`
+  (cuerpo blanco; un mensaje local en esa pestaña va en color
+  normal; el origen es solo visual, el modelo ve el prompt
+  pelado), la pestaña muestra spinner verde mientras actúa y
+  punto verde de actividad sin ver hasta visitarla, y la tira
+  nombra cliente y acción (`MCP server · ChatGPT · Running
+  shell… · <host>`, en cola: `Claude · queued: <primera
+  línea>`). Cancelar una tarea deja una fila system verde en
+  su pestaña. El origen persiste con la sesión y sobrevive a
+  un reinicio; el export lo nombra (`## User (ChatGPT via
+  MCP)`). Nunca roba el foco. Sin actividad, la fila pasa a
+  idle estática y ningún tick queda armado.
 
 ## Advertencias
 

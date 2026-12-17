@@ -478,6 +478,7 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 			Name:       name,
 			Version:    sanitizeClientName(params.ClientInfo.Version),
 			AuthMethod: authMethod,
+			Kind:       "mcp",
 		},
 		protocol:  mcpproto.NegotiateVersion(params.ProtocolVersion),
 		connected: time.Now(),
@@ -536,7 +537,7 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMetho
 		name = "MCP client"
 	}
 	cl = &client{
-		info:      module.ClientInfo{ID: id, Name: name, AuthMethod: authMethod},
+		info:      module.ClientInfo{ID: id, Name: name, AuthMethod: authMethod, Kind: "mcp"},
 		connected: time.Now(),
 		lastSeen:  time.Now(),
 	}

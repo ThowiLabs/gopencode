@@ -227,7 +227,23 @@ task execution serializes FIFO across clients. Tools:
 (long-poll, max 20 s), `cancel_task`, `get_status`,
 `list_sessions`. Each task is a normal turn in the client's
 tab, in gopencode's working directory, under the `/settings`
-permission mode exactly like a local turn. After `idleSeconds`
+permission mode exactly like a local turn. Client activity is
+fully visible, never a generic "task running": the client's
+messages render in its tab with a green bar and a
+`ChatGPT · MCP` label (white body; a local message typed in
+that tab keeps the normal colour, and the origin is
+display-only — the model sees the bare prompt), its tab shows
+a green spinner while it acts and a green dot for unseen
+activity until visited, and the strip names the client and
+its current action (`MCP server · ChatGPT · Running shell… ·
+<host>`), including queued tasks (`Claude · queued: <first
+line>`) without putting the queued prompt in the transcript
+early. Cancelling a task leaves a green system row in its
+tab. The origin (client name snapshot, never the ephemeral
+connection id) persists with the session, so the green
+marking and tab dot survive a relaunch; exports name it
+(`## User (ChatGPT via MCP)`). Focus is never stolen. After
+`idleSeconds`
 (default 60) with no task and no authenticated request the
 strip row goes static and no tick stays armed; the server
 keeps listening until stopped. Non-secret config lives in

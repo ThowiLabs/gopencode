@@ -262,6 +262,7 @@ func (m *Model) loadPersistedSessions() {
 			m.active = newest
 		}
 		m.textarea.Reset()
+		m.sessions[m.active].unseenActivity = false
 		if m.ready {
 			m.loadSession()
 		}
@@ -287,6 +288,7 @@ func (m *Model) loadPersistedSessions() {
 	m.sessions = loaded
 	m.active = len(loaded) - 1
 	m.textarea.Reset()
+	m.sessions[m.active].unseenActivity = false
 	if m.ready {
 		m.loadSession()
 	}
@@ -525,6 +527,7 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 		Model:       s.model,
 		Mode:        s.mode,
 		Directory:   s.dir,
+		Origin:      store.Origin{Kind: s.OriginKind, Client: s.OriginClient},
 		Created:     s.created,
 		Updated:     time.Now(),
 	}
@@ -549,6 +552,7 @@ func messageToRow(m Message) store.MessageRow {
 		Detail:     m.Detail,
 		ToolCallID: m.toolCallID,
 		Patch:      m.Patch,
+		Origin:     store.Origin{Kind: m.OriginKind, Client: m.OriginClient},
 	}
 	for _, tc := range m.toolCalls {
 		row.ToolCalls = append(row.ToolCalls, store.ToolCall{
@@ -595,6 +599,14 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 		mode:        row.Mode,
 		dir:         row.Directory,
 		created:     row.Created,
+		// A restored client tab starts with unseen activity:
+		// its green dot is back after a relaunch (the origin
+		// persisted), until the user visits the tab. The
+		// restored active tab is cleared by loadSession /
+		// loadPersistedSessions.
+		OriginClient:   row.Origin.Client,
+		OriginKind:     row.Origin.Kind,
+		unseenActivity: row.Origin.Client != "",
 	}
 	for _, mr := range msgs {
 		s.messages = append(s.messages, rowToMessage(mr))
@@ -679,12 +691,14 @@ func sessionTodosFromMessages(messages []Message) (todos []todoItem, found bool)
 // rowToMessage maps one store row back to a TUI Message.
 func rowToMessage(mr store.MessageRow) Message {
 	m := Message{
-		Role:       mr.Role,
-		Title:      mr.Title,
-		Body:       mr.Body,
-		Detail:     mr.Detail,
-		toolCallID: mr.ToolCallID,
-		Patch:      mr.Patch,
+		Role:         mr.Role,
+		Title:        mr.Title,
+		Body:         mr.Body,
+		Detail:       mr.Detail,
+		toolCallID:   mr.ToolCallID,
+		Patch:        mr.Patch,
+		OriginClient: mr.Origin.Client,
+		OriginKind:   mr.Origin.Kind,
 	}
 	for _, tc := range mr.ToolCalls {
 		m.toolCalls = append(m.toolCalls, openai.ToolCall{

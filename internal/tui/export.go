@@ -453,7 +453,18 @@ func (m *Model) exportMarkdown() []byte {
 		}
 		switch msg.Role {
 		case "user":
-			b.WriteString("## User\n" + body + "\n")
+			// An external client's message is named as such
+			// ("## User (ChatGPT via MCP)"); a local one stays
+			// plain "## User", even in a client's tab.
+			heading := "## User"
+			if msg.OriginClient != "" {
+				heading += " (" + msg.OriginClient
+				if msg.OriginKind != "" {
+					heading += " via " + strings.ToUpper(msg.OriginKind)
+				}
+				heading += ")"
+			}
+			b.WriteString(heading + "\n" + body + "\n")
 		case "assistant":
 			b.WriteString("## Assistant\n" + body + "\n")
 		case "tool":
@@ -488,9 +499,11 @@ func (m *Model) exportMarkdown() []byte {
 
 // exportJSONMsg is one message in the exported JSON transcript.
 type exportJSONMsg struct {
-	Role  string `json:"role"`
-	Title string `json:"title,omitempty"`
-	Body  string `json:"body"`
+	Role         string `json:"role"`
+	Title        string `json:"title,omitempty"`
+	Body         string `json:"body"`
+	OriginClient string `json:"origin_client,omitempty"`
+	OriginKind   string `json:"origin_kind,omitempty"`
 }
 
 // exportJSON renders the session transcript as pretty JSON.
@@ -521,7 +534,7 @@ func (m *Model) exportJSON() []byte {
 		if msg.Role == "thinking" && !m.exportOpts.thinking {
 			continue
 		}
-		doc.Messages = append(doc.Messages, exportJSONMsg{Role: msg.Role, Title: msg.Title, Body: body})
+		doc.Messages = append(doc.Messages, exportJSONMsg{Role: msg.Role, Title: msg.Title, Body: body, OriginClient: msg.OriginClient, OriginKind: msg.OriginKind})
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

@@ -16,6 +16,20 @@ in visible tabs, one at a time in FIFO order, under the
   `idleSeconds` (default 60) with no task and no authenticated
   request the row goes static and no tick stays armed. The
   server keeps listening until stopped.
+- Client activity is fully visible: a client's messages render
+  in its tab with a green bar and a `ChatGPT · MCP` label
+  (white body; local messages in that tab keep the normal
+  colour; the origin is display-only and never reaches the
+  model), its tab shows a green spinner while it acts and a
+  green dot for unseen activity until visited, and the strip
+  names the client and its current action (`MCP server ·
+  ChatGPT · Running shell… · <host>`), queued tasks included
+  (`Claude · queued: <first line>`) without putting the queued
+  prompt in the transcript early. Cancelling a task leaves a
+  green system row in its tab. The origin (client name
+  snapshot) persists with the session and survives a relaunch;
+  exports name it (`## User (ChatGPT via MCP)`). Focus is
+  never stolen.
 
 ## Endpoint and auth (localhost + token)
 

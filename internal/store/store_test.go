@@ -424,3 +424,86 @@ func TestTodosRoundTripAndOldSchemaMigration(t *testing.T) {
 		t.Fatalf("loaded = %+v, err = %v, want the list back after re-save", got.Todos, err)
 	}
 }
+
+func TestOriginRoundTripAndOldSchemaMigration(t *testing.T) {
+	st := openTestStore(t)
+	origin := Origin{Kind: "mcp", Client: "ChatGPT"}
+	row, err := st.CreateSession(SessionRow{
+		Title: "ChatGPT", Model: "fake/auto", Mode: "build", Origin: origin,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msgs := []MessageRow{
+		{Role: "user", Body: "from the client", Origin: origin},
+		{Role: "user", Body: "from the local user"},
+		{Role: "system", Body: "ChatGPT cancelled the task.", Origin: origin},
+	}
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	got, loaded, err := st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if got.Origin != origin {
+		t.Fatalf("loaded session origin = %+v, want %+v", got.Origin, origin)
+	}
+	if len(loaded) != 3 || loaded[0].Origin != origin || loaded[1].Origin != (Origin{}) || loaded[2].Origin != origin {
+		t.Fatalf("loaded message origins = %+v, want client/local/client", loaded)
+	}
+	list, err := st.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 1 || list[0].Origin != origin {
+		t.Fatalf("listed = %+v, want one session with the origin", list)
+	}
+	// A malformed origin value degrades to local, never to a
+	// failed load: the marker is display-only.
+	if _, err := st.db.Exec(`UPDATE sessions SET origin = 'not json' WHERE id = ?`, row.ID); err != nil {
+		t.Fatalf("corrupt origin: %v", err)
+	}
+	got, _, err = st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession with malformed origin: %v", err)
+	}
+	if got.Origin != (Origin{}) {
+		t.Fatalf("malformed origin loaded as %+v, want local", got.Origin)
+	}
+	// A database from before the origin columns existed (drop
+	// both, reopen): Open must add them back and the legacy
+	// session/messages must load intact, as local.
+	if _, err := st.db.Exec(`ALTER TABLE sessions DROP COLUMN origin`); err != nil {
+		t.Fatalf("drop sessions origin column: %v", err)
+	}
+	if _, err := st.db.Exec(`ALTER TABLE session_messages DROP COLUMN origin`); err != nil {
+		t.Fatalf("drop messages origin column: %v", err)
+	}
+	st.Close()
+	st2, err := Open(st.path)
+	if err != nil {
+		t.Fatalf("Open migrated database: %v", err)
+	}
+	defer st2.Close()
+	got, loaded, err = st2.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after migration: %v", err)
+	}
+	if got.Origin != (Origin{}) || len(loaded) != 3 || loaded[0].Body != "from the client" {
+		t.Fatalf("legacy session after migration = %+v / %+v, want intact and local", got, loaded)
+	}
+	for _, m := range loaded {
+		if m.Origin != (Origin{}) {
+			t.Fatalf("legacy message origin = %+v, want local", m.Origin)
+		}
+	}
+	// And a re-save records the origin again.
+	if err := st2.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession after migration: %v", err)
+	}
+	got, loaded, err = st2.LoadSession(row.ID)
+	if err != nil || got.Origin != origin || len(loaded) != 3 || loaded[0].Origin != origin {
+		t.Fatalf("after re-save = %+v / %+v, err = %v, want the origin back", got.Origin, loaded, err)
+	}
+}

@@ -38,6 +38,17 @@ import (
 // persists like any session, and obeys the /settings permission
 // mode and deny rules exactly like a local turn. Nothing here
 // invents a server permission mode.
+//
+// Visibility is total, never a generic "task running": the
+// client's tab and messages carry its origin (name snapshot +
+// channel kind, generic host machinery — no module types), so
+// its messages render green with a "ChatGPT · MCP" label, its
+// tab shows a green spinner/dot, the strip names the client and
+// its current action (queued tasks included, without putting
+// the queued prompt in the transcript early), and cancelling a
+// task leaves a green system row in its tab. The origin is
+// display-only and persists with the session; deleting a server
+// module leaves it inert (no client ever stamps it again).
 
 // dialogModuleCommand is the module-command result dialog (the
 // /start-mcp URL dialog and the /modules status view): a
@@ -450,10 +461,181 @@ func (m *Model) touchServerActivity() {
 	}
 }
 
+// clientDisplayName is the name to show for the client owning a
+// session: the live connection's reported name, else the origin
+// snapshot persisted on the tab, else a generic fallback.
+func (m Model) clientDisplayName(sessionID string) string {
+	if m.moduleHost != nil {
+		if client, ok := m.moduleHost.sessionClients[sessionID]; ok && client.Name != "" {
+			return client.Name
+		}
+	}
+	if s := m.sessionByID(sessionID); s != nil && s.OriginClient != "" {
+		return s.OriginClient
+	}
+	return "External client"
+}
+
+// firstPromptLine is a queued prompt's first non-empty line,
+// bounded for the strip: the queue is visible there (and on the
+// tab) while the prompt itself stays out of the transcript
+// until its turn starts.
+func firstPromptLine(prompt string) string {
+	for _, line := range strings.Split(prompt, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return truncateRunes(line, 48)
+		}
+	}
+	return "(empty)"
+}
+
+// moduleActivityParts names what external clients are doing
+// right now, for the strip: the running task's client and its
+// current busy action ("ChatGPT", "Running shell…"), then the
+// head of the queue ("Claude", "queued: <first line>") and a
+// count of any further queued tasks. Empty when nothing remote
+// is running or queued.
+func (m Model) moduleActivityParts() []string {
+	state := m.moduleHost
+	if state == nil {
+		return nil
+	}
+	var parts []string
+	if state.activeID != "" {
+		if rec := m.moduleTaskRecord(state.activeID); rec != nil {
+			st := rec.snapshot()
+			action := ""
+			if s := m.sessionByID(st.SessionID); s != nil {
+				action = s.busyPhrase(time.Now().UnixMilli())
+				if action == "" {
+					action = "Waiting for " + m.modelNameFor(s) + "…"
+				}
+			}
+			if action == "" {
+				action = st.Activity
+			}
+			if action == "" {
+				action = "Working…"
+			}
+			parts = append(parts, m.clientDisplayName(st.SessionID), action)
+		}
+	}
+	queued := 0
+	for _, id := range state.queue {
+		rec := m.moduleTaskRecord(id)
+		if rec == nil {
+			continue
+		}
+		queued++
+		if queued == 1 {
+			st := rec.snapshot()
+			parts = append(parts, m.clientDisplayName(st.SessionID), "queued: "+firstPromptLine(st.Prompt))
+		}
+	}
+	if queued > 1 {
+		parts = append(parts, fmt.Sprintf("+%d more queued", queued-1))
+	}
+	return parts
+}
+
+// markClientActivity flags a client tab as having activity the
+// user has not seen (its green dot), unless it is the tab being
+// looked at right now.
+func (m *Model) markClientActivity(s *Session) {
+	if s == nil || len(m.sessions) == 0 {
+		return
+	}
+	if m.cur() != s {
+		s.unseenActivity = true
+	}
+}
+
+// tabIndicator is a tab's indicator glyph: a green spinner
+// while an external client's task runs in it, the ordinary
+// spinner while a local turn runs, a green dot on a client tab
+// with unseen activity (or a queued task) at rest, and nothing
+// otherwise. green marks the external-client colour.
+func (m Model) tabIndicator(s Session) (glyph string, green, show bool) {
+	if m.moduleHost != nil && m.moduleHost.activeID != "" {
+		if rec := m.moduleTaskRecord(m.moduleHost.activeID); rec != nil && rec.snapshot().SessionID == s.id {
+			return m.spinnerGlyph(), true, true
+		}
+	}
+	if s.running {
+		return m.spinnerGlyph(), false, true
+	}
+	if s.OriginClient != "" && (s.unseenActivity || m.moduleTaskQueuedIn(s.id)) {
+		return "●", true, true
+	}
+	return "", false, false
+}
+
+// moduleTaskQueuedIn reports whether a remote task for this
+// session is waiting in the FIFO queue.
+func (m Model) moduleTaskQueuedIn(sessionID string) bool {
+	if m.moduleHost == nil {
+		return false
+	}
+	for _, id := range m.moduleHost.queue {
+		if rec := m.moduleTaskRecord(id); rec != nil && rec.snapshot().SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+// stampSessionOrigin records the client's origin (name snapshot
+// + channel kind) on its tab, reporting whether it changed.
+func stampSessionOrigin(s *Session, client module.ClientInfo) bool {
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		return false
+	}
+	kind := sanitizeClientName(client.Kind)
+	if s.OriginClient == name && s.OriginKind == kind {
+		return false
+	}
+	s.OriginClient = name
+	s.OriginKind = kind
+	return true
+}
+
+// appendCancelTrace leaves the green system row a cancelled
+// remote task leaves in its tab, so the history shows the
+// client cancelled it (a queued task's prompt never entered the
+// transcript, so the trace names its first line). The caller
+// persists the session.
+func (m *Model) appendCancelTrace(s *Session, st module.TaskStatus, queued bool) {
+	if s == nil {
+		return
+	}
+	name := m.clientDisplayName(s.id)
+	kind := s.OriginKind
+	if m.moduleHost != nil {
+		if client, ok := m.moduleHost.sessionClients[s.id]; ok {
+			if client.Name != "" {
+				name = client.Name
+			}
+			if client.Kind != "" {
+				kind = client.Kind
+			}
+		}
+	}
+	body := name + " cancelled the task."
+	if queued {
+		body = name + " cancelled the queued task: " + firstPromptLine(st.Prompt)
+	}
+	m.appendToSession(s, Message{Role: "system", Body: body, OriginClient: name, OriginKind: kind})
+	m.markClientActivity(s)
+}
+
 // serverStatusRows is the status strip's server row(s): one per
 // running server module. While a task runs or the idle countdown
 // runs the row carries the spinner; once idle it is static text
-// and no tick is armed. The token URL is never shown here.
+// and no tick is armed. While clients act, the row names the
+// client and its current action ("MCP server · ChatGPT ·
+// Running shell… · <host>", queued tasks included) instead of a
+// generic task count. The token URL is never shown here.
 func (m Model) serverStatusRows() []string {
 	if len(m.serverStatuses) == 0 {
 		return nil
@@ -484,15 +666,18 @@ func (m Model) serverStatusRows() []string {
 			addr = st.URL
 		}
 		var parts []string
+		if activity := m.moduleActivityParts(); len(activity) > 0 {
+			parts = append(parts, name)
+			parts = append(parts, activity...)
+			if addr != "" {
+				parts = append(parts, addr)
+			}
+			text := strings.Join(parts, " · ")
+			rows = append(rows, "  "+accentText(m.spinnerGlyph())+" "+baseText(truncateWidth(text, maxInt(0, m.width-4))))
+			continue
+		}
 		parts = append(parts, name+" running")
 		switch {
-		case st.ActiveTasks > 0 || st.QueuedTasks > 0:
-			if st.ActiveTasks > 0 {
-				parts = append(parts, plural(st.ActiveTasks, "task running", "tasks running"))
-			}
-			if st.QueuedTasks > 0 {
-				parts = append(parts, fmt.Sprintf("%d queued", st.QueuedTasks))
-			}
 		case st.Idle:
 			parts = append(parts, "idle")
 		default:
@@ -943,6 +1128,10 @@ func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) 
 	if id, ok := state.clientSessions[client.ID]; ok {
 		if s := m.sessionByID(id); s != nil {
 			state.sessionClients[s.id] = client
+			if stampSessionOrigin(s, client) {
+				m.persistSession(s)
+			}
+			m.markClientActivity(s)
 			return s, nil
 		}
 		delete(state.clientSessions, client.ID)
@@ -972,10 +1161,12 @@ func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) 
 	s.title = title
 	s.customTitle = true
 	s.dir = m.cwd
+	stampSessionOrigin(&s, client)
 	m.sessions = append(m.sessions, s)
 	state.clientSessions[client.ID] = s.id
 	state.sessionClients[s.id] = client
 	created := &m.sessions[len(m.sessions)-1]
+	m.markClientActivity(created)
 	m.persistSession(created)
 	m.persistOpenTabs()
 	m.resize()
@@ -1066,6 +1257,7 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 		// have been re-reported on reconnect).
 		req.Client.Name = sanitizeClientName(req.Client.Name)
 		state.sessionClients[s.id] = req.Client
+		stampSessionOrigin(s, req.Client)
 	} else {
 		var err error
 		s, err = m.ensureClientSession(req.Client)
@@ -1096,6 +1288,10 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 	state.mu.Unlock()
 	state.queue = append(state.queue, id)
 	m.updateModuleQueuePositions()
+	// The queued task is visible at once — strip and tab dot —
+	// even though its prompt enters the transcript only when
+	// the turn starts.
+	m.markClientActivity(s)
 	m.touchServerActivity()
 	cmd := m.tryStartNextModuleTask()
 	st := rec.snapshot()
@@ -1171,7 +1367,18 @@ func (m *Model) tryStartNextModuleTask() tea.Cmd {
 			st.Activity = "Waiting for " + m.modelNameFor(s) + "…"
 		})
 		m.updateModuleQueuePositions()
-		m.appendToSession(s, Message{Role: "user", Body: st.Prompt})
+		// The prompt enters the transcript stamped with the
+		// client's origin (name snapshot from the live
+		// connection, falling back to the tab's persisted
+		// origin): green bar, client label, white body. The
+		// origin never reaches the model (agentHistory).
+		originClient, originKind := s.OriginClient, s.OriginKind
+		if client, ok := state.sessionClients[s.id]; ok {
+			stampSessionOrigin(s, client)
+			originClient, originKind = s.OriginClient, s.OriginKind
+		}
+		m.appendToSession(s, Message{Role: "user", Body: st.Prompt, OriginClient: originClient, OriginKind: originKind})
+		m.markClientActivity(s)
 		m.persistSession(s)
 		m.persistOpenTabs()
 		cmd := m.startAgentLoopFor(s)
@@ -1179,7 +1386,7 @@ func (m *Model) tryStartNextModuleTask() tea.Cmd {
 			// The provider vanished between the check and the
 			// start: fail the task, do not echo like submit.
 			state.activeID = ""
-			m.appendToSession(s, Message{Role: "system", Body: "No provider is configured for the current model. Connect a provider first with /login."})
+			m.appendToSession(s, Message{Role: "system", Body: "No provider is configured for the current model. Connect a provider first with /login.", OriginClient: originClient, OriginKind: originKind})
 			m.persistSession(s)
 			rec.finish(module.TaskError, "", "no provider is configured for the current model; connect a provider first with /login")
 			m.resize()
@@ -1194,9 +1401,10 @@ func (m *Model) tryStartNextModuleTask() tea.Cmd {
 }
 
 // cancelModuleTask cancels one queued or running remote task.
-// A queued task leaves the queue without touching the transcript;
-// a running one stops its turn (the same cleanup as the
-// cancelled-event handler, since cancelAgent drops that event),
+// Either way a green system row traces the cancellation in the
+// client's tab; a running one stops its turn (the same cleanup
+// as the cancelled-event handler, since cancelAgent drops that
+// event),
 // then any local steer queued in the tab is delivered and the
 // next remote task may start.
 func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
@@ -1217,6 +1425,10 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 			}
 		}
 		done := rec.finish(module.TaskCancelled, "", "")
+		if s := m.sessionByID(st.SessionID); s != nil {
+			m.appendCancelTrace(s, st, true)
+			m.persistSession(s)
+		}
 		m.updateModuleQueuePositions()
 		m.touchServerActivity()
 		return done, true, tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())
@@ -1235,6 +1447,7 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 		clearExecutingToolRows(s)
 		m.dropEmptyStreamingAssistant(s)
 		m.finalizeRewindTurn(s)
+		m.appendCancelTrace(s, st, false)
 		m.persistSession(s)
 		m.persistOpenTabs()
 		cmds = append(cmds, m.deliverInbox(s))
@@ -1258,7 +1471,12 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 	var cmds []tea.Cmd
 	for _, id := range append([]string(nil), state.queue...) {
 		if rec := m.moduleTaskRecord(id); rec != nil {
+			st := rec.snapshot()
 			rec.finish(module.TaskCancelled, "", "")
+			if s := m.sessionByID(st.SessionID); s != nil {
+				m.appendCancelTrace(s, st, true)
+				m.persistSession(s)
+			}
 		}
 	}
 	state.queue = nil
@@ -1278,6 +1496,7 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 				clearExecutingToolRows(s)
 				m.dropEmptyStreamingAssistant(s)
 				m.finalizeRewindTurn(s)
+				m.appendCancelTrace(s, st, false)
 				m.persistSession(s)
 				m.persistOpenTabs()
 				if deliverSteers {
@@ -1408,6 +1627,9 @@ func (m *Model) finishModuleTaskForEvent(ev agentEvent) tea.Cmd {
 				rec.finish(module.TaskCancelled, m.moduleTaskResult(rec), "")
 			}
 			_ = id
+			// The finished turn is unseen activity on the
+			// client's tab until the user visits it.
+			m.markClientActivity(m.sessionByID(ev.sessionID))
 			m.touchServerActivity()
 			m.resize()
 			return tea.Batch(m.tryStartNextModuleTask(), m.armModuleServerTick())

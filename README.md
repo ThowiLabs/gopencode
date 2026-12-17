@@ -273,7 +273,31 @@ Output and diffs carry the agent tools' truncation limits;
 long shell commands should use `background: true` because
 web clients cut a single call off. The agent does not see
 direct calls in its history, and direct edits are not covered
-by `/rewind`. Token plus full control is remote shell as the
+by `/rewind`. Full control also adds `share_file`: the client
+shares one file from the working directory through a temporary
+download URL (`GET /files/{id}?token=…` on the same server, so
+it works through the public tunnel and on localhost) with its
+own per-file token — never the server token, so leaking a file
+URL gives only that snapshot. The URL serves a byte snapshot
+taken at share time (at most 25 MiB, regular file, path confined
+to the working directory after symlinks; sensitive files such
+as `.env` and private keys are always refused), expires by
+default after 15 minutes (argument bounded to 1 hour) and 5
+downloads (bounded to 100; every GET counts, ranges included),
+and dies with the server, the tunnel, or full control being
+turned off. Unknown, expired, exhausted and bad-token downloads
+are the same bare 404. Sharing runs visibly in the client's tab
+under the `/settings` permission mode (its own `share_file`
+action: in ask mode the user approves the share on screen),
+serialized FIFO with tasks and direct calls, and leaves a green
+trace naming the file and the link's expiry. For an image the
+client gets all three forms at once — an MCP image block
+(normalized to at most 1568 px per side and 1 MiB), the URL
+with the original bytes, and a text summary (name, dimensions,
+mime, size, expiry) — because web clients disagree on what they
+render; what a given web client actually shows its model is
+unverified until tested per client, while the URL always serves
+the file. Token plus full control is remote shell as the
 machine's user: the gates are the token, the opt-in, the
 permission mode, the deny rules, total visibility and
 `/stop-mcp` — there is no sandbox. Each task is a normal turn in the

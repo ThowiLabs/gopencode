@@ -86,6 +86,15 @@ func permissionPresentation(action, resource string) (icon, title string, lines 
 		return "✱", `Grep "` + resource + `"`, []permLine{{text: "Pattern: " + resource, muted: true}}
 	case "glob":
 		return "✱", `Glob "` + resource + `"`, []permLine{{text: "Pattern: " + resource, muted: true}}
+	case "share_file":
+		// An external client asking to hand this file out
+		// through a temporary download link (full control).
+		// No "always" save pattern: each share is approved
+		// once, unless the user wrote a share_file rule.
+		return "→", "Share " + resource, []permLine{
+			{text: "Path: " + resource, muted: true},
+			{text: "An external client will get a temporary download link for this file.", muted: true},
+		}
 	default:
 		return "⚙", "Call tool " + action, []permLine{{text: "Tool: " + action, muted: true}}
 	}

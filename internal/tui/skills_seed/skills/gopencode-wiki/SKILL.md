@@ -195,6 +195,27 @@ Muse, Claude Code) le encarguen tareas:
   comandos shell largos, `background: true` (los clientes web
   cortan una llamada). Token + control total = shell remoto
   como el usuario: no hay sandbox.
+- `share_file` (solo con control total; sin él no aparece en
+  `tools/list` y llamarla es error de herramienta desconocida):
+  el cliente comparte un archivo del directorio de trabajo por
+  una URL temporal de descarga `GET /files/{id}?token=…` del
+  mismo servidor (funciona por el túnel público y en
+  localhost), con token propio por archivo — nunca el token
+  del servidor. Sirve un snapshot en bytes (máx. 25 MiB,
+  archivo regular, ruta confinada al directorio tras
+  symlinks; `.env` y claves privadas siempre rechazados),
+  expira por defecto a los 15 min (argumento hasta 1 h) y 5
+  descargas (hasta 100; cada GET cuenta), y muere con el
+  servidor, el túnel o al apagar el control total.
+  Desconocido/vencido/agotado/token malo = el mismo 404
+  pelado. Corre visible en la pestaña del cliente bajo
+  `/settings` (acción `share_file`: en ask el usuario aprueba
+  en pantalla), FIFO con tareas y llamadas directas, con
+  rastro verde. Para una imagen devuelve las tres formas:
+  bloque de imagen MCP (normalizado a máx. 1568 px y 1 MiB),
+  URL con el original y resumen en texto; qué ve realmente
+  cada cliente web no está verificado hasta probarlo por
+  cliente.
 - Configuración no secreta en `~/.gopencode/settings.json`,
   clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
   "tunnel": true, "fullControl": false}`. Puerto 0 = efímero; si el puerto está

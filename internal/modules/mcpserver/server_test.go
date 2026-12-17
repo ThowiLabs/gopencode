@@ -39,6 +39,10 @@ type fakeHost struct {
 	activity []module.ActivityEvent
 	// directCalls records every direct full-control call.
 	directCalls []module.DirectToolRequest
+	// shareDir is where ShareFile reads snapshots from (a
+	// test temp dir); shareCalls records every share.
+	shareDir   string
+	shareCalls []module.ShareFileRequest
 }
 
 var fakeModels = []module.SelectableModel{
@@ -394,6 +398,47 @@ func (h *fakeHost) DirectTool(ctx context.Context, req module.DirectToolRequest)
 		result.Diff = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n"
 	}
 	return result, nil
+}
+
+// ShareFile mirrors the real host's contract at the level the
+// module can observe: ownership (foreign/local/unknown is
+// "unknown session"), sensitive names refused, the snapshot
+// read from shareDir. Path confinement, size cap and the
+// permission panel are the real host's, tested in the TUI
+// package.
+func (h *fakeHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (module.ShareFileResult, error) {
+	var info module.SessionInfo
+	if req.SessionID != "" {
+		h.mu.Lock()
+		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		h.mu.Unlock()
+		if !ok {
+			return module.ShareFileResult{}, fmt.Errorf("unknown session")
+		}
+		info = owned
+	} else {
+		var err error
+		info, err = h.EnsureClient(ctx, req.Client)
+		if err != nil {
+			return module.ShareFileResult{}, err
+		}
+	}
+	h.mu.Lock()
+	h.shareCalls = append(h.shareCalls, req)
+	dir := h.shareDir
+	h.mu.Unlock()
+	base := filepath.Base(req.Path)
+	if strings.HasPrefix(base, ".env") || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
+		return module.ShareFileResult{}, fmt.Errorf("permission denied by rule default:read:*.env: share_file %s", req.Path)
+	}
+	if dir == "" {
+		return module.ShareFileResult{SessionID: info.ID, Name: base, Data: []byte("shared " + base + "\n")}, nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, req.Path))
+	if err != nil {
+		return module.ShareFileResult{}, fmt.Errorf("file not found: %s", req.Path)
+	}
+	return module.ShareFileResult{SessionID: info.ID, Name: base, Data: data}, nil
 }
 
 func (h *fakeHost) Consent(ctx context.Context, req module.ConsentRequest) (bool, error) {
@@ -1305,6 +1350,15 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 			t.Fatalf("direct tool %q listed while full control is off", name)
 		}
 	}
+	if names["share_file"] {
+		t.Fatal("share_file listed while full control is off")
+	}
+	if got := toolErrorText(t, a.tool("share_file", map[string]any{"path": "hello.txt"})); got != "unknown tool: share_file" {
+		t.Fatalf("share_file while off = %q, want unknown tool", got)
+	}
+	if len(host.shareCalls) != 0 {
+		t.Fatalf("share reached the host while off: %+v", host.shareCalls)
+	}
 	if got := toolErrorText(t, a.tool("shell", map[string]any{"command": "echo hi"})); got != "unknown tool: shell" {
 		t.Fatalf("direct call while off = %q, want unknown tool", got)
 	}
@@ -1332,8 +1386,11 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 		}
 	}
 	names = toolNames(t, a)
-	if len(names) != 20 {
-		t.Fatalf("tools/list on = %d tools, want 10 base + 10 direct: %v", len(names), names)
+	if len(names) != 21 {
+		t.Fatalf("tools/list on = %d tools, want 10 base + share_file + 10 direct: %v", len(names), names)
+	}
+	if !names["share_file"] {
+		t.Fatalf("share_file missing while full control is on: %v", names)
 	}
 	for _, name := range directNames {
 		if !names[name] {
@@ -1384,7 +1441,7 @@ func TestMCPServerFullControlOffOnAndFlag(t *testing.T) {
 	if res.Status.FullControl {
 		t.Fatal("--no-full-control left full control on")
 	}
-	if names := toolNames(t, a); len(names) != 10 || names["shell"] {
+	if names := toolNames(t, a); len(names) != 10 || names["shell"] || names["share_file"] {
 		t.Fatalf("tools/list after --no-full-control = %v, want base only", names)
 	}
 	if got := toolErrorText(t, a.tool("read", map[string]any{"path": "hello.txt"})); got != "unknown tool: read" {
@@ -1400,8 +1457,8 @@ func TestMCPServerFullControlConfigAndFlagStart(t *testing.T) {
 	if instructions := init["result"].(map[string]any)["instructions"].(string); !strings.Contains(instructions, "FULL CONTROL is on") {
 		t.Fatalf("instructions lack full control: %q", instructions)
 	}
-	if names := toolNames(t, a); len(names) != 20 || !names["shell"] {
-		t.Fatalf("tools/list with config fullControl = %v, want direct tools", names)
+	if names := toolNames(t, a); len(names) != 21 || !names["shell"] || !names["share_file"] {
+		t.Fatalf("tools/list with config fullControl = %v, want direct tools + share_file", names)
 	}
 
 	// Flag from stopped: wins over the config for that run, and

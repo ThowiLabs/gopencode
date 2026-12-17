@@ -69,8 +69,10 @@ var skillsSeedFS embed.FS
 // tools, FULL CONTROL declaration, auth rate limit) — same
 // caveat. Version 10 corrects the client-tab lifecycle (stable
 // identity across reconnects, no tab on connect, restored tabs
-// rebound after a relaunch) — same caveat.
-const skillsSeedVersion = 10
+// rebound after a relaunch) — same caveat. Version 11
+// teaches it share_file (temporary per-file-token download
+// links and image blocks under full control) — same caveat.
+const skillsSeedVersion = 11
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

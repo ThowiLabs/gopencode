@@ -39,7 +39,10 @@ import (
 // false). A direct call is synchronous, queued FIFO with tasks
 // in the host, visible live as a green tool row in the
 // client's tab, and governed by the /settings permission mode
-// exactly like a turn's call.
+// exactly like a turn's call. share_file rides the same
+// opt-in (files.go): a temporary per-file-token download URL
+// for one snapshot from the working directory, plus the MCP
+// image block and a summary for an image.
 
 func baseToolDefinitions() []mcpproto.Tool {
 	schema := func(s string) json.RawMessage { return json.RawMessage(s) }
@@ -186,6 +189,7 @@ func (s *server) toolDefinitions() []mcpproto.Tool {
 	if !s.isFullControl() {
 		return tools
 	}
+	tools = append(tools, shareFileTool())
 	for _, def := range s.host.DirectTools() {
 		tools = append(tools, mcpproto.Tool{
 			Name:        def.Name,
@@ -287,6 +291,14 @@ func (s *server) callTool(ctx context.Context, cl *client, params mcpproto.CallT
 		return s.toolCloseSession(cl, params.Arguments)
 	case "rename_session":
 		return s.toolRenameSession(cl, params.Arguments)
+	case "share_file":
+		// Like the direct tools, share_file exists only in
+		// full control: with it off the name is unknown,
+		// exactly as tools/list presented it.
+		if s.isFullControl() {
+			return s.toolShareFile(ctx, cl, params.Arguments, progress)
+		}
+		return mcpproto.ErrorResult("unknown tool: " + params.Name)
 	default:
 		// Direct harness tools exist only in full control:
 		// with it off the name is simply unknown, exactly as

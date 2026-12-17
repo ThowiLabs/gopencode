@@ -17,6 +17,9 @@
 // tools directly, under the same /settings permission policy
 // as a turn. It is declared permanently in the dialog and the
 // strip while on; changing it requires clients to reconnect.
+// share_file rides the same opt-in: a temporary download URL
+// with a per-file token for one snapshot from the working
+// directory, plus an MCP image block for an image (files.go).
 package mcpserver
 
 import (

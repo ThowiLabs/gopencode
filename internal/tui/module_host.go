@@ -77,6 +77,16 @@ import (
 // lives. The row has no toolCallID, so the agent never sees
 // direct calls in its history, and direct edits are not
 // covered by /rewind (no turn, no checkpoint).
+//
+// Sharing a file out (ShareFile) rides the same FIFO and the
+// same green-row machinery as a direct call — it is one more
+// remote action, named on the strip while it runs — but its
+// executor is the snapshot in module_share.go: path confined
+// to the working directory after symlinks, the read deny
+// rules for sensitive files, then the /settings mode through
+// its own "share_file" permission action. The temporary link
+// itself (registry, per-file token, expiry) is the module's;
+// the host only hands it the snapshot bytes.
 
 // dialogModuleCommand is the module-command result dialog (the
 // /start-mcp URL dialog and the /modules status view): a
@@ -132,6 +142,11 @@ type moduleDirectRecord struct {
 	cancel    context.CancelFunc
 	gate      *permissionGate
 	reply     chan moduleDirectOutcome
+	// share is non-nil for a ShareFile action riding this
+	// queue (name is "share_file"); its outcome goes to
+	// shareReply instead of reply.
+	share      *module.ShareFileRequest
+	shareReply chan moduleShareOutcome
 	// finished is set on the update loop when the outcome is
 	// delivered, so a late executor result or a second cancel
 	// never replies twice.
@@ -143,6 +158,11 @@ type moduleDirectOutcome struct {
 	err    error
 }
 
+type moduleShareOutcome struct {
+	result module.ShareFileResult
+	err    error
+}
+
 // moduleDirectDoneMsg carries a finished direct call's executor
 // result back onto the update loop, which completes its green
 // tool row, persists the session and starts the next queued
@@ -150,7 +170,10 @@ type moduleDirectOutcome struct {
 type moduleDirectDoneMsg struct {
 	rec    *moduleDirectRecord
 	result ToolResult
-	err    error
+	// share is the snapshot of a finished ShareFile action
+	// (nil for a direct call, and on a share error).
+	share *module.ShareFileResult
+	err   error
 }
 
 func (r *moduleTaskRecord) snapshot() module.TaskStatus {
@@ -263,7 +286,7 @@ func (m *Model) taskHost() module.TaskHost {
 // moduleHostRequest is one host call marshalled onto the update
 // loop. reply is buffered so the loop never blocks answering.
 type moduleHostRequest struct {
-	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "direct-tool", "cancel-direct", "list-sessions", "status"
+	kind string // "ensure-client", "open-session", "close-session", "rename-session", "set-model", "list-models", "start-task", "cancel-task", "direct-tool", "share-file", "cancel-direct", "list-sessions", "status"
 	// client is the acting client for ensure/control kinds;
 	// sessionID/title/modelID carry the control's target.
 	client    module.ClientInfo
@@ -277,7 +300,11 @@ type moduleHostRequest struct {
 	direct    module.DirectToolRequest
 	directCtx context.Context
 	directRec *moduleDirectRecord
-	reply     chan moduleHostReply
+	// share/shareCtx carry a ShareFile action and its
+	// caller's context, like direct/directCtx.
+	share    module.ShareFileRequest
+	shareCtx context.Context
+	reply    chan moduleHostReply
 }
 
 type moduleHostReply struct {
@@ -448,6 +475,31 @@ func (h moduleTaskHost) DirectTool(ctx context.Context, req module.DirectToolReq
 	}
 }
 
+// ShareFile accepts one share on the update loop (which
+// validates the session ownership and queues it FIFO with
+// tasks and direct calls) and waits for the snapshot off the
+// loop, exactly like DirectTool: cancelling ctx drops a
+// queued share and interrupts a running one.
+func (h moduleTaskHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (module.ShareFileResult, error) {
+	reply, err := h.call(ctx, moduleHostRequest{kind: "share-file", share: req, shareCtx: ctx})
+	if err != nil {
+		return module.ShareFileResult{}, err
+	}
+	rec := reply.directRec
+	if rec == nil {
+		return module.ShareFileResult{}, fmt.Errorf("share was not accepted")
+	}
+	select {
+	case outcome := <-rec.shareReply:
+		return outcome.result, outcome.err
+	case <-ctx.Done():
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = h.call(cancelCtx, moduleHostRequest{kind: "cancel-direct", directRec: rec})
+		cancel()
+		return module.ShareFileResult{}, ctx.Err()
+	}
+}
+
 // ListSessions and Status carry no ctx in the contract; a bounded
 // wait keeps a wedged UI from hanging a module handler forever.
 func (h moduleTaskHost) ListSessions(client module.ClientInfo) []module.SessionInfo {
@@ -532,6 +584,9 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 		reply.status, reply.ok, cmd = m.cancelModuleTask(req.taskID)
 	case "direct-tool":
 		reply.directRec, cmd, reply.err = m.acceptDirectTool(req.directCtx, req.direct)
+		reply.ok = reply.err == nil
+	case "share-file":
+		reply.directRec, cmd, reply.err = m.acceptShareFile(req.shareCtx, req.share)
 		reply.ok = reply.err == nil
 	case "cancel-direct":
 		cmd = m.cancelDirectTool(req.directRec, "cancelled by the client")
@@ -2280,6 +2335,72 @@ func (m *Model) acceptDirectTool(ctx context.Context, req module.DirectToolReque
 	return rec, tea.Batch(cmd, m.armModuleServerTick()), nil
 }
 
+// acceptShareFile validates and queues one share: the session
+// must be the client's own (or its default, ensured), the path
+// non-empty, and the link lifetime the module resolved inside
+// the bounds the trace will claim (expiry at most 1 h, at
+// least one use). The file itself is checked when the share
+// reaches the head of the FIFO (module_share.go), under the
+// permission policy, so a queued share approves the file as it
+// is when it runs.
+func (m *Model) acceptShareFile(ctx context.Context, req module.ShareFileRequest) (*moduleDirectRecord, tea.Cmd, error) {
+	if req.Client.ID == "" {
+		return nil, nil, fmt.Errorf("client id is required")
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		return nil, nil, fmt.Errorf("path is required")
+	}
+	if req.ExpiresIn <= 0 || req.ExpiresIn > time.Hour {
+		return nil, nil, fmt.Errorf("expires_seconds must be between 1 and 3600")
+	}
+	if req.MaxUses < 1 {
+		return nil, nil, fmt.Errorf("max_uses must be at least 1")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	state := m.ensureModuleHost()
+	var sess *Session
+	if req.SessionID != "" {
+		sess = m.ownedClientSession(req.Client, req.SessionID)
+		if sess == nil {
+			return nil, nil, fmt.Errorf("unknown session")
+		}
+	} else {
+		var err error
+		sess, err = m.ensureClientSession(req.Client)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	client := req.Client
+	client.Name = sanitizeClientName(client.Name)
+	share := req
+	share.Client = client
+	state.nextSeq++
+	rec := &moduleDirectRecord{
+		seq:        state.nextSeq,
+		client:     client,
+		sessionID:  sess.id,
+		name:       "share_file",
+		summary:    firstLine(strings.TrimSpace(req.Path)),
+		ctx:        ctx,
+		reply:      make(chan moduleDirectOutcome, 1),
+		share:      &share,
+		shareReply: make(chan moduleShareOutcome, 1),
+	}
+	state.directQueue = append(state.directQueue, rec)
+	m.updateModuleQueuePositions()
+	m.markClientActivity(sess)
+	m.touchServerActivity()
+	m.resize()
+	cmd := m.tryStartNextModuleAction()
+	return rec, tea.Batch(cmd, m.armModuleServerTick()), nil
+}
+
 // tryStartDirectHead starts the queued direct head when it is
 // the FIFO head. It reports blocked when a local turn (or its
 // inbox) owns the tab — the terminal hook retries — and a nil
@@ -2328,7 +2449,15 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 		Type:     "function",
 		Function: openai.FunctionCall{Name: rec.name, Arguments: string(rec.args)},
 	}
-	setToolBusyPhase(s, call, rec.summary)
+	if rec.share != nil {
+		// The strip names the share itself ("ChatGPT ·
+		// Sharing shot.png…"), not a generic preparing phase.
+		s.busyPhase = "running"
+		s.busyTitle = "Sharing " + firstPromptLine(rec.summary)
+		s.busyCmd = ""
+	} else {
+		setToolBusyPhase(s, call, rec.summary)
+	}
 	s.busySecs = 0
 	m.markClientActivity(s)
 	m.persistSession(s)
@@ -2343,22 +2472,41 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	// the bounded set has no tool that calls the model back.
 	gate := newPermissionGate()
 	rec.gate = gate
-	exec := newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
-	exec.setSession(s.id)
-	if m.bgJobs == nil {
-		m.bgJobs = newBackgroundRegistry()
-	}
-	exec.bg = m.bgJobs
-	exec.bgSession = s.id
 	ctx, cancel := context.WithCancel(rec.ctx)
 	rec.cancel = cancel
-	go func() {
-		result, err := exec.Execute(ctx, call)
-		// The result rides a command back onto the loop; the
-		// channel is the command itself, so nothing here
-		// touches Model state.
-		state.directDone <- moduleDirectDoneMsg{rec: rec, result: result, err: err}
-	}()
+	if rec.share != nil {
+		// The share executor: snapshot under the same
+		// /settings policy (module_share.go), with this
+		// call's gate armed below like a direct call's.
+		cwd, permMode, sessionID, shareReq := m.cwd, m.permMode, s.id, *rec.share
+		rules := loadPermissionRuleset()
+		go func() {
+			result, err := shareSnapshot(ctx, cwd, permMode, gate, sessionID, rules, shareReq)
+			msg := moduleDirectDoneMsg{rec: rec, err: err}
+			if err == nil {
+				snapshot := result
+				msg.share = &snapshot
+				msg.result = ToolResult{Text: fmt.Sprintf("shared %s (%d bytes, link expires in %s, max %d uses)",
+					result.Name, len(result.Data), shareExpiryText(shareReq.ExpiresIn), shareReq.MaxUses)}
+			}
+			state.directDone <- msg
+		}()
+	} else {
+		exec := newRealToolExecutor(m.cwd, makePolicyAsk(m.permMode, m.cwd, gate, s.id, loadPermissionRuleset()))
+		exec.setSession(s.id)
+		if m.bgJobs == nil {
+			m.bgJobs = newBackgroundRegistry()
+		}
+		exec.bg = m.bgJobs
+		exec.bgSession = s.id
+		go func() {
+			result, err := exec.Execute(ctx, call)
+			// The result rides a command back onto the loop; the
+			// channel is the command itself, so nothing here
+			// touches Model state.
+			state.directDone <- moduleDirectDoneMsg{rec: rec, result: result, err: err}
+		}()
+	}
 	m.resize()
 	// waitPermAskCmd arms the gate watcher: without it an ask
 	// would hang, since only startAgentLoopFor arms one for a
@@ -2380,6 +2528,15 @@ func directRowID(rec *moduleDirectRecord) string {
 	return fmt.Sprintf("direct-%d", rec.seq)
 }
 
+// directActionNoun names a queued remote action in error
+// text: a share is a share, everything else a direct call.
+func directActionNoun(rec *moduleDirectRecord) string {
+	if rec.share != nil {
+		return "share"
+	}
+	return "direct call"
+}
+
 // finishDirectOutcome delivers a direct call's outcome exactly
 // once (update loop only).
 func (m *Model) finishDirectOutcome(rec *moduleDirectRecord, result module.DirectToolResult, err error) {
@@ -2387,6 +2544,10 @@ func (m *Model) finishDirectOutcome(rec *moduleDirectRecord, result module.Direc
 		return
 	}
 	rec.finished = true
+	if rec.share != nil {
+		rec.shareReply <- moduleShareOutcome{err: err}
+		return
+	}
 	rec.reply <- moduleDirectOutcome{result: result, err: err}
 }
 
@@ -2453,18 +2614,44 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 		s.busyPhase = ""
 		s.busyTitle = ""
 		s.busyCmd = ""
+		if rec.share != nil && msg.share != nil {
+			// The persisted green trace of the share, next to
+			// its tool row: who shared what, and how long the
+			// temporary link lives. The link itself (with its
+			// per-file token) never lands in the transcript.
+			name := rec.client.Name
+			if name == "" {
+				name = m.clientDisplayName(s.id)
+			}
+			m.appendClientTrace(s, rec.client, fmt.Sprintf("%s shared %s (link expires in %s).",
+				name, msg.share.Name, shareExpiryText(rec.share.ExpiresIn)))
+		}
 		m.markClientActivity(s)
 		m.persistSession(s)
 		if m.sessionByID(rec.sessionID) != nil {
 			cmds = append(cmds, m.deliverInbox(s))
 		}
 	}
-	m.finishDirectOutcome(rec, module.DirectToolResult{
-		SessionID: rec.sessionID,
-		Text:      text,
-		Diff:      truncateToolOutput(diff),
-		IsError:   isError,
-	}, nil)
+	if rec.share != nil {
+		// A share's outcome is the snapshot or the honest
+		// error (unknown session, sensitive file, denied,
+		// oversize), never a DirectToolResult.
+		if !rec.finished {
+			rec.finished = true
+			outcome := moduleShareOutcome{err: msg.err}
+			if msg.share != nil {
+				outcome.result = *msg.share
+			}
+			rec.shareReply <- outcome
+		}
+	} else {
+		m.finishDirectOutcome(rec, module.DirectToolResult{
+			SessionID: rec.sessionID,
+			Text:      text,
+			Diff:      truncateToolOutput(diff),
+			IsError:   isError,
+		}, nil)
+	}
 	m.touchServerActivity()
 	m.resize()
 	cmds = append(cmds, m.tryStartNextModuleAction(), m.armModuleServerTick())
@@ -2532,7 +2719,7 @@ func (m *Model) cancelDirectTool(rec *moduleDirectRecord, reason string) tea.Cmd
 				m.appendDirectCancelTrace(s, rec, reason, true)
 				m.persistSession(s)
 			}
-			m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("direct call %s before it started", reason))
+			m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("%s %s before it started", directActionNoun(rec), reason))
 			m.touchServerActivity()
 			m.resize()
 			return tea.Batch(m.tryStartNextModuleAction(), m.armModuleServerTick())
@@ -2564,6 +2751,12 @@ func (m *Model) appendDirectCancelTrace(s *Session, rec *moduleDirectRecord, rea
 	body := name + " direct call " + reason + ": " + rec.name + ": " + firstPromptLine(rec.summary)
 	if queued {
 		body = name + " cancelled the queued direct call: " + rec.name + ": " + firstPromptLine(rec.summary)
+	}
+	if rec.share != nil {
+		body = name + " share " + reason + ": " + firstPromptLine(rec.summary)
+		if queued {
+			body = name + " cancelled the queued share: " + firstPromptLine(rec.summary)
+		}
 	}
 	m.appendToSession(s, Message{Role: "system", Body: body, OriginClient: name, OriginKind: kind})
 	m.markClientActivity(s)
@@ -2657,7 +2850,7 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 			m.appendDirectCancelTrace(s, rec, "cancelled (server stopped)", true)
 			m.persistSession(s)
 		}
-		m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("direct call cancelled (server stopped) before it started"))
+		m.finishDirectOutcome(rec, module.DirectToolResult{}, fmt.Errorf("%s cancelled (server stopped) before it started", directActionNoun(rec)))
 	}
 	state.directQueue = nil
 	if rec := state.activeDirect; rec != nil {

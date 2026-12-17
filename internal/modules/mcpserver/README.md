@@ -50,7 +50,7 @@ client that reconnects per message reuses its default tab and
 its tasks instead of piling up a new tab each time, and
 connecting, `tools/list`, `get_status` or `list_sessions`
 alone opens no tab — the first action that needs one
-(`start_task`, `open_session`, a direct call) creates or
+(`start_task`, `open_session`, a direct call, a share) creates or
 reuses it. After a gopencode relaunch, the reconnecting
 client rebinds its restored tabs by their persisted origin
 (first in tab order becomes the default; extras stay owned),
@@ -157,6 +157,68 @@ declared in dialog and strip, the `/settings` permission
 mode, the deny rules, total live visibility, the failed-auth
 rate limit and `/stop-mcp`. There is no sandbox and no
 directory allowlist.
+
+## share_file: temporary file/image links (full control)
+
+With full control on, `tools/list` also carries `share_file`
+(`{path, session_id?, expires_seconds?, max_uses?}`); with it
+off the tool does not exist and calling it is an unknown-tool
+error, like the direct tools. Reading a file out to the web
+is exfiltration, so it rides the same opt-in.
+
+The host takes the snapshot: path resolved against
+gopencode's working directory and confined to it after
+symlinks (traversal and symlink-outside refused), regular
+file, at most 25 MiB, sensitive files (`.env`, private keys,
+user read-deny rules) always refused by the same deny policy
+as the `read` tool. Then the `/settings` permission mode
+decides through its own `share_file` action — in ask mode
+the user approves the share on screen (the panel names the
+file; no "always" pattern is saved), in full access nobody
+is asked but deny still wins. The share queues FIFO with
+tasks and direct calls, is visible live as a green tool row
+in the client's tab (the strip names `ChatGPT · Sharing
+shot.png…`, queued shares included), and leaves a persisted
+green trace (`ChatGPT shared shot.png (link expires in
+15m).`). Only the client's own session is accepted (omit
+`session_id` for its default tab); foreign/local/unknown is
+`unknown session`. The agent does not see shares in its
+history.
+
+The link is `GET /files/{id}?token=…` on the same server and
+mux, under the same Host guard (loopback or the tunnel
+host), so it works through the public tunnel URL and on
+localhost; the answer carries both URLs when the tunnel is
+up. The token is per file (32 random bytes), never the
+server token: leaking a file URL gives that one snapshot,
+not the server. The registry is in memory only
+(id → snapshot bytes, mime, expiry, uses left, owner; at
+most 64 live links), the GET carries no path at all, and
+only explicitly shared files exist — no listing,
+unpredictable ids. Defaults: 15 minutes (argument 1 s–1 h)
+and 5 downloads (argument 1–100; every GET counts, range
+requests included, because clients retry). Unknown id, bad
+token, expired and exhausted are the same bare 404 with no
+body. Responses carry `Content-Type` by extension verified
+against the content sniff (image magic wins; a claimed image
+without image magic is served as what it is),
+`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+and `Content-Disposition: inline` for images, `attachment`
+otherwise. The URL serves the exact snapshot even if the
+file changes afterwards, and dies with the server, with the
+tunnel URL, or when full control is turned off (turning it
+back on does not resurrect links).
+
+For an image, the result carries all three forms at once: an
+MCP image block (`type: "image"`, base64 + mimeType,
+normalized to at most 1568 px per side and 1 MiB), the
+temporary URL with the original bytes, and a text summary
+(name, dimensions, mime, size, expiry, URL), with the same
+facts in `structuredContent`. A non-image returns URL +
+summary only. Web clients disagree on rendering image blocks
+and fetched URLs, so what a given client actually shows its
+model is unverified until tested per client on the user's
+machine; the URL always serves the file for download.
 
 ## Public tunnel (phase 2)
 

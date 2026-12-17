@@ -274,6 +274,7 @@ const (
 	ActivityClient        = "client"
 	ActivityTask          = "task"
 	ActivityDirect        = "direct"
+	ActivityShare         = "share"
 	ActivityTunnel        = "tunnel"
 )
 
@@ -343,6 +344,40 @@ type DirectToolResult struct {
 	Text      string
 	Diff      string
 	IsError   bool
+}
+
+// ShareFileRequest is one request from a client to share a
+// file out of the working directory (full control only; the
+// module gates it like the direct tools). SessionID optionally
+// names one of the client's own sessions (empty uses its
+// default tab); a foreign, local or unknown session is refused
+// as unknown, indistinguishable from a session that does not
+// exist. Path is resolved against gopencode's working
+// directory and must stay inside it after symlinks are
+// resolved. ExpiresIn and MaxUses are the lifetime the module
+// will give the temporary download link it mints from the
+// snapshot; the host names them in the visible trace, so the
+// module resolves its defaults and bounds before calling.
+type ShareFileRequest struct {
+	Client    ClientInfo
+	SessionID string
+	Path      string
+	ExpiresIn time.Duration
+	MaxUses   int
+}
+
+// ShareFileResult is the snapshot the host took of the shared
+// file: its base name and exact bytes at share time. The
+// module serves these bytes from its temporary link, so the
+// link keeps serving the snapshot even if the file changes
+// afterwards. A share that never ran as asked (unknown
+// session, path outside the working directory, sensitive
+// file, permission denied, oversize) is an error from
+// ShareFile instead, with no result.
+type ShareFileResult struct {
+	SessionID string
+	Name      string
+	Data      []byte
 }
 
 // TaskHost is implemented by the TUI and handed to server
@@ -431,6 +466,21 @@ type TaskHost interface {
 	// tool call id), and direct edits are not covered by
 	// /rewind.
 	DirectTool(ctx context.Context, req DirectToolRequest) (DirectToolResult, error)
+	// ShareFile snapshots one file from the working directory
+	// for the client and waits for it: queued FIFO behind
+	// remote tasks and direct calls, then checked exactly
+	// like a direct call — visible live as a green tool row
+	// in the client's tab before it runs, under the /settings
+	// permission mode (its own "share_file" action, so ask
+	// mode opens the panel) with the read deny rules winning
+	// for sensitive files (.env, private keys) even in full
+	// access. The path must resolve inside the working
+	// directory after symlinks, be a regular file, and fit
+	// the host's size cap. Cancelling ctx abandons a queued
+	// share and interrupts a running one. The agent does not
+	// see shares in its history (the row carries no tool call
+	// id).
+	ShareFile(ctx context.Context, req ShareFileRequest) (ShareFileResult, error)
 	// ListSessions reports every open tab, local and dedicated.
 	// The calling client (zero ClientInfo for none) first
 	// rebinds its restored origin-matching tabs, so they report

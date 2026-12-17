@@ -100,6 +100,9 @@ type server struct {
 	// value, overridden by the /start-mcp flag for the run.
 	fullControl bool
 	auth        *authLimiter
+	// files is the share_file link registry (files.go): it
+	// lives and dies with this server run.
+	files *fileRegistry
 }
 
 // authLimiter counts failed-auth attempts per source IP and
@@ -205,6 +208,7 @@ func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig,
 		lastActivity: time.Now(),
 		fullControl:  cfg.FullControl,
 		auth:         newAuthLimiter(),
+		files:        newFileRegistry(),
 	}
 }
 
@@ -227,6 +231,7 @@ func (s *server) listen() error {
 	s.started = time.Now()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.handleMCP)
+	mux.HandleFunc("/files/", s.handleFile)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -310,6 +315,12 @@ func (s *server) setFullControl(on bool) {
 	s.mu.Lock()
 	s.fullControl = on
 	s.mu.Unlock()
+	if !on {
+		// Turning full control off revokes the download
+		// links it minted; turning it back on does not
+		// resurrect them.
+		s.files.clear()
+	}
 }
 
 func (s *server) info() module.ServerInfo {
@@ -404,7 +415,10 @@ func (s *server) startDialog() *module.CommandDialog {
 			"",
 			"FULL CONTROL: connected clients can call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
 				"directly, as you, under your /settings permission mode (deny rules still win; in ask mode you approve "+
-				"on screen). Every call is visible live in the client's tab. Direct edits are not covered by /rewind. "+
+				"on screen), and share_file a file from the working directory through a temporary download URL with its "+
+				"own token (default 15 minutes, 5 downloads; sensitive files are always refused; the link dies with the "+
+				"server, the tunnel, or full control being turned off). Every call is visible live in the client's tab. "+
+				"Direct edits are not covered by /rewind. "+
 				"Changing full control requires clients to reconnect to see the tool list change.",
 		)
 	} else {
@@ -724,7 +738,10 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 			"tool row in your tab, under the same permission mode (deny rules always win), queued FIFO with tasks. " +
 			"Pass session_id to run it in a specific tab of yours; omit it for your default tab. The agent does not " +
 			"see direct calls in its history, and direct edits are not covered by /rewind. For long shell commands " +
-			"use background:true — web clients cut a single call off after tens of seconds."
+			"use background:true — web clients cut a single call off after tens of seconds. " +
+			"share_file shares one file from the working directory through a temporary download URL with its own " +
+			"token (default 15 minutes, 5 downloads, at most 25 MiB; sensitive files always refused); for an image " +
+			"it also returns an MCP image block and a text summary."
 	}
 	writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.InitializeResult{
 		ProtocolVersion: cl.protocol,

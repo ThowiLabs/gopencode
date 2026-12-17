@@ -36,7 +36,7 @@ import (
 // release for dialog rows and tabs).
 type mouseDown struct {
 	x, y   int
-	target string // "tab", "tabClose", "plus", "dialog", "slash", "mention", "tool", "tabmenu", "composer"
+	target string // "tab", "tabClose", "plus", "dialog", "slash", "mention", "tool", "tabmenu", "composer", "moduleDialogButton", "moduleDialogURL"
 	index  int    // tab index / dialog row / slash row / mention row / message index
 }
 
@@ -250,10 +250,20 @@ func (m Model) mousePress(msg tea.MouseMsg) Model {
 				return m
 			}
 			// The module-command dialog's Copy link / Close
-			// buttons (module_host.go).
+			// buttons (module_host.go), and its URL rows:
+			// a press on a URL row starts a copy click. Any
+			// other press inside the dialog does nothing —
+			// it must not close the dialog. Only a press
+			// outside it, Esc or the Close button closes it.
 			if m.dialog.kind == dialogModuleCommand {
 				if btn := m.moduleCommandDialogButtonAt(msg.X, msg.Y); btn >= 0 {
 					m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "moduleDialogButton", index: btn}
+					return m
+				}
+				if rel, _ := m.dialogRowAt(msg.X, msg.Y); rel >= 0 {
+					if m.moduleCommandDialogURLRow(rel) {
+						m.mouseDn = &mouseDown{x: msg.X, y: msg.Y, target: "moduleDialogURL", index: rel}
+					}
 					return m
 				}
 			}
@@ -415,6 +425,13 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 			} else {
 				m.closeDialog()
 			}
+		}
+	case "moduleDialogURL":
+		// Release on the same URL row copies it (the same
+		// action as the Copy link button); the dialog stays
+		// open and shows "Link copied".
+		if rel, _ := m.dialogRowAt(msg.X, msg.Y); rel == dn.index && m.moduleCommandDialogURLRow(rel) {
+			m.moduleCommandDialogCopy()
 		}
 	case "plus":
 		if kind, _ := m.tabHit(msg.X); kind == "plus" {

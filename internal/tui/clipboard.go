@@ -3,6 +3,8 @@ package tui
 import (
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	osc52 "github.com/aymanbagabas/go-osc52/v2"
@@ -27,8 +29,10 @@ import (
 // Support is best-effort: there is no way to ask a terminal
 // whether it honours OSC52 without waiting on a reply. A dumb
 // terminal and macOS Terminal (which has no OSC52) are the known
-// "no" cases; everything else gets the sequence. copyToClipboard
-// reports whether it wrote, so callers can say honestly that
+// "no" cases; everything else gets the sequence. When OSC52 is
+// not an option (or the write fails) the OS clipboard tool
+// takes over (clip.exe on Windows). copyToClipboard reports
+// whether either one worked, so callers can say honestly that
 // nothing was copied instead of claiming success.
 
 // clipboardOut is where OSC52 sequences go (os.Stdout in the app;
@@ -62,13 +66,50 @@ func clipboardSequence(text string) string {
 	return seq.String()
 }
 
-// copyToClipboard writes the OSC52 copy sequence for text in one
-// write. It returns false — writing nothing — when the terminal is
-// not expected to support OSC52, so callers can say so honestly.
-func copyToClipboard(text string) bool {
-	if !clipboardSupported() {
+// clipboardFallbackName is the system clipboard tool for an OS:
+// clip.exe on Windows (built into Windows; it works in conhost
+// and Windows Terminal regardless of OSC52), "" elsewhere.
+func clipboardFallbackName(goos string) string {
+	if goos == "windows" {
+		return "clip.exe"
+	}
+	return ""
+}
+
+// clipboardFallbackCmd builds the system clipboard command for
+// this OS, or nil when there is none. A variable so tests can
+// stub it on any platform.
+var clipboardFallbackCmd = func() *exec.Cmd {
+	if name := clipboardFallbackName(runtime.GOOS); name != "" {
+		return exec.Command(name)
+	}
+	return nil
+}
+
+// clipboardFallback copies text with the OS clipboard tool
+// (clip.exe on Windows, fed on stdin). False when there is no
+// tool or it fails, so callers can say so honestly.
+func clipboardFallback(text string) bool {
+	cmd := clipboardFallbackCmd()
+	if cmd == nil {
 		return false
 	}
-	_, err := io.WriteString(clipboardOut, clipboardSequence(text))
-	return err == nil
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run() == nil
+}
+
+// copyToClipboard writes the OSC52 copy sequence for text in one
+// write. OSC52 goes first: it works over SSH/tmux to the user's
+// local terminal, where no OS clipboard tool exists. When the
+// terminal is not expected to support OSC52, or the write fails,
+// it falls back to the OS clipboard tool (clip.exe on Windows).
+// It returns false only when both fail, so callers can say so
+// honestly instead of claiming success.
+func copyToClipboard(text string) bool {
+	if clipboardSupported() {
+		if _, err := io.WriteString(clipboardOut, clipboardSequence(text)); err == nil {
+			return true
+		}
+	}
+	return clipboardFallback(text)
 }

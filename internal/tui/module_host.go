@@ -856,11 +856,60 @@ func (m Model) moduleCommandDialogRows() []string {
 		}
 	}
 	if state.copyText != "" {
-		rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render("Tab: Copy link / Close")+dialogSpaces(dialogWidth-3-len("Tab: Copy link / Close")))
+		hint := "Click the URL to copy it · Tab: Copy link / Close"
+		rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render(hint)+dialogSpaces(dialogWidth-3-len([]rune(hint))))
 		rows = append(rows, d.blankRow())
 	}
 	rows = append(rows, m.moduleCommandDialogButtonRow(), d.blankRow())
 	return rows
+}
+
+// moduleCommandDialogURLLine reports whether a dialog body line
+// shows the copyable URL: the line is the copy value itself, or
+// the plain "URL: ..." display line (the /modules status view).
+func (m Model) moduleCommandDialogURLLine(line string) bool {
+	if m.moduleDialog == nil {
+		return false
+	}
+	if m.moduleDialog.copyText != "" && line == m.moduleDialog.copyText {
+		return true
+	}
+	return strings.HasPrefix(line, "URL: ")
+}
+
+// moduleCommandDialogURLRows returns the rendered row indexes
+// (relative to the dialog top) that show the copyable URL. Found
+// from the dialog state (copyText + lines), not from the
+// rendered text: the walk mirrors moduleCommandDialogRows —
+// blank, header, blank, then each body line wrapped at the
+// inner width — so the indexes line up with the rows on screen,
+// including wrapped continuation lines of a long URL.
+func (m Model) moduleCommandDialogURLRows() map[int]bool {
+	rows := map[int]bool{}
+	if m.moduleDialog == nil {
+		return rows
+	}
+	inner := dialogWidth - 2*3
+	rel := 3 // blank, header, blank
+	for _, line := range m.moduleDialog.lines {
+		n := 1
+		if line != "" {
+			n = len(wrapText(line, inner))
+		}
+		if m.moduleCommandDialogURLLine(line) {
+			for i := 0; i < n; i++ {
+				rows[rel+i] = true
+			}
+		}
+		rel += n
+	}
+	return rows
+}
+
+// moduleCommandDialogURLRow reports whether a rendered row index
+// (relative to the dialog top) shows the copyable URL.
+func (m Model) moduleCommandDialogURLRow(rel int) bool {
+	return m.moduleCommandDialogURLRows()[rel]
 }
 
 // --- clients, sessions, tasks ------------------------------------------------

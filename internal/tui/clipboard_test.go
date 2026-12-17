@@ -6,6 +6,8 @@ package tui
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -86,6 +88,7 @@ func TestOSC52TmuxWrap(t *testing.T) {
 
 func TestClipboardUnsupportedDumb(t *testing.T) {
 	withTerminal(t, "dumb", "", "")
+	withNoClipboardFallback(t)
 	buf := withClipboardBuffer(t)
 	if copyToClipboard("hello") {
 		t.Error("copyToClipboard = true on a dumb terminal, want false")
@@ -97,12 +100,120 @@ func TestClipboardUnsupportedDumb(t *testing.T) {
 
 func TestClipboardUnsupportedAppleTerminal(t *testing.T) {
 	withTerminal(t, "xterm-256color", "Apple_Terminal", "")
+	withNoClipboardFallback(t)
 	buf := withClipboardBuffer(t)
 	if copyToClipboard("hello") {
 		t.Error("copyToClipboard = true on Apple_Terminal, want false (no OSC52)")
 	}
 	if buf.Len() != 0 {
 		t.Errorf("wrote %q on Apple_Terminal, want nothing written", buf.String())
+	}
+}
+
+// withNoClipboardFallback stubs the OS clipboard tool away, so a
+// test asserts the OSC52 behaviour alone on any platform.
+func withNoClipboardFallback(t *testing.T) {
+	t.Helper()
+	old := clipboardFallbackCmd
+	clipboardFallbackCmd = func() *exec.Cmd { return nil }
+	t.Cleanup(func() { clipboardFallbackCmd = old })
+}
+
+// withClipboardFallback stubs the OS clipboard tool with a
+// command that copies stdin to out (cat), and reports whether
+// the fallback was invoked at all.
+func withClipboardFallback(t *testing.T, out *bytes.Buffer) *bool {
+	t.Helper()
+	called := new(bool)
+	old := clipboardFallbackCmd
+	clipboardFallbackCmd = func() *exec.Cmd {
+		*called = true
+		cmd := exec.Command("cat")
+		if out != nil {
+			cmd.Stdout = out
+		}
+		return cmd
+	}
+	t.Cleanup(func() { clipboardFallbackCmd = old })
+	return called
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestClipboardFallbackName(t *testing.T) {
+	if got := clipboardFallbackName("windows"); got != "clip.exe" {
+		t.Errorf("clipboardFallbackName(windows) = %q, want clip.exe", got)
+	}
+	for _, goos := range []string{"linux", "darwin", "freebsd"} {
+		if got := clipboardFallbackName(goos); got != "" {
+			t.Errorf("clipboardFallbackName(%q) = %q, want no fallback", goos, got)
+		}
+	}
+}
+
+func TestClipboardFallbackWhenOSC52Unsupported(t *testing.T) {
+	withTerminal(t, "dumb", "", "")
+	buf := withClipboardBuffer(t)
+	var got bytes.Buffer
+	called := withClipboardFallback(t, &got)
+	if !copyToClipboard("hello") {
+		t.Fatal("copyToClipboard = false on a dumb terminal with a fallback, want true")
+	}
+	if !*called {
+		t.Error("fallback was not invoked on an unsupported terminal")
+	}
+	if got.String() != "hello" {
+		t.Errorf("fallback received %q, want the copied text", got.String())
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote %q via OSC52 on a dumb terminal, want nothing", buf.String())
+	}
+}
+
+func TestClipboardFallbackOnWriteError(t *testing.T) {
+	withTerminal(t, "xterm-256color", "", "")
+	old := clipboardOut
+	clipboardOut = failingWriter{}
+	t.Cleanup(func() { clipboardOut = old })
+	var got bytes.Buffer
+	called := withClipboardFallback(t, &got)
+	if !copyToClipboard("hello") {
+		t.Fatal("copyToClipboard = false when the OSC52 write fails, want the fallback to save it")
+	}
+	if !*called {
+		t.Error("fallback was not invoked after the OSC52 write failed")
+	}
+	if got.String() != "hello" {
+		t.Errorf("fallback received %q, want the copied text", got.String())
+	}
+}
+
+func TestClipboardBothFail(t *testing.T) {
+	withTerminal(t, "dumb", "", "")
+	withNoClipboardFallback(t)
+	buf := withClipboardBuffer(t)
+	if copyToClipboard("hello") {
+		t.Error("copyToClipboard = true with no OSC52 and no fallback, want false")
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote %q, want nothing written", buf.String())
+	}
+}
+
+func TestOSC52PreferredOverFallback(t *testing.T) {
+	withTerminal(t, "xterm-256color", "", "")
+	buf := withClipboardBuffer(t)
+	called := withClipboardFallback(t, nil)
+	if !copyToClipboard("hello") {
+		t.Fatal("copyToClipboard = false on a normal terminal, want true")
+	}
+	if *called {
+		t.Error("fallback was invoked although OSC52 worked")
+	}
+	if !strings.Contains(buf.String(), "aGVsbG8=") {
+		t.Errorf("clipboard bytes = %q, want the OSC52 payload", buf.String())
 	}
 }
 

@@ -209,9 +209,10 @@ initialize dialect, and it also opens a public tunnel — a
 temporary `https://<random>.gradio.live/mcp` URL via the
 Gradio share servers, spoken in pure Go with no downloaded
 binary — so web clients (Claude web, ChatGPT web, Muse web)
-can reach it; the dialog shows that public token URL first and
-Copy link copies it (OSC52, so it works on headless servers
-too). The URL changes on every reconnect and expires (72 h–7
+can reach it; the dialog shows that public token URL first, and
+Copy link — or clicking the URL itself — copies it (OSC52, so
+it works on headless servers too, with a clip.exe fallback on
+Windows). The URL changes on every reconnect and expires (72 h–7
 d); if the tunnel fails, the server keeps working on loopback
 and says so, retrying in the background. Auth is a persistent
 static token, sent as an `Authorization: Bearer` header or as

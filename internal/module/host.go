@@ -71,11 +71,15 @@ type StartOptions struct {
 // ServerInfo describes a started server: where it listens and the
 // URLs a client connects to. TokenURL carries the static-token
 // credential and is shown only in the local dialog; URL is the
-// bare endpoint.
+// bare endpoint. PublicURL/PublicTokenURL are the tunnel's public
+// endpoint when it is up ("" while the tunnel is down or off);
+// the local URL stays the fallback.
 type ServerInfo struct {
-	Address  string
-	URL      string
-	TokenURL string
+	Address        string
+	URL            string
+	TokenURL       string
+	PublicURL      string
+	PublicTokenURL string
 }
 
 // ServerStatus is a server module's live state for the TUI strip
@@ -85,17 +89,19 @@ type ServerInfo struct {
 // then and no tick stays armed. LastActivity is the last
 // authenticated request or task event.
 type ServerStatus struct {
-	Running      bool
-	Address      string
-	URL          string
-	TokenURL     string
-	Clients      int
-	ActiveTasks  int
-	QueuedTasks  int
-	Idle         bool
-	IdleAfter    time.Duration
-	LastActivity time.Time
-	Message      string
+	Running        bool
+	Address        string
+	URL            string
+	TokenURL       string
+	PublicURL      string
+	PublicTokenURL string
+	Clients        int
+	ActiveTasks    int
+	QueuedTasks    int
+	Idle           bool
+	IdleAfter      time.Duration
+	LastActivity   time.Time
+	Message        string
 }
 
 // CommandModule is a module that contributes slash commands. The
@@ -230,14 +236,18 @@ const (
 	ActivityRequest       = "request"
 	ActivityClient        = "client"
 	ActivityTask          = "task"
+	ActivityTunnel        = "tunnel"
 )
 
 // ActivityEvent notifies the TUI that a server module did
 // something the status strip should reflect: the server started
 // or stopped, an authenticated request arrived (wakes the idle
-// row), a client connected, or a task changed state. Status is
-// the module's snapshot after the event. Activity never blocks
-// the caller.
+// row), a client connected, a task changed state, or the tunnel
+// URL changed. Status is the module's snapshot after the event.
+// Dialog, when set, replaces the module's open command dialog
+// (the tunnel URL arriving after /start-mcp); it is ignored when
+// no dialog of that module is open. Activity never blocks the
+// caller.
 type ActivityEvent struct {
 	ModuleID  string
 	Kind      string
@@ -246,6 +256,7 @@ type ActivityEvent struct {
 	TaskID    string
 	SessionID string
 	Message   string
+	Dialog    *CommandDialog
 }
 
 // TaskHost is implemented by the TUI and handed to server

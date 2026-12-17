@@ -23,6 +23,11 @@ type serverConfig struct {
 	// request before the status strip row goes static. The
 	// server keeps listening either way.
 	IdleAfter time.Duration
+	// Tunnel starts the public Gradio tunnel (a temporary
+	// https://*.gradio.live URL) alongside the loopback
+	// server. False leaves the server reachable from this
+	// machine only.
+	Tunnel bool
 }
 
 const (
@@ -31,7 +36,7 @@ const (
 )
 
 func defaultConfig() serverConfig {
-	return serverConfig{Port: defaultPort, IdleAfter: defaultIdleSeconds * time.Second}
+	return serverConfig{Port: defaultPort, IdleAfter: defaultIdleSeconds * time.Second, Tunnel: true}
 }
 
 // loadConfig reads the mcpServer block from settings.json in
@@ -50,8 +55,9 @@ func loadConfig(configDir string) (serverConfig, error) {
 	}
 	var doc struct {
 		MCPServer *struct {
-			Port        *int `json:"port"`
-			IdleSeconds *int `json:"idleSeconds"`
+			Port        *int  `json:"port"`
+			IdleSeconds *int  `json:"idleSeconds"`
+			Tunnel      *bool `json:"tunnel"`
 		} `json:"mcpServer"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -67,6 +73,9 @@ func loadConfig(configDir string) (serverConfig, error) {
 	}
 	if doc.MCPServer.IdleSeconds != nil {
 		cfg.IdleAfter = time.Duration(*doc.MCPServer.IdleSeconds) * time.Second
+	}
+	if doc.MCPServer.Tunnel != nil {
+		cfg.Tunnel = *doc.MCPServer.Tunnel
 	}
 	if cfg.Port < 0 || cfg.Port > 65535 {
 		return cfg, fmt.Errorf("mcpServer.port %d is not a valid port (0-65535)", cfg.Port)

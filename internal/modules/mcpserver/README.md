@@ -17,7 +17,7 @@ in visible tabs, one at a time in FIFO order, under the
   request the row goes static and no tick stays armed. The
   server keeps listening until stopped.
 
-## Endpoint and auth (phase 1: localhost + token)
+## Endpoint and auth (localhost + token)
 
 Streamable HTTP `POST /mcp`, legacy initialize dialect
 (2025-03-26 / 2025-06-18 / 2025-11-25), loopback bind only.
@@ -29,19 +29,50 @@ Auth is the persistent static token, as
 invalid credential answers `401` with a `WWW-Authenticate`
 challenge naming the protected-resource metadata, so OAuth
 discovery can plug in later. Treat the token URL like a
-password. A public tunnel URL and OAuth are later phases on
-this same endpoint; phase 1 is reachable from this machine.
+password. OAuth is a later phase on this same endpoint.
 
 Tools: `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
 `list_sessions`. A client only ever sees its own tasks.
+`get_status` also reports the tunnel (`public_url`,
+`tunnel: up|starting|failed|disabled`).
+
+## Public tunnel (phase 2)
+
+Alongside the loopback server, `/start-mcp` opens a public
+tunnel so web clients (Claude web, ChatGPT web, Muse web) can
+reach it: a temporary `https://<random>.gradio.live/mcp` URL
+via the Gradio share servers (huggingface/frp protocol, spoken
+in pure Go — no downloaded binary). The dialog shows that
+public token URL first and Copy link copies it (OSC52, so it
+works on headless servers too); the strip shows the public
+host. The tunnel arrives a second or two after the dialog
+opens, and the dialog refreshes in place when it does.
+
+The URL changes on every reconnect and expires (72 h–7 d);
+it dies with the process. If the tunnel fails, the server
+keeps working on loopback and says so in the dialog and in
+`/modules`, retrying in the background. `get_status` tells
+remote clients the same. Turn it off with
+`"tunnel": false` in `mcpServer`. The tunnel honours
+`$HTTPS_PROXY` (HTTP CONNECT) when one is set.
+
+Requests must carry a loopback Host or the current tunnel
+host; any other Host is refused (DNS-rebinding guard).
+Origin is not gated — connector traffic carries a foreign
+Origin, and the token is the credential.
+
+`internal/modules/mcpserver/yamux/` is hashicorp/yamux
+v0.1.1 vendored (MPL-2.0, see its LICENSE; one unreachable
+return removed so `go vet` stays clean), the only new
+dependency the tunnel needs.
 
 ## Files
 
 - `~/.gopencode/settings.json`, key `mcpServer` (non-secret):
-  `{"port": 8765, "idleSeconds": 60}`. Port `0` is ephemeral;
-  a taken port falls back to ephemeral. Absent file/key loads
-  the defaults.
+  `{"port": 8765, "idleSeconds": 60, "tunnel": true}`. Port
+  `0` is ephemeral; a taken port falls back to ephemeral.
+  Absent file/key loads the defaults.
 - `~/.gopencode/mcpserver.json` (mode 0600): the token and,
   later, OAuth state. Never paste this file.
 

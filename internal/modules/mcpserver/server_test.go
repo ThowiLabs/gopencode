@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -213,6 +214,12 @@ func (h *fakeHost) Activity(ev module.ActivityEvent) {
 	h.activity = append(h.activity, ev)
 }
 
+func (h *fakeHost) activities() []module.ActivityEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]module.ActivityEvent(nil), h.activity...)
+}
+
 // --- test client -------------------------------------------------------------
 
 type rpcClient struct {
@@ -333,7 +340,7 @@ func startTestModule(t *testing.T, settings string) (*Module, *fakeHost, module.
 }
 
 func TestMCPServerAuthAndHandshake(t *testing.T) {
-	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60}}`)
+	_, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	anon := &rpcClient{t: t, base: info.URL}
 
 	// No credential: 401 + WWW-Authenticate challenge.
@@ -361,11 +368,27 @@ func TestMCPServerAuthAndHandshake(t *testing.T) {
 	if getResp.StatusCode != http.StatusMethodNotAllowed || getResp.Header.Get("Allow") != "POST" {
 		t.Fatalf("GET: HTTP %d Allow=%q, want 405/POST", getResp.StatusCode, getResp.Header.Get("Allow"))
 	}
-	// Foreign Origin: 403.
+	// Foreign Origin with a valid token reaches the handler:
+	// connector traffic carries a foreign Origin and the token
+	// is the credential.
 	foreign := &rpcClient{t: t, base: info.URL, token: token}
-	resp, _ = foreign.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, map[string]string{"Origin": "https://evil.example"})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("foreign origin: HTTP %d, want 403", resp.StatusCode)
+	resp, _ = foreign.post(`{"jsonrpc":"2.0","id":1,"method":"ping"}`, true, map[string]string{"Origin": "https://claude.ai"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("foreign origin: HTTP %d, want 200", resp.StatusCode)
+	}
+	// Foreign Host: 403 (DNS-rebinding guard), even with the
+	// token.
+	hostReq, _ := http.NewRequest("POST", info.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	hostReq.Host = "evil.example"
+	hostReq.Header.Set("Content-Type", "application/json")
+	hostReq.Header.Set("Authorization", "Bearer "+token)
+	hostResp, err := http.DefaultClient.Do(hostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign host: HTTP %d, want 403", hostResp.StatusCode)
 	}
 
 	// Header token + initialize negotiates the requested legacy
@@ -398,7 +421,7 @@ func TestMCPServerAuthAndHandshake(t *testing.T) {
 }
 
 func TestMCPServerMultiClientTools(t *testing.T) {
-	mod, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60}}`)
+	mod, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	_ = mod
 	a := &rpcClient{t: t, base: info.URL, token: token}
 	b := &rpcClient{t: t, base: info.URL + "?token=" + token}
@@ -519,7 +542,7 @@ func TestMCPServerMultiClientTools(t *testing.T) {
 func TestMCPServerIdleAndCommands(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
-		[]byte(`{"mcpServer":{"port":0,"idleSeconds":1}}`), 0o644); err != nil {
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":1,"tunnel":false}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	host := newFakeHost()
@@ -592,10 +615,17 @@ func TestMCPServerIdleAndCommands(t *testing.T) {
 }
 
 func TestMCPServerConfigAndStore(t *testing.T) {
-	// Absent settings: defaults.
+	// Absent settings: defaults (tunnel on).
 	cfg, err := loadConfig(t.TempDir())
-	if err != nil || cfg.Port != defaultPort || cfg.IdleAfter != defaultIdleSeconds*time.Second {
+	if err != nil || cfg.Port != defaultPort || cfg.IdleAfter != defaultIdleSeconds*time.Second || !cfg.Tunnel {
 		t.Fatalf("default config = %+v, %v", cfg, err)
+	}
+	// Tunnel can be switched off.
+	dir0 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir0, "settings.json"), []byte(`{"mcpServer":{"tunnel":false}}`), 0o644)
+	cfg, err = loadConfig(dir0)
+	if err != nil || cfg.Tunnel {
+		t.Fatalf("tunnel:false config = %+v, %v", cfg, err)
 	}
 	// Legacy settings without mcpServer: defaults.
 	dir := t.TempDir()
@@ -653,5 +683,147 @@ func TestMCPServerConfigAndStore(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(storeDir, secretsFile), []byte(`{broken`), 0o600)
 	if _, err := openStore(storeDir); err == nil {
 		t.Fatal("damaged secrets file accepted")
+	}
+}
+
+// TestMCPServerTunnelPublicURL runs the module against the fake
+// share server: the public URL lands in Status and in the
+// /start-mcp dialog's Copy text, and a real MCP client reaches
+// the server through the fake public endpoint.
+func TestMCPServerTunnelPublicURL(t *testing.T) {
+	fake := newFakeFRPServer(t, "")
+	defer fake.Close()
+	prevReq, prevDial := tunnelRequestImpl, tunnelDialImpl
+	tunnelRequestImpl = func(ctx context.Context) (tunnelServer, error) {
+		return tunnelServer{Host: "127.0.0.1", Port: fake.ln.Addr().(*net.TCPAddr).Port}, nil
+	}
+	tunnelDialImpl = func(ctx context.Context, srv tunnelServer) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.addr())
+	}
+	t.Cleanup(func() { tunnelRequestImpl, tunnelDialImpl = prevReq, prevDial })
+
+	mod, host, _, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60}}`)
+	wantURL := fake.url + "/mcp"
+	wantTokenURL := wantURL + "?token=" + token
+	var st module.ServerStatus
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		st = mod.Status()
+		if st.PublicURL == wantURL {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if st.PublicURL != wantURL {
+		t.Fatalf("public URL = %q, want %q (message %q)", st.PublicURL, wantURL, st.Message)
+	}
+	if st.PublicTokenURL != wantTokenURL {
+		t.Fatalf("public token URL = %q, want %q", st.PublicTokenURL, wantTokenURL)
+	}
+	if st.Message != "" {
+		t.Fatalf("status message = %q, want empty with the tunnel up", st.Message)
+	}
+
+	// The tunnel-up activity carries a replacement dialog for
+	// the /start-mcp dialog that is already open.
+	foundDialog := false
+	for _, ev := range host.activities() {
+		if ev.Kind == module.ActivityTunnel && ev.Dialog != nil && ev.Dialog.CopyText == wantTokenURL {
+			foundDialog = true
+		}
+	}
+	if !foundDialog {
+		t.Fatalf("no tunnel activity with the public-URL dialog; events: %+v", host.activities())
+	}
+
+	// The /start-mcp dialog copies the PUBLIC token URL.
+	res, err := mod.RunCommand(context.Background(), host,
+		module.StartOptions{ConfigDir: t.TempDir(), WorkingDir: "/work", AppVersion: "dev-test"},
+		"start-mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dialog == nil || res.Dialog.CopyText != wantTokenURL {
+		t.Fatalf("dialog copy text = %v, want %q", res.Dialog, wantTokenURL)
+	}
+	joined := strings.Join(res.Dialog.Lines, "\n")
+	if !strings.Contains(joined, wantTokenURL) {
+		t.Fatalf("dialog lines do not show the public URL:\n%s", joined)
+	}
+
+	// A client through the fake public endpoint: initialize
+	// and get_status report the public URL.
+	public := &rpcClient{t: t, base: "http://" + fake.vhostLn.Addr().String() + "/mcp", token: token}
+	out := public.initialize("ClaudeWeb", "2025-03-26")
+	if _, ok := out["result"]; !ok {
+		t.Fatalf("initialize through tunnel = %v", out)
+	}
+	status := toolJSON(t, public.tool("get_status", nil))
+	if status["public_url"] != wantURL {
+		t.Fatalf("get_status public_url = %v, want %q", status["public_url"], wantURL)
+	}
+	if status["tunnel"] != "up" {
+		t.Fatalf("get_status tunnel = %v, want up", status["tunnel"])
+	}
+
+	// Through the real tunnel the Host is the public host, not
+	// loopback: the guard accepts exactly that host, and the
+	// 401 challenge names the https metadata URL.
+	publicHost := strings.TrimPrefix(fake.url, "https://")
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ClaudeWeb","version":"1.0"}}}`
+	req, _ := http.NewRequest("POST", st.URL, strings.NewReader(initBody))
+	req.Host = publicHost
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initialize with tunnel Host: HTTP %d, want 200", resp.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", st.URL, strings.NewReader(initBody))
+	req.Host = publicHost
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token with tunnel Host: HTTP %d, want 401", resp.StatusCode)
+	}
+	if challenge := resp.Header.Get("WWW-Authenticate"); !strings.Contains(challenge, "https://"+publicHost+"/.well-known/oauth-protected-resource/mcp") {
+		t.Fatalf("challenge = %q, want https metadata on the tunnel host", challenge)
+	}
+}
+
+// TestMCPServerTunnelFailureStaysLocal: a dead tunnel endpoint
+// never stops the local server — it keeps listening and says
+// the tunnel failed.
+func TestMCPServerTunnelFailureStaysLocal(t *testing.T) {
+	prevReq := tunnelRequestImpl
+	tunnelRequestImpl = func(ctx context.Context) (tunnelServer, error) {
+		return tunnelServer{}, fmt.Errorf("no network")
+	}
+	t.Cleanup(func() { tunnelRequestImpl = prevReq })
+
+	mod, _, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60}}`)
+	cl := &rpcClient{t: t, base: info.URL, token: token}
+	if out := cl.call("ping", nil); out["result"] == nil {
+		t.Fatalf("local ping with a dead tunnel = %v", out)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st := mod.Status()
+		if st.PublicURL == "" && strings.Contains(st.Message, "tunnel") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status = %+v, want no public URL and a tunnel failure message", st)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

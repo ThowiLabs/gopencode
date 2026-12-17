@@ -26,16 +26,15 @@ import (
 // auth method and dedicated TUI tab. Several clients are
 // connected at once; nothing here assumes a single one.
 //
-// Auth (phase 1): the persistent static token, as an
-// Authorization: Bearer header or a ?token= query parameter.
-// No or invalid credential answers 401 with a WWW-Authenticate
-// challenge pointing at the protected-resource metadata, so the
-// OAuth phase can plug in without changing the endpoint. The
-// token is never logged.
+// Auth: the persistent static token, as an Authorization:
+// Bearer header or a ?token= query parameter. No or invalid
+// credential answers 401 with a WWW-Authenticate challenge
+// pointing at the protected-resource metadata, so the OAuth
+// phase can plug in without changing the endpoint. The token
+// is never logged.
 //
-// The listener binds loopback only. A public URL arrives with
-// the tunnel phase; until then the endpoint is reachable from
-// this machine (and from clients the user forwards to it).
+// The listener binds loopback only; the public tunnel
+// (tunnel.go) forwards web-client traffic to it.
 
 const (
 	maxBodyBytes    = 2 << 20 // 2 MiB request cap
@@ -74,6 +73,9 @@ type server struct {
 	clients      map[string]*client // by MCP session id / implicit id
 	taskOwner    map[string]string  // task id -> client id
 	lastActivity time.Time
+	tunnel       *tunnelClient
+	tunnelURL    string
+	tunnelErr    string
 }
 
 func newServer(host module.TaskHost, opts module.StartOptions, cfg serverConfig, store *secretStore) *server {
@@ -123,9 +125,18 @@ func (s *server) listen() error {
 }
 
 // shutdown stops accepting and waits for in-flight calls,
-// bounded by ctx. Detached tasks are the host's business: the
-// module command that stops the server cancels them there.
+// bounded by ctx. The tunnel goes first, so no new public
+// traffic arrives while the local server drains. Detached
+// tasks are the host's business: the module command that stops
+// the server cancels them there.
 func (s *server) shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	tun := s.tunnel
+	s.tunnel = nil
+	s.mu.Unlock()
+	if tun != nil {
+		tun.Stop()
+	}
 	s.cancel()
 	if s.http == nil {
 		return nil
@@ -133,11 +144,140 @@ func (s *server) shutdown(ctx context.Context) error {
 	return s.http.Shutdown(ctx)
 }
 
+// startTunnel launches the public tunnel in the background
+// when enabled. A dead tunnel never stops the local server:
+// the dialog and strip say so and the tunnel keeps retrying.
+func (s *server) startTunnel() {
+	if !s.cfg.Tunnel {
+		return
+	}
+	port := 0
+	if addr, ok := s.ln.Addr().(*net.TCPAddr); ok {
+		port = addr.Port
+	}
+	tun := newTunnelClient(port, defaultTunnelOptions(), s.onTunnelState)
+	s.mu.Lock()
+	s.tunnel = tun
+	s.mu.Unlock()
+	tun.Start()
+}
+
+// onTunnelState records a tunnel change and wakes the TUI with
+// a fresh status — and a fresh dialog when one is open, so the
+// public URL lands in the /start-mcp dialog that is already
+// showing "starting…".
+func (s *server) onTunnelState(st tunnelState) {
+	s.mu.Lock()
+	s.tunnelURL = st.URL
+	s.tunnelErr = st.Err
+	s.mu.Unlock()
+	s.host.Activity(module.ActivityEvent{
+		ModuleID: ModuleID,
+		Kind:     module.ActivityTunnel,
+		Status:   s.status(),
+		Dialog:   s.startDialog(),
+	})
+}
+
 func (s *server) info() module.ServerInfo {
+	s.mu.Lock()
+	publicURL, publicTokenURL := s.publicURLsLocked()
+	s.mu.Unlock()
 	return module.ServerInfo{
-		Address:  s.address,
-		URL:      s.url,
-		TokenURL: s.url + "?token=" + url.QueryEscape(s.store.Token()),
+		Address:        s.address,
+		URL:            s.url,
+		TokenURL:       s.url + "?token=" + url.QueryEscape(s.store.Token()),
+		PublicURL:      publicURL,
+		PublicTokenURL: publicTokenURL,
+	}
+}
+
+// publicURLsLocked derives the public URLs from the tunnel
+// state; the caller holds s.mu.
+func (s *server) publicURLsLocked() (string, string) {
+	if s.tunnelURL == "" {
+		return "", ""
+	}
+	public := s.tunnelURL + "/mcp"
+	return public, public + "?token=" + url.QueryEscape(s.store.Token())
+}
+
+// tunnelHost is the current public tunnel host
+// ("<random>.gradio.live"), or "" while the tunnel is down.
+func (s *server) tunnelHost() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	host := s.tunnelURL
+	host = strings.TrimPrefix(host, "https://")
+	host = strings.TrimPrefix(host, "http://")
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+// tunnelMessageLocked is the one-line tunnel state for the
+// status dialog; the caller holds s.mu.
+func (s *server) tunnelMessageLocked() string {
+	if !s.cfg.Tunnel {
+		return "Public tunnel off (mcpServer.tunnel=false): reachable from this machine only."
+	}
+	if s.tunnelURL != "" {
+		return ""
+	}
+	if s.tunnelErr != "" {
+		return "Public tunnel failed: " + s.tunnelErr + " — localhost only for now; retrying in the background."
+	}
+	return "Public tunnel starting…"
+}
+
+// startDialog builds the /start-mcp dialog: the public URL
+// first when the tunnel is up (that is the one to paste into
+// Claude web, ChatGPT web or Muse web), the loopback URL
+// otherwise, with the tunnel state said honestly.
+func (s *server) startDialog() *module.CommandDialog {
+	st := s.status()
+	lines := []string{
+		"Listening on " + st.Address + " (loopback only).",
+		"",
+	}
+	if st.PublicURL != "" {
+		lines = append(lines,
+			"Public URL (temporary, expires in 72 h–7 d; a new one is issued on reconnect):",
+			st.PublicTokenURL,
+			"",
+			"Paste that URL into Claude web, ChatGPT web or Muse web as a custom MCP connector. "+
+				"Anyone with the URL and token reaches an agent with shell access on this machine — "+
+				"treat it like a password.",
+		)
+	} else {
+		lines = append(lines,
+			"URL with token (treat it like a password):",
+			st.TokenURL,
+			"",
+			"This URL only works from this machine.",
+		)
+	}
+	lines = append(lines,
+		"",
+		"Authenticate with that token as an Authorization: "+
+			"Bearer header or the ?token= above. Each client "+
+			"gets its own tab; tasks run one at a time, in "+
+			"order, under your /settings permission mode.",
+		"",
+		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
+	)
+	if st.Message != "" {
+		lines = append(lines, "", st.Message)
+	}
+	copyText := st.TokenURL
+	if st.PublicTokenURL != "" {
+		copyText = st.PublicTokenURL
+	}
+	return &module.CommandDialog{
+		Title:    "MCP server",
+		Lines:    lines,
+		CopyText: copyText,
 	}
 }
 
@@ -168,17 +308,24 @@ func (s *server) status() module.ServerStatus {
 	}
 	idle := active == 0 && queued == 0 &&
 		s.cfg.IdleAfter > 0 && time.Since(last) >= s.cfg.IdleAfter
+	s.mu.Lock()
+	publicURL, publicTokenURL := s.publicURLsLocked()
+	message := s.tunnelMessageLocked()
+	s.mu.Unlock()
 	return module.ServerStatus{
-		Running:      true,
-		Address:      s.address,
-		URL:          s.url,
-		TokenURL:     s.info().TokenURL,
-		Clients:      clients,
-		ActiveTasks:  active,
-		QueuedTasks:  queued,
-		Idle:         idle,
-		IdleAfter:    s.cfg.IdleAfter,
-		LastActivity: last,
+		Running:        true,
+		Address:        s.address,
+		URL:            s.url,
+		TokenURL:       s.info().TokenURL,
+		PublicURL:      publicURL,
+		PublicTokenURL: publicTokenURL,
+		Clients:        clients,
+		ActiveTasks:    active,
+		QueuedTasks:    queued,
+		Idle:           idle,
+		IdleAfter:      s.cfg.IdleAfter,
+		LastActivity:   last,
+		Message:        message,
 	}
 }
 
@@ -210,15 +357,15 @@ func (s *server) authenticate(r *http.Request) (string, bool) {
 }
 
 func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	// DNS-rebinding guards for a loopback endpoint: the Host
-	// must be loopback, and an Origin, when sent, must be
-	// loopback or the same host.
-	if !isLoopbackHost(r.Host) {
+	// The Host must be loopback (direct access) or the current
+	// tunnel host (web clients arrive with the gradio.live
+	// Host). Anything else is a DNS-rebinding or vhost-confusion
+	// attempt. Origin is deliberately not gated: connector
+	// traffic legitimately carries a foreign Origin, and the
+	// token is the credential — a rebound browser request does
+	// not know it.
+	if !isLoopbackHost(r.Host) && r.Host != s.tunnelHost() {
 		http.Error(w, "forbidden host", http.StatusForbidden)
-		return
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && !isLoopbackOrigin(origin, r.Host) {
-		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -230,8 +377,13 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// The challenge names the protected-resource metadata
 		// (RFC 9728) so OAuth-capable clients can discover the
-		// authorization server once that phase lands.
-		metadata := "http://" + r.Host + "/.well-known/oauth-protected-resource/mcp"
+		// authorization server once that phase lands. Through
+		// the tunnel the public scheme is https.
+		scheme := "http"
+		if r.Host == s.tunnelHost() {
+			scheme = "https"
+		}
+		metadata := scheme + "://" + r.Host + "/.well-known/oauth-protected-resource/mcp"
 		w.Header().Set("WWW-Authenticate",
 			fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", metadata, "root offline_access"))
 		w.Header().Set("Content-Type", "application/json")
@@ -494,12 +646,4 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
-}
-
-func isLoopbackOrigin(origin, host string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	return u.Host == host || isLoopbackHost(u.Host)
 }

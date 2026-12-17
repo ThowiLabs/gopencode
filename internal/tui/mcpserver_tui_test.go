@@ -7,6 +7,8 @@ package tui
 // row goes idle afterwards. No real model, key or account.
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
 func TestStartMCPDialogAndRemoteTask(t *testing.T) {
@@ -219,5 +223,101 @@ func TestStartMCPDialogAndRemoteTask(t *testing.T) {
 	}
 	if rows := m.serverStatusRows(); len(rows) != 0 {
 		t.Fatalf("server rows after stop = %v", rows)
+	}
+}
+
+// TestStartMCPDialogRefreshAndCopy: /start-mcp with the tunnel
+// off opens the loopback dialog; a tunnel activity then replaces
+// it with the public URL, and Copy writes that URL via OSC52 —
+// the path that works on headless servers, with no desktop
+// clipboard tool involved.
+func TestStartMCPDialogRefreshAndCopy(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	cfg := isolateConfigDir(t)
+	prev := pluginCommandRegistry
+	t.Cleanup(func() { pluginCommandRegistry = prev })
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.TempDir())
+	m.providers = []customProvider{{
+		ID: "acme", Name: "Acme", BaseURL: fake.URL + "/v1",
+		Models: []string{"acme-1"}, ModelCtx: map[string]int{"acme-1": 32768},
+	}}
+	m.sessions[0].model = "acme/acme-1"
+	m.width, m.height, m.ready = 120, 32, true
+	m.resize()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	defer m.CloseModules()
+
+	ok, cmd := m.runSlashCommandArgs("start-mcp", nil)
+	if !ok {
+		t.Fatal("/start-mcp not handled")
+	}
+	pump.run(cmd)
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil {
+		t.Fatalf("dialog = %v, want the MCP server dialog", m.dialog.kind)
+	}
+	localCopy := m.moduleDialog.copyText
+	if !strings.Contains(localCopy, "http://127.0.0.1:") {
+		t.Fatalf("dialog copy text = %q, want the loopback token URL", localCopy)
+	}
+
+	// The tunnel arrives: the open dialog is replaced in place
+	// with the public URL.
+	publicTokenURL := "https://abc123.gradio.live/mcp?token=secret-token"
+	_ = m.handleModuleActivity(module.ActivityEvent{
+		ModuleID: "mcpserver",
+		Kind:     module.ActivityTunnel,
+		Status: module.ServerStatus{
+			Running: true, URL: "http://127.0.0.1:8765/mcp", TokenURL: localCopy,
+			PublicURL: "https://abc123.gradio.live/mcp", PublicTokenURL: publicTokenURL,
+		},
+		Dialog: &module.CommandDialog{
+			Title:    "MCP server",
+			Lines:    []string{"Public URL:", publicTokenURL},
+			CopyText: publicTokenURL,
+		},
+	})
+	if m.moduleDialog == nil || m.moduleDialog.copyText != publicTokenURL {
+		t.Fatalf("dialog copy text = %v, want the public token URL", m.moduleDialog)
+	}
+	if !m.moduleDialog.copyFocus {
+		t.Fatal("Copy lost focus after the dialog refresh")
+	}
+
+	// Copy: the OSC52 sequence carries the public URL.
+	var buf bytes.Buffer
+	prevOut := clipboardOut
+	clipboardOut = &buf
+	t.Cleanup(func() { clipboardOut = prevOut })
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERM_PROGRAM", "")
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.moduleDialog == nil || !m.moduleDialog.copied {
+		t.Fatal("Copy did not report success")
+	}
+	seq := buf.String()
+	idx := strings.Index(seq, "52;c;")
+	if idx < 0 {
+		t.Fatalf("no OSC52 sequence in clipboard output %q", seq)
+	}
+	rest := seq[idx+5:]
+	end := strings.IndexAny(rest, "\x07\x1b")
+	if end < 0 {
+		t.Fatalf("unterminated OSC52 sequence %q", seq)
+	}
+	payload, err := base64.StdEncoding.DecodeString(rest[:end])
+	if err != nil {
+		t.Fatalf("OSC52 payload is not base64: %v", err)
+	}
+	if string(payload) != publicTokenURL {
+		t.Fatalf("OSC52 payload = %q, want %q", payload, publicTokenURL)
 	}
 }

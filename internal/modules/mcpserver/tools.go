@@ -345,10 +345,24 @@ func (s *server) toolCancelTask(cl *client, raw json.RawMessage) mcpproto.ToolRe
 func (s *server) toolGetStatus() mcpproto.ToolResult {
 	st := s.status()
 	host := s.host.Status()
+	tunnel := "disabled"
+	if s.cfg.Tunnel {
+		switch {
+		case st.PublicURL != "":
+			tunnel = "up"
+		case st.Message != "":
+			tunnel = "failed"
+		default:
+			tunnel = "starting"
+		}
+	}
 	return mcpproto.TextResult(map[string]any{
 		"running":         st.Running,
 		"address":         st.Address,
 		"url":             st.URL,
+		"public_url":      st.PublicURL,
+		"tunnel":          tunnel,
+		"tunnel_message":  st.Message,
 		"working_dir":     host.WorkingDir,
 		"model":           host.Model,
 		"provider":        host.Provider,

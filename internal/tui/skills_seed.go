@@ -61,7 +61,7 @@ var skillsSeedFS embed.FS
 // configure an MCP server). Version 5 teaches that skill the
 // MCP server module (/start-mcp) — same caveat: an existing
 // install keeps its old copy until deleted and reseeded.
-const skillsSeedVersion = 5
+const skillsSeedVersion = 6
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

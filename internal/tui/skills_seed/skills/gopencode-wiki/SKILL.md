@@ -121,16 +121,23 @@ actuar como servidor MCP para que otros clientes (ChatGPT,
 Muse, Claude Code) le encarguen tareas:
 
 - `/start-mcp` arranca el servidor y muestra un diálogo con la
-  URL y la URL con token (botón Copy link). Esc solo cierra el
-  diálogo; el servidor sigue. `/stop-mcp` lo para. Desactivar
-  el módulo MCP server en `/modules` también lo para, y sus
-  comandos desaparecen.
-- Hoy escucha solo en loopback (127.0.0.1), puerto 8765 por
-  defecto. Todavía no hay URL pública de túnel ni OAuth: el
-  acceso es con el token persistente, como cabecera
-  `Authorization: Bearer <token>` o como `?token=<token>` en la
-  URL. La URL con token se trata como una contraseña: no la
-  pegues en chats ni la subas a un repo.
+  URL y la URL con token (botón Copy link, que copia por OSC52
+  y funciona también en servidores sin escritorio). Esc solo
+  cierra el diálogo; el servidor sigue. `/stop-mcp` lo para.
+  Desactivar el módulo MCP server en `/modules` también lo
+  para, y sus comandos desaparecen.
+- Escucha en loopback (127.0.0.1), puerto 8765 por defecto, y
+  además abre un túnel público: una URL temporal
+  `https://<random>.gradio.live/mcp` que el diálogo muestra
+  primero (llega uno o dos segundos después de arrancar y el
+  diálogo se actualiza solo). Esa es la URL para pegar en
+  Claude web, ChatGPT web o Muse web como conector MCP
+  personalizado. Cambia en cada reconexión y expira (72 h–7 d);
+  si el túnel falla, el servidor sigue en loopback y lo dice.
+  Todavía no hay OAuth: el acceso es con el token persistente,
+  como cabecera `Authorization: Bearer <token>` o como
+  `?token=<token>` en la URL. La URL con token se trata como
+  una contraseña: no la pegues en chats ni la subas a un repo.
 - `/start-mcp --rotate-token` genera un token nuevo e invalida
   el anterior al instante.
 - Varios clientes pueden estar conectados a la vez; cada uno
@@ -144,11 +151,13 @@ Muse, Claude Code) le encarguen tareas:
   al instante), `get_task` (poll con espera de hasta 20 s),
   `cancel_task`, `get_status` y `list_sessions`.
 - Configuración no secreta en `~/.gopencode/settings.json`,
-  clave `mcpServer`: `{"port": 8765, "idleSeconds": 60}`.
-  Puerto 0 = efímero; si el puerto está ocupado cae a uno
-  efímero. `idleSeconds` es el tiempo sin tarea ni petición
-  tras el cual la fila de estado pasa a idle estática; el
-  servidor sigue escuchando hasta `/stop-mcp`.
+  clave `mcpServer`: `{"port": 8765, "idleSeconds": 60,
+  "tunnel": true}`. Puerto 0 = efímero; si el puerto está
+  ocupado cae a uno efímero. `idleSeconds` es el tiempo sin
+  tarea ni petición tras el cual la fila de estado pasa a idle
+  estática; el servidor sigue escuchando hasta `/stop-mcp`.
+  `"tunnel": false` desactiva el túnel público (solo
+  loopback).
 - El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
   archivo nunca se pega para depurar; `settings.json` sí.
 - La tira de estado muestra el servidor mientras corre

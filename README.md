@@ -205,14 +205,21 @@ dialog with a Copy link button (Esc closes only the dialog);
 `/stop-mcp` stops it, as do disabling the module in `/modules`
 and quitting. It listens on loopback only (port 8765 by
 default) and speaks Streamable HTTP `POST /mcp` in the legacy
-initialize dialect. Auth is a persistent static token, sent as
-an `Authorization: Bearer` header or as `?token=` in the URL —
-treat the token URL like a password; `/start-mcp
---rotate-token` mints a new one and invalidates the old at
-once. No or invalid credential answers 401 with a
-`WWW-Authenticate` challenge. A public tunnel URL and OAuth are
-later phases on this same endpoint; today it is reachable from
-this machine. Several clients connect at once, each with its
+initialize dialect, and it also opens a public tunnel — a
+temporary `https://<random>.gradio.live/mcp` URL via the
+Gradio share servers, spoken in pure Go with no downloaded
+binary — so web clients (Claude web, ChatGPT web, Muse web)
+can reach it; the dialog shows that public token URL first and
+Copy link copies it (OSC52, so it works on headless servers
+too). The URL changes on every reconnect and expires (72 h–7
+d); if the tunnel fails, the server keeps working on loopback
+and says so, retrying in the background. Auth is a persistent
+static token, sent as an `Authorization: Bearer` header or as
+`?token=` in the URL — treat the token URL like a password;
+`/start-mcp --rotate-token` mints a new one and invalidates
+the old at once. No or invalid credential answers 401 with a
+`WWW-Authenticate` challenge. OAuth is a later phase on this
+same endpoint. Several clients connect at once, each with its
 own MCP session and dedicated tab, seeing only its own tasks;
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
@@ -224,9 +231,10 @@ permission mode exactly like a local turn. After `idleSeconds`
 strip row goes static and no tick stays armed; the server
 keeps listening until stopped. Non-secret config lives in
 `settings.json` under `mcpServer` (`{"port": 8765,
-"idleSeconds": 60}`; port 0 is ephemeral, a taken port falls
-back to ephemeral); the token lives in
-`~/.gopencode/mcpserver.json` (mode 0600, never paste it).
+"idleSeconds": 60, "tunnel": true}`; port 0 is ephemeral, a
+taken port falls back to ephemeral, `"tunnel": false` leaves
+the server reachable from this machine only); the token lives
+in `~/.gopencode/mcpserver.json` (mode 0600, never paste it).
 Removing the module — delete `internal/modules/mcpserver/`
 plus its line in `internal/modules/all.go` — removes
 `/start-mcp` and `/stop-mcp` with it.

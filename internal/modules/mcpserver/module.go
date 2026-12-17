@@ -6,9 +6,10 @@
 // internal/modules/all.go and rebuild — /start-mcp and
 // /stop-mcp disappear with it.
 //
-// Phase 1 is localhost + a persistent static token (header or
-// ?token=). The public tunnel URL and OAuth arrive in later
-// phases on this same endpoint; see README.md in this package.
+// Auth is a persistent static token (header or ?token=); the
+// public tunnel URL (phase 2) makes the loopback endpoint
+// reachable from web clients. OAuth arrives in a later phase
+// on this same endpoint; see README.md in this package.
 package mcpserver
 
 import (
@@ -76,6 +77,7 @@ func (m *Module) Start(host module.TaskHost, opts module.StartOptions) (module.S
 	m.server = srv
 	m.host = host
 	m.opts = opts
+	srv.startTunnel()
 	host.Activity(module.ActivityEvent{
 		ModuleID: ModuleID,
 		Kind:     module.ActivityServerStarted,
@@ -166,30 +168,34 @@ func (m *Module) runStart(ctx context.Context, host module.TaskHost, opts module
 		info = srv.info()
 	}
 	st := m.Status()
-	lines := []string{
-		"Listening on " + info.Address + " (loopback only).",
-		"",
-		"URL with token (treat it like a password):",
-		info.TokenURL,
-		"",
-		"Authenticate with that token as an Authorization: " +
-			"Bearer header or the ?token= above. Each client " +
-			"gets its own tab; tasks run one at a time, in " +
-			"order, under your /settings permission mode.",
-		"",
-		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
+	m.mu.Lock()
+	srv := m.server
+	m.mu.Unlock()
+	var dialog *module.CommandDialog
+	if srv != nil {
+		dialog = srv.startDialog()
+	} else {
+		// Stopped between Start and here: fall back to the
+		// loopback URL from info.
+		dialog = &module.CommandDialog{
+			Title:    "MCP server",
+			Lines:    []string{"Listening on " + info.Address + " (loopback only).", "", "URL with token (treat it like a password):", info.TokenURL},
+			CopyText: info.TokenURL,
+		}
 	}
 	if rotate {
-		lines = append([]string{"Token rotated: the previous token no longer works.", ""}, lines...)
+		dialog.Lines = append([]string{"Token rotated: the previous token no longer works.", ""}, dialog.Lines...)
+	}
+	message := "MCP server running at " + info.URL
+	if info.PublicURL != "" {
+		message = "MCP server running at " + info.PublicURL
+	} else if st.Message != "" {
+		message += " (" + st.Message + ")"
 	}
 	return module.CommandResult{
-		Message: "MCP server running at " + info.URL,
-		Dialog: &module.CommandDialog{
-			Title:    "MCP server",
-			Lines:    lines,
-			CopyText: info.TokenURL,
-		},
-		Status: &st,
+		Message: message,
+		Dialog:  dialog,
+		Status:  &st,
 	}, nil
 }
 

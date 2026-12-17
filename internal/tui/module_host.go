@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -329,9 +330,15 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 
 // handleModuleActivity folds a server module's activity into the
 // strip state and re-arms the watcher (and the idle tick when
-// the row is live).
+// the row is live). An event carrying a dialog replaces the
+// module's open command dialog — the tunnel URL arriving after
+// /start-mcp — and is ignored when no dialog of that module is
+// open.
 func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	m.applyServerStatus(ev.ModuleID, ev.Status)
+	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID {
+		m.openModuleCommandDialog(ev.ModuleID, *ev.Dialog)
+	}
 	m.resize()
 	return tea.Batch(waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
 }
@@ -469,7 +476,11 @@ func (m Model) serverStatusRows() []string {
 			}
 		}
 		addr := st.Address
-		if addr == "" {
+		if st.PublicURL != "" {
+			if u, err := url.Parse(st.PublicURL); err == nil && u.Host != "" {
+				addr = u.Host
+			}
+		} else if addr == "" {
 			addr = st.URL
 		}
 		var parts []string
@@ -658,11 +669,15 @@ func (m *Model) openModuleStatusDialog(id string) {
 		lines = append(lines, "State: running")
 	}
 	if st.Running {
-		if st.URL != "" {
-			lines = append(lines, "URL: "+st.URL)
+		showURL, showTokenURL := st.URL, st.TokenURL
+		if st.PublicURL != "" {
+			showURL, showTokenURL = st.PublicURL, st.PublicTokenURL
 		}
-		if st.TokenURL != "" {
-			lines = append(lines, "", "URL with token (treat it as a password):", st.TokenURL)
+		if showURL != "" {
+			lines = append(lines, "URL: "+showURL)
+		}
+		if showTokenURL != "" {
+			lines = append(lines, "", "URL with token (treat it as a password):", showTokenURL)
 		}
 		lines = append(lines, "",
 			fmt.Sprintf("Clients: %d", st.Clients),
@@ -675,10 +690,14 @@ func (m *Model) openModuleStatusDialog(id string) {
 	if st.Message != "" {
 		lines = append(lines, "", st.Message)
 	}
+	copyText := st.TokenURL
+	if st.PublicTokenURL != "" {
+		copyText = st.PublicTokenURL
+	}
 	m.openModuleCommandDialog(id, module.CommandDialog{
 		Title:    mod.Name() + " status",
 		Lines:    lines,
-		CopyText: st.TokenURL,
+		CopyText: copyText,
 	})
 	m.resize()
 }

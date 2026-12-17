@@ -671,7 +671,7 @@ func TestPendingDiffRenderShowsTail(t *testing.T) {
 	}
 	// The render key must change with the preview, or the cache
 	// would keep showing the stale one while it streams in.
-	if m.messageRenderKey(msg, 116, "build") == m.messageRenderKey(Message{Role: "tool", Title: "edit", Body: "page.html", pending: true}, 116, "build") {
+	if m.messageRenderKey(msg, 116, "build").equal(m.messageRenderKey(Message{Role: "tool", Title: "edit", Body: "page.html", pending: true}, 116, "build")) {
 		t.Error("messageRenderKey ignores PendingDiff: the cached preview would never update")
 	}
 }

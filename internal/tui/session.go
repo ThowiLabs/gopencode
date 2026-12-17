@@ -77,14 +77,20 @@ type Session struct {
 	learnedWindow    int
 	learnedWindowFor string
 	// Render cache (phase 2 part 2 perf): renderMessage output
-	// per message index, keyed by a fingerprint of everything
-	// the render reads (messageRenderKey in model.go).
-	// transcriptLines re-renders only the messages whose
-	// fingerprint changed — during streaming, only the growing
-	// assistant message. renderWidth is the inner width the
-	// cache was rendered at; a resize invalidates it all.
+	// per message index, keyed by a snapshot of everything the
+	// render reads (msgRenderKey in model.go). transcriptLines
+	// re-renders only the messages whose snapshot changed —
+	// during streaming, only the growing assistant message;
+	// the width is part of the snapshot, so a resize
+	// invalidates it all.
 	renderCache []cachedMsgLines
-	renderWidth int
+	// Trailing todo block (no todowrite row left to carry it):
+	// its rendered lines and the todos they came from, so a
+	// warm refresh reuses the block instead of re-rendering
+	// it — and refresh() can tell whether it changed.
+	todoBlockLines []string
+	todoBlockTodos []todoItem
+	todoBlockWidth int
 }
 
 // displayTitle is the session-list label (ocd's display_title): the
@@ -142,8 +148,7 @@ func (m *Model) loadSession() {
 	m.resize() // rebuilds the viewport content for this session
 	// resize() calls refresh(), which jumps to the bottom; restore
 	// the session's saved scroll position instead.
-	lines, _ := m.transcriptLines()
-	maxOff := len(lines) - m.viewport.Height
+	maxOff := m.transcriptLen - m.viewport.Height
 	if maxOff < 0 {
 		maxOff = 0
 	}

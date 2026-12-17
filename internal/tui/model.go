@@ -3,16 +3,15 @@ package tui
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
+	"image/color"
 	"os"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	lipgloss1 "github.com/charmbracelet/lipgloss"
 
@@ -120,7 +119,7 @@ type Message struct {
 //     while running) above the composer, no placeholder in the
 //     session composer.
 type Model struct {
-	viewport viewport.Model
+	viewport transcriptViewport
 	textarea textarea.Model
 	sessions []Session // chat tabs; sessions[active] is shown
 	active   int
@@ -313,16 +312,18 @@ type Model struct {
 	// 80 ms over SPINNER_FRAMES).
 	spinnerFrame int
 	// transcriptLen is the number of lines currently in the
-	// viewport's content (piece 10): refresh() uses it to tell
-	// whether the view was following the bottom before new
-	// content arrived.
+	// viewport's content (piece 10): the scroll math
+	// (scrolledUp, syncFollow) reads it instead of recounting
+	// the transcript, which would re-walk every message on
+	// every frame.
 	transcriptLen int
-	// lastTranscriptHash is the fingerprint of the transcript
-	// currently in the viewport (phase 2 part 2 perf):
-	// refresh() skips SetContent when the transcript did not
-	// change, since SetContent re-splits and re-measures every
-	// line.
-	lastTranscriptHash uint64
+	// viewportSession is the session whose transcript is
+	// currently in the viewport: refresh() skips SetContent
+	// when nothing re-rendered (transcriptLinesChanged says
+	// so), since SetContent re-splits and re-measures every
+	// line — but a session switch must always reload it, even
+	// when the other session's cache is fully warm.
+	viewportSession string
 	// Delta coalescing (phase 2 part 2 perf): streamed deltas
 	// arrive in bursts, and lastDeltaRender is the last render
 	// a delta triggered; deltaFlushPending marks a render
@@ -461,14 +462,13 @@ func New(cwd string) Model {
 	ta.Cursor.Style = lipgloss1.NewStyle().Background(lipgloss1.Color("#FFFFFF"))
 	ta.BlurredStyle = ta.FocusedStyle
 
-	vp := viewport.New(80, 20)
-	// Piece 10: the bubbles viewport's default keymap scrolls on
-	// typing "j", "k", "u", "d", " ", "f" and "b" — in ocd those
-	// keys type into the composer (the prompt has focus). Scroll
-	// keys are handled explicitly in Update (pgup/pgdn/home/end
-	// and the ctrl+alt variants); the wheel still works through
-	// the viewport's mouse handling.
-	vp.KeyMap = viewport.KeyMap{}
+	// The transcript viewport is gopencode's own (viewport.go):
+	// bubbles' viewport re-split the whole transcript on every
+	// SetContent. The keymap point stands: keys never scroll
+	// it — scroll keys are handled explicitly in Update
+	// (pgup/pgdn/home/end and the ctrl+alt variants); the wheel
+	// scrolls it through its mouse handling.
+	vp := newTranscriptViewport(80, 20)
 
 	// A provider whose extraBody is invalid is skipped by the
 	// load (loadCustomProviders): the error is kept on the
@@ -900,29 +900,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resize()
 		return m, nil
 	case agentEventMsg:
-		// One event from the running agent loop (stage 2 step 1):
-		// a streamed fragment, a tool call/result, or the end of
-		// the turn. The handler returns the command that keeps
-		// listening, or nil when the turn is over.
-		if cmd := m.handleAgentEvent(msg.ev); cmd != nil {
-			// A question tool call also arms the question wait:
-			// the handler will ask through the session's
-			// question gate right after this event, and the wait
-			// delivers the ask so Update can open the form.
-			if msg.ev.kind == "toolCall" && msg.ev.toolCall.Function.Name == "question" {
-				return m, tea.Batch(cmd, waitQuestionCmd(msg.ev.sessionID))
-			}
-			return m, cmd
-		}
-		// The turn is over (or the event is stale): a finished
-		// turn closes its question gate, so a question wait
-		// exits instead of lingering. Stale events (an
-		// interrupted turn's leftovers) close nothing.
-		if msg.ev.gen == m.agentGen[msg.ev.sessionID] &&
-			(msg.ev.kind == "done" || msg.ev.kind == "error" || msg.ev.kind == "cancelled") {
-			closeQuestionGate(msg.ev.sessionID)
-		}
-		return m, nil
+		return m.handleAgentEvents([]agentEvent{msg.ev})
+	case agentEventsMsg:
+		return m.handleAgentEvents(msg.evs)
 	case backgroundDoneMsg:
 		// A background shell command finished (background.go):
 		// report it in its session's transcript — the notice
@@ -2020,9 +2000,9 @@ func (m *Model) resize() {
 
 func (m *Model) refresh() {
 	if len(m.cur().messages) == 0 {
-		m.viewport.SetContent("")
+		m.viewport.setLines(nil)
 		m.transcriptLen = 0
-		m.lastTranscriptHash = 0
+		m.viewportSession = ""
 		return
 	}
 	// A refresh renders whatever a pending coalesced delta
@@ -2036,16 +2016,19 @@ func (m *Model) refresh() {
 	// scroll_from_bottom: the window stays on the same lines
 	// while content grows below it). submit() sets followBottom
 	// first, so a sent message still lands at the bottom.
-	lines, _ := m.transcriptLines()
+	lines, _, changed := m.transcriptLinesChanged()
 	// Incremental refresh (phase 2 part 2 perf): the transcript
 	// above is rebuilt from the per-message cache, and the
 	// viewport only gets new content when it actually changed
 	// — SetContent re-splits and re-measures every line, so a
 	// no-op refresh (a resize with the same transcript, a
-	// refresh landing between deltas) skips it entirely.
-	if h := transcriptHash(lines); h != m.lastTranscriptHash {
-		m.viewport.SetContent(strings.Join(lines, "\n"))
-		m.lastTranscriptHash = h
+	// refresh landing between deltas) skips it entirely. A
+	// session switch always reloads: the other session's
+	// cache may be fully warm yet the viewport still holds
+	// this session's lines.
+	if changed || m.viewportSession != m.cur().id {
+		m.viewport.setLines(lines)
+		m.viewportSession = m.cur().id
 	}
 	m.transcriptLen = len(lines)
 	if m.followBottom {
@@ -2058,8 +2041,7 @@ func (m *Model) refresh() {
 // switch): following the bottom exactly when YOffset is at the
 // maximum offset.
 func (m *Model) syncFollow() {
-	lines, _ := m.transcriptLines()
-	maxOff := len(lines) - m.viewport.Height
+	maxOff := m.transcriptLen - m.viewport.Height
 	if maxOff < 0 {
 		maxOff = 0
 	}
@@ -2206,61 +2188,95 @@ func (m *Model) append(msg Message) {
 // --- transcript ------------------------------------------------------------
 
 // cachedMsgLines is one message's rendered transcript lines
-// plus the fingerprint of everything that produced them (see
-// messageRenderKey). A zero key means "not rendered yet": the
-// FNV-1a hash below can never produce 0, so the sentinel is
-// unambiguous.
+// plus a snapshot of everything that produced them (see
+// msgRenderKey). valid is false until the first render.
 type cachedMsgLines struct {
-	key   uint64
+	key   msgRenderKey
+	valid bool
 	lines []string
+	// groupKeys, for a thinking-group entry cached under its
+	// first index: one snapshot per member of the run.
+	groupKeys []msgRenderKey
 }
 
-// messageRenderKey fingerprints everything renderMessage reads
+// renderEnv is the model state renderMessage reads besides the
+// message itself, read once per transcriptLines call instead of
+// once per message (the settings lookups scan the settings list).
+type renderEnv struct {
+	permMode     string
+	diffView     string
+	diffWrapping string
+	thinkingShow bool
+	spinner      int
+}
+
+func (m *Model) renderEnv() renderEnv {
+	return renderEnv{
+		permMode:     m.permMode,
+		diffView:     m.diffView(),
+		diffWrapping: m.diffSetting("Wrapping"),
+		thinkingShow: m.thinkingShown(),
+		spinner:      m.spinnerFrame,
+	}
+}
+
+// msgRenderKey is a snapshot of everything renderMessage reads
 // for one message: the message's own fields, the session mode
 // (user block colour, footer agent name), the permissions mode
 // (footer "full access") and the diff view settings (edit/write/
-// patch blocks), all at the given inner width. A different key
-// means the cached lines are stale and the message re-renders.
-func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
-	h := fnv.New64a()
-	sep := []byte{0}
-	write := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write(sep)
+// patch blocks), all at the given inner width. A key that differs
+// from the cached one means the cached lines are stale and the
+// message re-renders. It is a snapshot, not a hash: comparing it
+// costs a pointer-and-length check per string (unchanged
+// strings share their backing array, so the compare short-
+// circuits), where the old FNV fingerprint copied and hashed
+// every body, detail, patch and attached image's base64 on
+// every frame — the dominant cost of a long transcript.
+// Slice fields are compared element-wise (slices.Equal).
+type msgRenderKey struct {
+	width                                        int
+	mode, permMode, diffView, diffWrapping       string
+	role, title, body, detail, patch, pendingDiff string
+	images                                        []image.AttachedImage
+	files                                         []diffFile
+	todos                                         []todoItem
+	expanded, pending, failed, executing          bool
+	thinkStarted, thinkEnded                      time.Time
+	thinkingShow                                  bool
+	spinner                                       int
+}
+
+func (k msgRenderKey) equal(o msgRenderKey) bool {
+	if k.width != o.width || k.mode != o.mode || k.permMode != o.permMode ||
+		k.diffView != o.diffView || k.diffWrapping != o.diffWrapping ||
+		k.role != o.role || k.title != o.title || k.body != o.body ||
+		k.detail != o.detail || k.patch != o.patch || k.pendingDiff != o.pendingDiff ||
+		k.expanded != o.expanded || k.pending != o.pending || k.failed != o.failed ||
+		k.executing != o.executing || !k.thinkStarted.Equal(o.thinkStarted) ||
+		!k.thinkEnded.Equal(o.thinkEnded) || k.thinkingShow != o.thinkingShow ||
+		k.spinner != o.spinner {
+		return false
 	}
-	write(strconv.Itoa(width))
-	write(mode)
-	write(m.permMode)
-	write(m.diffView())
-	write(m.diffSetting("Wrapping"))
-	write(msg.Role)
-	write(msg.Title)
-	write(msg.Body)
-	write(msg.Detail)
-	for _, img := range msg.Images {
-		write(img.Name)
-		write(img.Path)
-		write(img.MIME)
-		write(strconv.Itoa(img.Width))
-		write(strconv.Itoa(img.Height))
-		write(img.Data)
-	}
-	if msg.expanded {
-		write("1")
-	} else {
-		write("0")
-	}
-	write(msg.Patch)
-	write(msg.PendingDiff)
-	for _, t := range msg.Todos {
-		write(t.Content)
-		write(t.Status)
-	}
-	if msg.pending {
-		write("pending")
-	}
-	if msg.failed {
-		write("failed")
+	return slices.Equal(k.images, o.images) && slices.Equal(k.files, o.files) && slices.Equal(k.todos, o.todos)
+}
+
+func (m *Model) messageRenderKey(msg Message, width int, mode string) msgRenderKey {
+	return m.messageRenderKeyEnv(msg, width, mode, m.renderEnv())
+}
+
+// messageRenderKeyEnv is messageRenderKey with a pre-read env
+// (transcriptLines reads it once for all messages).
+func (m *Model) messageRenderKeyEnv(msg Message, width int, mode string, env renderEnv) msgRenderKey {
+	k := msgRenderKey{
+		width: width, mode: mode,
+		permMode: env.permMode, diffView: env.diffView, diffWrapping: env.diffWrapping,
+		role: msg.Role, title: msg.Title, body: msg.Body, detail: msg.Detail,
+		images: msg.Images, files: msg.Files, todos: msg.Todos,
+		expanded: msg.expanded, pending: msg.pending, failed: msg.failed, executing: msg.executing,
+		patch: msg.Patch, pendingDiff: msg.PendingDiff,
+		thinkStarted: msg.thinkStarted, thinkEnded: msg.thinkEnded,
+		thinkingShow: env.thinkingShow,
+		spinner:      -1,
 	}
 	if msg.Role == "thinking" {
 		// The header, the collapsed row and the live spinner
@@ -2268,19 +2284,12 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 		// setting (show vs grouped) and — while expanded —
 		// the spinner frame, or the cached row would freeze
 		// the spinner mid-turn.
-		write(strconv.FormatInt(msg.thinkStarted.UnixMilli(), 10))
-		write(strconv.FormatInt(msg.thinkEnded.UnixMilli(), 10))
-		if m.thinkingShown() {
-			write("thinking-show")
-		} else {
-			write("thinking-hide")
-		}
 		if msg.expanded && !msg.thinkDone() {
 			// Only while the spinner actually shows (live,
 			// unfinished): a finished-but-expanded thought
 			// has no spinner, so the frame must not bust
 			// its cache entry every tick.
-			write(strconv.Itoa(m.spinnerFrame))
+			k.spinner = env.spinner
 		}
 	}
 	if msg.Role == "tool" && (msg.executing || msg.pending) {
@@ -2292,28 +2301,9 @@ func (m *Model) messageRenderKey(msg Message, width int, mode string) uint64 {
 		// frozen in the transcript (screenshot 382). The
 		// frame alone busts the key; the elapsed rides along,
 		// since the frame changes every tick.
-		write(strconv.Itoa(m.spinnerFrame))
+		k.spinner = env.spinner
 	}
-	for _, f := range msg.Files {
-		write(f.path)
-		write(f.status)
-		write(f.patch)
-		write(strconv.Itoa(f.additions))
-		write(strconv.Itoa(f.deletions))
-	}
-	return h.Sum64()
-}
-
-// transcriptHash fingerprints rendered lines for refresh(): the
-// viewport only gets new content when the transcript actually
-// changed.
-func transcriptHash(lines []string) uint64 {
-	h := fnv.New64a()
-	for _, l := range lines {
-		_, _ = h.Write([]byte(l))
-		_, _ = h.Write([]byte{'\n'})
-	}
-	return h.Sum64()
+	return k
 }
 
 // transcriptLines renders the session transcript and returns the
@@ -2322,73 +2312,92 @@ func transcriptHash(lines []string) uint64 {
 // owners map to find the tool call under a click.
 //
 // Per-message render cache (phase 2 part 2 perf): only the
-// messages whose fingerprint changed re-render. A width change
-// invalidates everything; a message list change (append, remove,
-// replace) grows/shrinks the cache and the fingerprints sort out
-// which entries are still valid.
+// messages whose snapshot changed re-render. A width change
+// invalidates everything (the width is part of the snapshot);
+// a message list change (append, remove, replace) grows/shrinks
+// the cache and the snapshots sort out which entries are still
+// valid.
 func (m Model) transcriptLines() ([]string, []int) {
+	lines, owners, _ := m.transcriptLinesChanged()
+	return lines, owners
+}
+
+// transcriptLinesChanged is transcriptLines plus whether the
+// rendered transcript differs from the previous call: refresh()
+// uses it instead of hashing all rendered lines (the old
+// transcriptHash walked the whole transcript — megabytes of
+// styled lines — on every frame). The transcript is unchanged
+// exactly when no message re-rendered, the message count is
+// the same and the trailing todo block is the same.
+func (m Model) transcriptLinesChanged() ([]string, []int, bool) {
 	inner := m.width - 4
 	if inner < 10 {
 		inner = 10
 	}
 	s := m.cur()
+	env := m.renderEnv()
+	changed := false
+	if len(s.renderCache) != len(s.messages) {
+		changed = true
+	}
 	if len(s.renderCache) < len(s.messages) {
 		s.renderCache = append(s.renderCache, make([]cachedMsgLines, len(s.messages)-len(s.renderCache))...)
 	} else if len(s.renderCache) > len(s.messages) {
 		s.renderCache = s.renderCache[:len(s.messages)]
 	}
-	if s.renderWidth != inner {
-		for i := range s.renderCache {
-			s.renderCache[i].key = 0
-		}
-		s.renderWidth = inner
+	capacity := m.transcriptLen
+	if capacity < 64 {
+		capacity = 64
 	}
-	var lines []string
-	var owners []int
+	lines := make([]string, 0, capacity)
+	owners := make([]int, 0, capacity)
+	appendEntry := func(idx int, entryLines []string) {
+		lines = append(lines, "")
+		owners = append(owners, -1)
+		lines = append(lines, entryLines...)
+		for range entryLines {
+			owners = append(owners, idx)
+		}
+	}
 	for i := 0; i < len(s.messages); i++ {
 		msg := s.messages[i]
 		// Thinking groups (ocd GroupKind::Reasoning, thinking
 		// "hide"): a run of consecutive thinking messages
 		// renders as ONE entry — one blank separator, one
 		// collapsible row — cached under the first index with
-		// a key over the whole run. A lone thinking message
+		// a snapshot per member. A lone thinking message
 		// takes the normal path (renderMessage renders its
 		// own group of one).
-		if msg.Role == "thinking" && !m.thinkingShown() {
+		if msg.Role == "thinking" && !env.thinkingShow {
 			j := i
 			for j+1 < len(s.messages) && s.messages[j+1].Role == "thinking" {
 				j++
 			}
 			if j > i {
-				key := m.thinkingGroupKey(s.messages[i:j+1], inner, s.mode)
-				if s.renderCache[i].key != key {
-					s.renderCache[i] = cachedMsgLines{key: key, lines: m.renderThinkingGroup(s.messages[i:j+1], inner)}
+				keys := make([]msgRenderKey, 0, j-i+1)
+				for k := i; k <= j; k++ {
+					keys = append(keys, m.messageRenderKeyEnv(s.messages[k], inner, s.mode, env))
+				}
+				entry := &s.renderCache[i]
+				if !entry.valid || !msgRenderKeysEqual(entry.groupKeys, keys) {
+					*entry = cachedMsgLines{key: keys[0], valid: true, lines: m.renderThinkingGroup(s.messages[i:j+1], inner), groupKeys: keys}
+					changed = true
 				}
 				for k := i + 1; k <= j; k++ {
 					s.renderCache[k] = cachedMsgLines{}
 				}
-				if groupLines := s.renderCache[i].lines; len(groupLines) > 0 {
-					lines = append(lines, "")
-					owners = append(owners, -1)
-					lines = append(lines, groupLines...)
-					for range groupLines {
-						owners = append(owners, i)
-					}
-				}
+				appendEntry(i, entry.lines)
 				i = j
 				continue
 			}
 		}
-		key := m.messageRenderKey(msg, inner, s.mode)
-		if s.renderCache[i].key != key {
-			s.renderCache[i] = cachedMsgLines{key: key, lines: m.renderMessage(msg, inner, s.mode)}
+		key := m.messageRenderKeyEnv(msg, inner, s.mode, env)
+		entry := &s.renderCache[i]
+		if !entry.valid || !entry.key.equal(key) {
+			*entry = cachedMsgLines{key: key, valid: true, lines: m.renderMessage(msg, inner, s.mode)}
+			changed = true
 		}
-		lines = append(lines, "")
-		owners = append(owners, -1)
-		lines = append(lines, s.renderCache[i].lines...)
-		for range s.renderCache[i].lines {
-			owners = append(owners, i)
-		}
+		appendEntry(i, entry.lines)
 	}
 	// The session's live todo list with no todowrite row left to
 	// carry it (compaction dropped the call, or the list was
@@ -2403,16 +2412,38 @@ func (m Model) transcriptLines() ([]string, []int) {
 			}
 		}
 		if !hasTodoRow {
-			block := renderTodoBlock(s.todos, inner)
-			lines = append(lines, "")
-			owners = append(owners, -1)
-			lines = append(lines, block...)
-			for range block {
-				owners = append(owners, -1)
+			if !slices.Equal(s.todoBlockTodos, s.todos) || s.todoBlockWidth != inner {
+				s.todoBlockTodos = append([]todoItem(nil), s.todos...)
+				s.todoBlockWidth = inner
+				s.todoBlockLines = renderTodoBlock(s.todos, inner)
+				changed = true
 			}
+			appendEntry(-1, s.todoBlockLines)
+		} else if s.todoBlockLines != nil {
+			s.todoBlockLines = nil
+			s.todoBlockTodos = nil
+			s.todoBlockWidth = 0
+			changed = true
+		}
+	} else if s.todoBlockLines != nil {
+		s.todoBlockLines = nil
+		s.todoBlockTodos = nil
+		s.todoBlockWidth = 0
+		changed = true
+	}
+	return lines, owners, changed
+}
+
+func msgRenderKeysEqual(a, b []msgRenderKey) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !a[i].equal(b[i]) {
+			return false
 		}
 	}
-	return lines, owners
+	return true
 }
 
 // renderTranscript renders the session transcript: one blank line
@@ -2436,7 +2467,7 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		var out []string
 		out = append(out, blockBarRow(width, agentColor(mode)))
 		for _, line := range wrapText(msg.Body, width-5) {
-			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+lipgloss.NewStyle().Foreground(fgBase).Background(bgBlock).Render(line)+blockSpaces(width-3-lipgloss.Width(line)))
+			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+fgBgText(fgBase, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
 		}
 		// Attached images render as muted lines inside the
 		// user block, one per image: opencode shows the
@@ -2445,7 +2476,7 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		// so the name, dimensions, mime and size stand in.
 		for i, img := range msg.Images {
 			line := truncateWidth(img.SizeLabel(i+1), width-5)
-			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+lipgloss.NewStyle().Foreground(fgMuted).Background(bgBlock).Render(line)+blockSpaces(width-3-lipgloss.Width(line)))
+			out = append(out, blockBarSeg(agentColor(mode))+blockSpaces(2)+fgBgText(fgMuted, bgBlock, line)+blockSpaces(width-3-lipgloss.Width(line)))
 		}
 		out = append(out, blockBarRow(width, agentColor(mode)))
 		return out
@@ -2578,7 +2609,7 @@ func (m *Model) renderMessage(msg Message, width int, mode string) []string {
 		}
 	case "footer":
 		agent := strings.Title(mode)
-		line := "   " + lipgloss.NewStyle().Foreground(agentColor(mode)).Render(agent) + mutedText(" · "+msg.Body)
+		line := "   " + fgText(agentColor(mode), agent) + mutedText(" · "+msg.Body)
 		// Full access shows in the footer, like ocd shows the
 		// agent mode there; the default ask mode stays 1:1.
 		if m.permMode == permFull {
@@ -2814,7 +2845,13 @@ func (m Model) viewSession() ([]string, int) {
 	// strip and the dock never shrink for it — the transcript
 	// viewport gives up its oldest rows instead (its bottom
 	// stays visible, like the renderer's own top-drop).
-	if trim := m.viewTrim(); trim > 0 {
+	// The strip and dock are computed once and shared with the
+	// trim: viewTrim used to recompute both (and the strip
+	// re-walked the transcript for the jump row) on every
+	// frame.
+	strip := m.statusStrip()
+	dock := m.dockRows()
+	if trim := m.viewTrimWith(strip, dock); trim > 0 {
 		if trim > len(vpLines) {
 			trim = len(vpLines)
 		}
@@ -2823,8 +2860,7 @@ func (m Model) viewSession() ([]string, int) {
 	for _, line := range vpLines {
 		rows = append(rows, "  "+line+baseSpaces(maxInt(0, w-2-lipgloss.Width(line))))
 	}
-	rows = append(rows, m.statusStrip()...)
-	dock := m.dockRows()
+	rows = append(rows, strip...)
 	rows = append(rows, dock...)
 	composerTop := len(rows) - len(dock)
 	for len(rows) < h {
@@ -2841,7 +2877,13 @@ func (m Model) viewSession() ([]string, int) {
 // sized for the current strip and dock); positive only when a
 // strip or dock row appeared without a resize.
 func (m Model) viewTrim() int {
-	trim := 1 + m.viewport.Height + len(m.statusStrip()) + len(m.dockRows()) - m.height
+	return m.viewTrimWith(m.statusStrip(), m.dockRows())
+}
+
+// viewTrimWith is viewTrim over an already-computed strip and
+// dock (viewSession renders both anyway).
+func (m Model) viewTrimWith(strip, dock []string) int {
+	trim := 1 + m.viewport.Height + len(strip) + len(dock) - m.height
 	if trim < 0 {
 		return 0
 	}
@@ -3022,8 +3064,10 @@ func (m Model) scrolledUp() bool {
 	if len(m.cur().messages) == 0 {
 		return false
 	}
-	lines, _ := m.transcriptLines()
-	maxOff := len(lines) - m.viewport.Height
+	// transcriptLen is the length of the viewport's content
+	// (set by refresh): the scroll math reads it instead of
+	// re-rendering the whole transcript on every frame.
+	maxOff := m.transcriptLen - m.viewport.Height
 	if maxOff < 0 {
 		maxOff = 0
 	}
@@ -3296,7 +3340,7 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 		var input string
 		if showPlaceholder {
 			ph := truncateWidth(m.textarea.Placeholder, inner)
-			input = lipgloss.NewStyle().Foreground(fgMuted).Background(bgRaised).Render(ph) +
+			input = fgBgText(fgMuted, bgRaised, ph) +
 				raisedSpaces(inner-lipgloss.Width(ph))
 		} else {
 			// Session composer: no placeholder, empty raised row.
@@ -3331,9 +3375,10 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 		}
 	}
 	// Metadata row: "Build · <model> <provider>".
-	meta := barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + m.metadataSegs() + raisedSpaces(maxInt(0, width-3-lipgloss.Width(m.metadataSegs())))
+	metaSegs := m.metadataSegs()
+	meta := barSeg(agentColor(m.cur().mode)) + raisedSpaces(2) + metaSegs + raisedSpaces(maxInt(0, width-3-lipgloss.Width(metaSegs)))
 	// Cap row: ╹ + ▀ (ocd: no background on the cap).
-	cap := capSeg(agentColor(m.cur().mode)) + lipgloss.NewStyle().Foreground(bgRaised).Render(strings.Repeat("▀", maxInt(0, width-1)))
+	cap := capSeg(agentColor(m.cur().mode)) + fgText(bgRaised, strings.Repeat("▀", maxInt(0, width-1)))
 	// Footer row: folder left, key hints right, on the base background.
 	foot := m.footerRow(width)
 
@@ -3350,19 +3395,19 @@ func (m Model) promptRows(width int, showPlaceholder bool) []string {
 // All segments sit on the raised composer background. With no model
 // selected (no provider configured) the name reads "No model".
 func (m Model) metadataSegs() string {
-	raised := func(s string, st lipgloss.Style) string { return st.Background(bgRaised).Render(s) }
+	raised := func(s string, fg color.Color) string { return fgBgText(fg, bgRaised, s) }
 	name := m.modelName()
 	if name == "" {
 		name = "No model"
 	}
-	meta := raised(strings.Title(m.cur().mode), lipgloss.NewStyle().Foreground(agentColor(m.cur().mode))) + raised(" · ", lipgloss.NewStyle().Foreground(fgMuted)) + raised(name, lipgloss.NewStyle().Foreground(fgBase))
+	meta := raised(strings.Title(m.cur().mode), agentColor(m.cur().mode)) + raised(" · ", fgMuted) + raised(name, fgBase)
 	if prov := m.modelProvider(); prov != "" {
-		meta += raised(" "+prov, lipgloss.NewStyle().Foreground(fgMuted))
+		meta += raised(" "+prov, fgMuted)
 	}
 	// A persistent skill mode shows here (claude-skills phase 4):
 	// "Build · modelo · ponytail full".
 	if mode := m.cur().skillMode; mode.active() {
-		meta += raised(" · "+mode.label(), lipgloss.NewStyle().Foreground(fgMuted))
+		meta += raised(" · "+mode.label(), fgMuted)
 	}
 	return meta
 }
@@ -3429,7 +3474,7 @@ func knightRider(frame int) string {
 		if i >= 4 {
 			glyph = "⬝"
 		}
-		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(glyph))
+		b.WriteString(fgText(lipgloss.Color(color), glyph))
 	}
 	return b.String()
 }

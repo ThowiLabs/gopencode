@@ -2,10 +2,8 @@ package tui
 
 import (
 	"fmt"
-	"hash/fnv"
 	"image/color"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -76,11 +74,11 @@ var thinkingWarn60 = tintColor(bgBase, warningFG, 0.6)
 var thinkingBarColor = bgRaised
 
 func thinkingBarSeg() string {
-	return lipgloss.NewStyle().Foreground(thinkingBarColor).Render("┃")
+	return fgText(thinkingBarColor, "┃")
 }
 
 func thinkingWarn60Text(s string) string {
-	return lipgloss.NewStyle().Foreground(thinkingWarn60).Render(s)
+	return fgText(thinkingWarn60, s)
 }
 
 // formatThinkDuration ports ocd util locale::duration.
@@ -141,24 +139,6 @@ func (msg Message) thinkDuration() time.Duration {
 // the duration source.
 func (msg Message) thinkDone() bool {
 	return !msg.expanded || !msg.thinkEnded.IsZero()
-}
-
-// thinkingGroupKey fingerprints a run of thinking messages for
-// the transcript render cache: every member's render key (body,
-// times, expanded, spinner frame) plus the width and mode.
-func (m *Model) thinkingGroupKey(msgs []Message, width int, mode string) uint64 {
-	h := fnv.New64a()
-	sep := []byte{0}
-	write := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write(sep)
-	}
-	write(strconv.Itoa(width))
-	write(mode)
-	for _, msg := range msgs {
-		write(strconv.FormatUint(m.messageRenderKey(msg, width, mode), 10))
-	}
-	return h.Sum64()
 }
 
 // thinkingShown reports the base /settings Session → Thinking row

@@ -355,6 +355,18 @@ type agentEvent struct {
 // agentEventMsg carries one agent event into Update.
 type agentEventMsg struct{ ev agentEvent }
 
+// agentEventsMsg carries a batch of agent events into Update:
+// waitAgentEventCmd drains consecutive delta/reasoning events
+// (one streamed token each) into a single message, so a fast
+// local server cannot queue one Update+View per token behind a
+// frame that costs milliseconds on a long transcript — the
+// queue is what made the CLI drain at ~2 fps after the server
+// was killed. Non-text events stop the drain and ride along,
+// in order; only one wait is re-armed per batch.
+type agentEventsMsg struct{ evs []agentEvent }
+
+const agentEventDrainMax = 512
+
 // waitAgentEventCmd waits for the next event of a running turn.
 // It is re-armed after every non-terminal event; the loop's
 // goroutine sends on a buffered channel, so a turn the TUI
@@ -365,7 +377,27 @@ func waitAgentEventCmd(sessionID string, ch chan agentEvent) tea.Cmd {
 		if !ok {
 			return agentEventMsg{ev: agentEvent{sessionID: sessionID, kind: "cancelled"}}
 		}
-		return agentEventMsg{ev: ev}
+		evs := []agentEvent{ev}
+		// Merge consecutive same-kind text events (the same
+		// session and generation): appending their text is
+		// identical to handling them one by one. Any other
+		// event stops the drain and is delivered too, so
+		// ordering is preserved and nothing is lost.
+		for len(evs) < agentEventDrainMax && (ev.kind == "delta" || ev.kind == "reasoning") {
+			select {
+			case next, ok := <-ch:
+				if !ok {
+					return agentEventsMsg{evs: evs}
+				}
+				if next.kind != ev.kind || next.sessionID != ev.sessionID || next.gen != ev.gen {
+					return agentEventsMsg{evs: append(evs, next)}
+				}
+				evs[len(evs)-1].text += next.text
+			default:
+				return agentEventsMsg{evs: evs}
+			}
+		}
+		return agentEventsMsg{evs: evs}
 	}
 }
 
@@ -2343,4 +2375,65 @@ func (m *Model) titleGenCmd(s *Session) tea.Cmd {
 		}
 		return agentEventMsg{ev: agentEvent{gen: gen, sessionID: s.id, kind: "title", text: title}}
 	}
+}
+
+// handleAgentEvents applies a batch of agent events in order
+// (agentEventsMsg): one Update+View for the whole batch, not
+// one per token. Only the last event's listen command is kept —
+// re-arming one per event would race several readers on the
+// same channel and deliver events out of order. A question tool
+// call arms its wait as before; a terminal event closes the
+// question gate as before.
+// Value receiver like Update's: callers (and tests) expect the
+// returned model to be a Model value, not a *Model.
+func (m Model) handleAgentEvents(evs []agentEvent) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	var lastCmd tea.Cmd
+	for _, ev := range evs {
+		if cmd := m.handleAgentEvent(ev); cmd != nil {
+			lastCmd = cmd
+			// A question tool call also arms the question wait:
+			// the handler will ask through the session's
+			// question gate right after this event, and the wait
+			// delivers the ask so Update can open the form.
+			if ev.kind == "toolCall" && ev.toolCall.Function.Name == "question" {
+				cmds = append(cmds, waitQuestionCmd(ev.sessionID))
+			}
+		} else if ev.gen == m.agentGen[ev.sessionID] &&
+			(ev.kind == "done" || ev.kind == "error" || ev.kind == "cancelled") {
+			// The turn is over (or the event is stale): a
+			// finished turn closes its question gate, so a
+			// question wait exits instead of lingering. Stale
+			// events (an interrupted turn's leftovers) close
+			// nothing.
+			closeQuestionGate(ev.sessionID)
+		}
+	}
+	// handleAgentEvent returns the listen command batched with
+	// a coalesced-delta flush tick (deltaRefreshCmd). Only the
+	// last event's batch is kept, so an intermediate event's
+	// flush tick is dropped — and the tick is the only thing
+	// that would paint the deferred text: at most one tick is
+	// ever outstanding (a second delta finds the flush pending
+	// and schedules none), so dropping it strands the pending
+	// flush until the next event. Re-arm one tick here when a
+	// flush is pending after the batch: if the last event
+	// already scheduled one this is a harmless duplicate
+	// (the flush refresh is idempotent and clears the flag).
+	if m.deltaFlushPending {
+		wait := deltaCoalesceWindow - time.Since(m.lastDeltaRender)
+		if wait < 0 {
+			wait = 0
+		}
+		cmds = append(cmds, tea.Tick(wait, func(time.Time) tea.Msg {
+			return deltaFlushMsg{}
+		}))
+	}
+	if lastCmd != nil {
+		cmds = append(cmds, lastCmd)
+	}
+	if len(cmds) == 0 {
+		return m, nil
+	}
+	return m, tea.Batch(cmds...)
 }

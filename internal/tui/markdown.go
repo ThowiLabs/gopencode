@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 )
@@ -106,14 +107,23 @@ type mdSpan struct {
 	attr mdAttr
 }
 
-// renderSpans renders spans to one ANSI string.
+// renderSpans renders spans to one ANSI string. Plain spans
+// (foreground + bold/italic) go through the cached-affix fast
+// path (styles.go plainStyle): a code block is one span per
+// token, and lipgloss Render per span was the dominant cost of
+// re-rendering a streamed reply every frame. Underline and
+// strikethrough keep lipgloss, which renders them per rune.
 func renderSpans(spans []mdSpan) string {
 	var b strings.Builder
 	for _, sp := range spans {
 		if sp.text == "" {
 			continue
 		}
-		b.WriteString(sp.attr.style().Render(sp.text))
+		if sp.attr.underline || sp.attr.strike {
+			b.WriteString(sp.attr.style().Render(sp.text))
+		} else {
+			b.WriteString(plainStyle{fg: sp.attr.fg, bold: sp.attr.bold, italic: sp.attr.italic}.render(sp.text))
+		}
 	}
 	return b.String()
 }
@@ -537,9 +547,111 @@ func renderMarkdownMode(text string, width int, muted bool) []string {
 		if i > 0 {
 			out = append(out, "")
 		}
-		out = append(out, b.render(width, base, muted)...)
+		out = append(out, renderMdBlockCached(b, width, base, muted)...)
 	}
 	return out
+}
+
+// Rendered-block cache: while a reply streams in, its markdown
+// re-renders every frame, but only the last block is still
+// growing — every settled block renders identically frame after
+// frame. The cache keys a block by its full content plus the
+// width, base style and muted flag its render reads, so a hit
+// is byte-identical to rendering it again. Bounded: the map is
+// dropped whole past the cap (a long session re-warms it in one
+// frame) rather than evicting entry by entry. Cached line
+// slices are shared and must not be mutated by callers; every
+// caller appends them into its own slice or builds new strings
+// from them.
+var mdBlockCache = struct {
+	sync.Mutex
+	entries map[string][]string
+}{entries: map[string][]string{}}
+
+const mdBlockCacheMax = 4096
+
+func renderMdBlockCached(b mdBlock, width int, base mdAttr, muted bool) []string {
+	var kb strings.Builder
+	kb.WriteString(strconv.Itoa(width))
+	kb.WriteByte(0)
+	if muted {
+		kb.WriteByte('m')
+	}
+	fmt.Fprintf(&kb, "%#v/%t/%t/%t/%t", base.fg, base.bold, base.italic, base.underline, base.strike)
+	kb.WriteByte(0)
+	b.writeCacheKey(&kb)
+	key := kb.String()
+	mdBlockCache.Lock()
+	if lines, ok := mdBlockCache.entries[key]; ok {
+		mdBlockCache.Unlock()
+		return lines
+	}
+	mdBlockCache.Unlock()
+	lines := b.render(width, base, muted)
+	mdBlockCache.Lock()
+	if len(mdBlockCache.entries) >= mdBlockCacheMax {
+		mdBlockCache.entries = map[string][]string{}
+	}
+	mdBlockCache.entries[key] = lines
+	mdBlockCache.Unlock()
+	return lines
+}
+
+// writeCacheKey serializes every field render reads, length-
+// prefixed so field boundaries can never alias.
+func (b mdBlock) writeCacheKey(kb *strings.Builder) {
+	field := func(s string) {
+		kb.WriteString(strconv.Itoa(len(s)))
+		kb.WriteByte(':')
+		kb.WriteString(s)
+		kb.WriteByte(0)
+	}
+	field(b.kind)
+	kb.WriteString(strconv.Itoa(b.level))
+	kb.WriteByte(0)
+	field(b.text)
+	field(b.underline)
+	field(b.lang)
+	for _, l := range b.lines {
+		field(l)
+	}
+	kb.WriteByte(1)
+	for _, it := range b.items {
+		kb.WriteString(strconv.Itoa(it.task))
+		kb.WriteByte(',')
+		kb.WriteString(strconv.Itoa(it.num))
+		kb.WriteByte(',')
+		kb.WriteString(strconv.Itoa(it.indent))
+		kb.WriteByte(',')
+		if it.ordered {
+			kb.WriteByte('o')
+		}
+		kb.WriteByte(0)
+		for _, child := range it.blocks {
+			child.writeCacheKey(kb)
+		}
+		kb.WriteByte(2)
+	}
+	if b.loose {
+		kb.WriteByte('L')
+	}
+	kb.WriteByte(1)
+	for _, a := range b.aligns {
+		kb.WriteString(strconv.Itoa(a))
+		kb.WriteByte(',')
+	}
+	kb.WriteByte(0)
+	for _, row := range b.rows {
+		for _, cell := range row {
+			field(cell)
+		}
+		kb.WriteByte(2)
+	}
+	kb.WriteByte(1)
+	for _, child := range b.inner {
+		child.writeCacheKey(kb)
+	}
+	kb.WriteByte(3)
 }
 
 // parseMdBlocks parses lines into top-level blocks.
@@ -820,7 +932,7 @@ func renderMdBlocks(blocks []mdBlock, width int, base mdAttr, muted bool) []stri
 		if i > 0 {
 			out = append(out, "")
 		}
-		out = append(out, b.render(width, base, muted)...)
+		out = append(out, renderMdBlockCached(b, width, base, muted)...)
 	}
 	return out
 }
@@ -891,7 +1003,7 @@ func renderMdBlocksGap(blocks []mdBlock, width int, base mdAttr, gap int, muted 
 				out = append(out, "")
 			}
 		}
-		out = append(out, b.render(width, base, muted)...)
+		out = append(out, renderMdBlockCached(b, width, base, muted)...)
 	}
 	return out
 }

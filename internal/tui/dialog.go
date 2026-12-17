@@ -550,11 +550,25 @@ func (m *Model) knownModelsInOrder() []knownModel {
 	return out
 }
 
-// lookupKnownModel finds a model by its model.json key.
+// lookupKnownModel finds a model by its model.json key. It
+// scans the providers directly instead of building the whole
+// knownModels list: the composer metadata calls it (via
+// modelName/modelProvider) on every frame, and building the
+// list re-labelled every catalog model each time.
 func (m *Model) lookupKnownModel(k modelKey) (knownModel, bool) {
-	for _, known := range m.knownModels() {
-		if known.key == k {
-			return known, true
+	for _, p := range m.providers {
+		if p.ID != k.Provider {
+			continue
+		}
+		for _, id := range p.Models {
+			if id == k.Model {
+				return knownModel{
+					key:          k,
+					sessionID:    p.ID + "/" + id,
+					name:         m.modelLabel(p.ModuleID, id),
+					providerName: p.Name,
+				}, true
+			}
 		}
 	}
 	return knownModel{}, false

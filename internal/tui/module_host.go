@@ -121,11 +121,17 @@ const dialogModuleList dialogKind = 104
 // moduleListDialogState is the open module list dialog: the
 // module's last snapshot (replaced by Activity events and by
 // action results, selection kept) and the copy outcome.
+// deleteArmed is the row id armed for a two-step delete
+// (ListDialog.ConfirmDelete, the /login pattern): the first
+// delete press arms it, the second dispatches; moving the
+// selection or Esc disarms, and a refreshed snapshot starts
+// disarmed.
 type moduleListDialogState struct {
-	moduleID   string
-	dialog     module.ListDialog
-	copied     bool
-	copyFailed bool
+	moduleID    string
+	dialog      module.ListDialog
+	copied      bool
+	copyFailed  bool
+	deleteArmed string
 }
 
 // moduleTaskRecord is one remote task. status is read from
@@ -406,6 +412,17 @@ func (h moduleTaskHost) startOptions(excludeID string) module.StartOptions {
 		ModuleListenPorts: h.moduleListenPorts(excludeID),
 		ModuleDisabled:    h.moduleDisabled(excludeID),
 	}
+}
+
+// startOptionsFor is startOptions for a dispatch originating
+// on the update loop (a command, a settings screen, a list
+// action): it adds the open-tabs snapshot, because those
+// dispatches run on the loop and must not call host methods
+// that marshal back onto it to read tab state.
+func (m *Model) startOptionsFor(host moduleTaskHost, excludeID string) module.StartOptions {
+	opts := host.startOptions(excludeID)
+	opts.Sessions = m.listSessionInfos()
+	return opts
 }
 
 // ModuleTools collects the tool definitions of enabled tool-
@@ -1435,7 +1452,7 @@ func (m *Model) runModuleCommand(name string, args []string) (bool, tea.Cmd) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	host := m.taskHost().(moduleTaskHost)
-	result, err := ref.owner.RunCommand(ctx, host, host.startOptions(ref.owner.ID()), name, args)
+	result, err := ref.owner.RunCommand(ctx, host, m.startOptionsFor(host, ref.owner.ID()), name, args)
 	if err != nil {
 		m.append(Message{Role: "system", Body: ref.owner.Name() + ": " + err.Error()})
 		m.resize()
@@ -1651,6 +1668,17 @@ func (m *Model) moduleListDialog() *listDialog {
 	}
 	var rows []dialogRow
 	for _, r := range d.Rows {
+		if state.deleteArmed != "" && r.ID == state.deleteArmed {
+			// Armed for the two-step delete: the /login row,
+			// full label in the destructive style, no detail
+			// left over.
+			rows = append(rows, dialogRow{
+				label:  "Press ctrl+d again to confirm",
+				danger: true,
+				action: "module-list-enter",
+			})
+			continue
+		}
 		label := truncateWidth(r.Label, 24)
 		// The detail gets whatever row width the label
 		// leaves (indent 4, right margin 4, one space), so a
@@ -1714,12 +1742,14 @@ func (m *Model) selectedModuleListRow() *module.ListRow {
 // handleModuleListDialogKey runs the list dialog's keys:
 // arrows move, Enter copies the row's value (OSC52/clip.exe,
 // the module-command dialog's copy) or runs its EnterAction,
-// x/Del/ctrl+d runs its DeleteAction, Esc closes only the
-// dialog — or returns to the module's preferences screen
-// refreshed when the list was opened from there
-// (module_settings.go); without that return (e.g. /tunnels)
-// Esc closes as always. Typing never filters: x is an action
-// here, not a search.
+// x/Del/ctrl+d runs its DeleteAction — two-step when the
+// dialog asks for confirmation (ConfirmDelete): the first
+// press arms the row, the second dispatches, moving the
+// selection or Esc disarms — Esc closes only the dialog, or
+// returns to the module's preferences screen refreshed when
+// the list was opened from there (module_settings.go);
+// without that return (e.g. /tunnels) Esc closes as always.
+// Typing never filters: x is an action here, not a search.
 func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 	if m.moduleList == nil {
 		m.closeDialog()
@@ -1727,6 +1757,7 @@ func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	switch msg.String() {
 	case "esc":
+		m.moduleList.deleteArmed = ""
 		if m.moduleSettings != nil && m.moduleSettings.subReturn {
 			m.backToModuleSettings()
 			return nil
@@ -1736,16 +1767,23 @@ func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 		if n := len(m.moduleList.dialog.Rows); n > 0 {
 			m.dialog.sel = (m.dialog.sel - 1 + n) % n
 			m.moduleList.copied, m.moduleList.copyFailed = false, false
+			m.moduleList.deleteArmed = ""
 		}
 	case "down":
 		if n := len(m.moduleList.dialog.Rows); n > 0 {
 			m.dialog.sel = (m.dialog.sel + 1) % n
 			m.moduleList.copied, m.moduleList.copyFailed = false, false
+			m.moduleList.deleteArmed = ""
 		}
 	case "enter":
 		return m.moduleListEnter()
 	case "x", "delete", "ctrl+d":
 		if row := m.selectedModuleListRow(); row != nil && row.DeleteAction != "" {
+			if m.moduleList.dialog.ConfirmDelete && m.moduleList.deleteArmed != row.ID {
+				m.moduleList.deleteArmed = row.ID
+				return nil
+			}
+			m.moduleList.deleteArmed = ""
 			return m.runModuleListAction(row.DeleteAction, row.ID)
 		}
 	}
@@ -1799,7 +1837,7 @@ func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	host := m.taskHost().(moduleTaskHost)
-	result, err := lm.ListAction(ctx, host, host.startOptions(mod.ID()), action, rowID)
+	result, err := lm.ListAction(ctx, host, m.startOptionsFor(host, mod.ID()), action, rowID)
 	if err != nil {
 		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
 		m.resize()

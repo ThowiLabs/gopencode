@@ -497,6 +497,14 @@ func (s *server) toolStartTask(cl *client, raw json.RawMessage) mcpproto.ToolRes
 	if len([]rune(args.Prompt)) > maxPromptChars {
 		return mcpproto.ErrorResult(fmt.Sprintf("prompt is too long (max %d characters)", maxPromptChars))
 	}
+	// The registry counts the task before it is queued, so a
+	// registry write failure fails the call with no task
+	// behind it; a host refusal rolls the count back. An
+	// identity with no entry (never initialized, or forgotten
+	// while connected) counts nothing.
+	if err := s.store.CountAgentTask(cl.info.ID); err != nil {
+		return mcpproto.ErrorResult("recording linked agent task: " + err.Error())
+	}
 	// The task is detached from this call: a client disconnect
 	// cancels the call, never the task. The host call itself is
 	// bounded so a wedged TUI cannot hang the handler forever.
@@ -508,6 +516,7 @@ func (s *server) toolStartTask(cl *client, raw json.RawMessage) mcpproto.ToolRes
 		SessionID: args.SessionID,
 	})
 	if err != nil {
+		s.store.UncountAgentTask(cl.info.ID)
 		return mcpproto.ErrorResult(err.Error())
 	}
 	s.mu.Lock()

@@ -211,7 +211,7 @@ func (m *Model) refreshModuleSettingsSection() {
 		return
 	}
 	host := m.taskHost().(moduleTaskHost)
-	section, err := sm.Settings(host.startOptions(mod.ID()))
+	section, err := sm.Settings(m.startOptionsFor(host, mod.ID()))
 	if err != nil {
 		state.section = module.SettingsSection{
 			Title: mod.Name(),
@@ -528,7 +528,7 @@ func (m *Model) dispatchModuleSetting(rowID, value string) tea.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	host := m.taskHost().(moduleTaskHost)
-	result, err := sm.SettingAction(ctx, host, host.startOptions(mod.ID()), rowID, value)
+	result, err := sm.SettingAction(ctx, host, m.startOptionsFor(host, mod.ID()), rowID, value)
 	if err != nil {
 		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
 		m.resize()

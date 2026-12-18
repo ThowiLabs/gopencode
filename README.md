@@ -364,13 +364,27 @@ keeps listening until stopped. Non-secret config lives in
 "idleSeconds": 60, "tunnel": true}`;
 port 0 is ephemeral, a
 taken port falls back to ephemeral, `"tunnel": false` leaves
-the server reachable from this machine only); the token lives
-in `~/.gopencode/mcpserver.json` (mode 0600, never paste it).
+the server reachable from this machine only); the token and the
+linked-agents registry live in `~/.gopencode/mcpserver.json`
+(mode 0600, atomic, unknown keys preserved, a damaged file is
+a visible error and is never overwritten; never paste it).
 The same preferences are editable without touching JSON in
 `/settings` → Advanced → Modules → MCP server: live status,
 Connection URL (starts the server first when stopped), public
-tunnel on/off, port (validated in the prompt), idle timeout,
-and Restart/Stop while running. Port and tunnel changes apply
+tunnel on/off, port (validated in the prompt), Linked agents,
+idle timeout, and Restart/Stop while running. Every client
+that connects is remembered as a linked agent (reported name,
+version, first/last seen, task count) in the `agents` key of
+`mcpserver.json`; the Linked agents list (`N linked · M
+connected`) shows them green when connected, muted with
+last-seen otherwise, with their tabs — also with the server
+stopped, without starting it. An agent links by connecting
+(no Add row, no auto-pruning); forgetting one (ctrl+d, two-step
+confirm) deletes only the registry entry, never its tabs,
+tasks or history, and reconnecting links it again as new.
+`get_status`/`list_sessions` report `name` and `reported_name`
+per connected client (the same until custom names land); the
+stable identity fingerprint is never reported to a client. Port and tunnel changes apply
 on restart — the rows and the section note say so while the
 server runs with different saved values — and the idle timeout
 applies at once. Removing the module — delete

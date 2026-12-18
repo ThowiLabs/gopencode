@@ -108,8 +108,14 @@ Todo en `~/.gopencode/settings.json`. Las claves que existen:
 - `mcpServer`: `{"port": 8765, "idleSeconds": 60, "tunnel": true}`.
   Opciones del módulo servidor MCP, editables en `/settings` →
   Advanced → Modules → MCP server (estado, Connection URL, túnel
-  público, puerto, idle timeout, Restart/Stop). Puerto y túnel
-  aplican al reiniciar el servidor; el idle timeout, al instante.
+  público, puerto, Linked agents, idle timeout, Restart/Stop).
+  Puerto y túnel aplican al reiniciar el servidor; el idle
+  timeout, al instante. Linked agents lista los clientes que se
+  han conectado (registro `agents` en `mcpserver.json`, 0600):
+  verde conectados, apagados con última vez visto si no, también
+  con el servidor parado; ctrl+d en dos pasos olvida solo la
+  entrada (pestañas/tareas intactas) y reconectar lo vincula de
+  nuevo. Sin fila Add ni poda automática.
 
 ## Modelos y proveedores
 

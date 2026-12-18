@@ -36,6 +36,7 @@ const (
 	rowConnection = "connection"
 	rowTunnel     = "tunnel"
 	rowPort       = "port"
+	rowAgents     = "agents"
 	rowIdle       = "idle"
 	rowRestart    = "restart"
 	rowStop       = "stop"
@@ -205,6 +206,28 @@ func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, err
 	}
 	section.Rows = append(section.Rows, portRow)
 
+	// Linked agents: the persisted registry joined with live
+	// connections (agents.go), readable with the server
+	// stopped. A damaged registry is declared on the row and
+	// in the note, never hidden and never overwritten.
+	agentsRow := module.SettingRow{
+		ID: rowAgents, Section: "Agents", Label: "Linked agents",
+		Kind:        module.SettingList,
+		Description: "Clients that have connected, like /login lists providers: connected or last seen, their tabs, and forget with ctrl+d. An agent links by connecting with the URL and token; forgetting deletes only the registry entry.",
+	}
+	if views, _, err := m.agentsView(opts); err != nil {
+		agentsRow.Detail = "unavailable"
+		agentsRow.Description = "Could not read the linked agents: " + err.Error()
+		if section.Note == "" {
+			section.Note = err.Error()
+		} else {
+			section.Note += " · " + err.Error()
+		}
+	} else {
+		agentsRow.Detail = linkedSummary(views)
+	}
+	section.Rows = append(section.Rows, agentsRow)
+
 	idleSeconds := int(cfg.IdleAfter / time.Second)
 	section.Rows = append(section.Rows, module.SettingRow{
 		ID: rowIdle, Section: "Server", Label: "Idle timeout",
@@ -345,6 +368,18 @@ func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts m
 			}
 		}
 		return result, nil
+	case rowAgents:
+		dialog, err := m.agentsListDialog(opts)
+		if err != nil {
+			return module.SettingsResult{
+				Section: m.sectionResult(opts),
+				Message: "Linked agents unavailable: " + err.Error(),
+			}, nil
+		}
+		return module.SettingsResult{
+			Section: m.sectionResult(opts),
+			List:    dialog,
+		}, nil
 	case rowRestart:
 		if opts.ModuleDisabled {
 			return module.SettingsResult{

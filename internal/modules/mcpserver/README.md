@@ -18,8 +18,8 @@ in visible tabs, one at a time in FIFO order, with full access
   Connection URL (starts the server first when stopped, then
   opens the same dialog as `/start-mcp`), public tunnel on/off,
   port (validated 0–65535 in the prompt; an invalid value shows
-  the error there and is not persisted), idle timeout, and
-  Restart/Stop while running. Port and tunnel are read only at
+  the error there and is not persisted), Linked agents (below),
+  idle timeout, and Restart/Stop while running. Port and tunnel are read only at
   start: while the server runs with different saved values the
   rows say "applies on restart" and the section note summarizes
   it; Restart applies them without leaving settings. The idle
@@ -28,6 +28,26 @@ in visible tabs, one at a time in FIFO order, with full access
   refuses to start a disabled server. Edits persist into the
   `mcpServer` block of `settings.json`, preserving unknown keys;
   a damaged document is an error, never overwritten.
+- Linked agents: every client that connects (`initialize`) is
+  remembered in the `agents` key of `mcpserver.json` (reported
+  name, version, first/last seen, task count; the identity is
+  the stable client id — normalized name plus a truncated
+  SHA-256 of the credential — and is never reported to a
+  client). The Linked agents row (`N linked · M connected`)
+  opens the list, like `/login`: one row per agent in
+  first-seen order, green when connected, muted with its
+  last-seen time otherwise, tab count and titles, version,
+  auth method and task count in the selected row's info. With
+  the server stopped it shows the persisted registry and says
+  so, without starting anything; an agent links by connecting,
+  there is no Add row, and nothing is auto-pruned. Forgetting
+  (ctrl+d or x, two-step: the row arms as "Press ctrl+d again
+  to confirm") deletes only the registry entry — tabs, tasks
+  and history are untouched, and reconnecting links the agent
+  again as new. Enter on a row does nothing yet (custom names
+  are a later phase). `get_status`/`list_sessions` report each
+  connected client with `name` and `reported_name` (the same
+  until custom names land).
 - The status strip shows the server while it runs; after
   `idleSeconds` (default 60) with no task and no authenticated
   request the row goes static and no tick stays armed. The
@@ -346,8 +366,11 @@ module.
   Absent file/key loads the defaults. An old `"fullControl"`
   key is ignored. The preferences screen above writes this
   block; hand-editing it still works.
-- `~/.gopencode/mcpserver.json` (mode 0600): the token and,
-  later, OAuth state. Never paste this file.
+- `~/.gopencode/mcpserver.json` (mode 0600): the token, the
+  linked-agents registry (`agents`) and, later, OAuth state.
+  Written atomically, unknown keys preserved; a damaged file
+  is a visible error and is never overwritten. Never paste
+  this file.
 
 ## Removing the module
 

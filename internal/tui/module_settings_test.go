@@ -34,6 +34,7 @@ type testSettingsModule struct {
 	armed    bool
 	did      []string
 	items    []string
+	confirm  bool // list asks for a two-step delete
 	disabled bool // last StartOptions.ModuleDisabled seen
 }
 
@@ -50,7 +51,7 @@ func (s *testSettingsModule) RunCommand(ctx context.Context, host module.TaskHos
 }
 
 func (s *testSettingsModule) list() *module.ListDialog {
-	d := &module.ListDialog{Title: "Items", EmptyLines: []string{"No items yet."}}
+	d := &module.ListDialog{Title: "Items", EmptyLines: []string{"No items yet."}, ConfirmDelete: s.confirm}
 	for _, item := range s.items {
 		d.Rows = append(d.Rows, module.ListRow{
 			ID: item, Label: item, Detail: "linked",
@@ -344,6 +345,64 @@ func TestModuleListWithoutReturnStillCloses(t *testing.T) {
 	}
 }
 
+// TestModuleListConfirmDeleteTwoStep: a ConfirmDelete list
+// (the Linked agents pattern) arms on the first ctrl+d/x —
+// the row shows "Press ctrl+d again to confirm" and nothing
+// is dispatched — moving the selection or Esc disarms, and
+// only the second press on the armed row deletes.
+func TestModuleListConfirmDeleteTwoStep(t *testing.T) {
+	m, mod := testModelWithSettingsModule(t)
+	mod.confirm = true
+	m = openModuleScreen(t, m, "test settings")
+	m = down(t, m, 6) // Enabled, Version, State, Toggle, Choice, Name, Items
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModuleList {
+		t.Fatalf("dialog = %v, want the sub-list", m.dialog.kind)
+	}
+	// First ctrl+d arms only.
+	m = press(t, m, tea.KeyCtrlD)
+	if len(mod.items) != 2 || len(mod.did) != 0 {
+		t.Fatalf("first ctrl+d dispatched: items %v did %v, want armed only", mod.items, mod.did)
+	}
+	viewHas(t, render120x32(t, m), "Press ctrl+d again to confirm")
+	// Moving the selection disarms: ctrl+d on the next row
+	// arms that row instead of deleting it.
+	m = press(t, m, tea.KeyDown)
+	if view := render120x32(t, m); strings.Contains(view, "Press ctrl+d again to confirm") {
+		t.Error("moving the selection did not disarm")
+	}
+	m = press(t, m, tea.KeyCtrlD)
+	if len(mod.items) != 2 {
+		t.Fatalf("ctrl+d after moving deleted %v, want re-arm only", mod.items)
+	}
+	// x confirms the armed row.
+	m = typeText(t, m, "x")
+	if len(mod.items) != 1 || mod.items[0] != "one" {
+		t.Fatalf("items after confirming x = %v, want [one]", mod.items)
+	}
+	// Esc disarms: arm, leave, reopen — the next ctrl+d arms
+	// again instead of deleting.
+	m = press(t, m, tea.KeyCtrlD)
+	viewHas(t, render120x32(t, m), "Press ctrl+d again to confirm")
+	m = press(t, m, tea.KeyEscape)
+	if m.dialog.kind != dialogModuleSettings {
+		t.Fatalf("Esc = %v, want back on the module screen", m.dialog.kind)
+	}
+	m = press(t, m, tea.KeyEnter) // Items again
+	if m.dialog.kind != dialogModuleList {
+		t.Fatalf("dialog = %v, want the sub-list reopened", m.dialog.kind)
+	}
+	m = press(t, m, tea.KeyCtrlD)
+	if len(mod.items) != 1 {
+		t.Fatalf("ctrl+d after Esc+reopen deleted %v, want armed only", mod.items)
+	}
+	m = press(t, m, tea.KeyCtrlD)
+	if len(mod.items) != 0 {
+		t.Fatalf("items after second ctrl+d = %v, want empty", mod.items)
+	}
+	viewHas(t, render120x32(t, m), "No items yet.")
+}
+
 func TestDisabledModuleScreenMutedButEditable(t *testing.T) {
 	cfgDir := isolateConfigDir(t)
 	m := New(t.TempDir())
@@ -412,7 +471,18 @@ func TestMCPServerScreenPersistsAndPortPrompt(t *testing.T) {
 	m.resize()
 	m = openModuleScreen(t, m, "mcp")
 	view := render120x32(t, m)
-	viewHas(t, view, "MCP server", "Enabled", "Status", "stopped", "Connection URL", "Connection", "Public tunnel (Gradio)", "Port", "8765", "Server")
+	viewHas(t, view, "MCP server", "Enabled", "Status", "stopped", "Connection URL", "Connection", "Public tunnel (Gradio)", "Port", "8765", "Agents")
+	// The Linked agents row sits below the visible window at
+	// 120x32; assert it on the composed rows.
+	foundAgents := false
+	for _, cr := range m.composedModuleSettingRows() {
+		if cr.row.ID == "agents" && cr.row.Label == "Linked agents" && cr.row.Detail == "0 linked · 0 connected" {
+			foundAgents = true
+		}
+	}
+	if !foundAgents {
+		t.Errorf("composed rows = %+v, want the Linked agents row at 0 linked", m.composedModuleSettingRows())
+	}
 	// Toggle the tunnel off: persists, and /start-mcp would
 	// then start without a tunnel (module-level test).
 	m = down(t, m, 4)

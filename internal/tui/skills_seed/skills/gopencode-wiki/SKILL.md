@@ -241,7 +241,22 @@ Muse, Claude Code) le encarguen tareas:
   Modules → MCP server: estado en vivo, Connection URL
   (arranca el servidor si está parado y abre el diálogo con la
   URL), túnel público on/off, puerto (validado en el prompt),
-  idle timeout y Restart/Stop mientras corre. Puerto y túnel
+  Linked agents, idle timeout y Restart/Stop mientras corre.
+  Cada cliente que se conecta queda registrado como agente
+  vinculado (nombre reportado, versión, primera/última vez
+  visto, conteo de tareas) en la clave `agents` de
+  `mcpserver.json`; la lista Linked agents (`N linked · M
+  connected`, como `/login`) los muestra en verde conectados o
+  apagados con su última vez visto, con sus pestañas, también
+  con el servidor parado y sin arrancarlo. Un agente se vincula
+  conectándose (sin fila Add, sin poda automática); olvidarlo
+  con ctrl+d (confirmación en dos pasos) borra solo la entrada
+  del registro, nunca sus pestañas/tareas/historial, y al
+  reconectar se vincula de nuevo como nuevo. Enter en una fila
+  no hace nada todavía (nombres personalizados: fase posterior).
+  `get_status`/`list_sessions` reportan `name` y
+  `reported_name` por cliente conectado; la huella de la
+  identidad nunca se reporta a un cliente. Puerto y túnel
   aplican al reiniciar el servidor (las filas lo dicen
   "applies on restart" mientras corre con valores guardados
   distintos); el idle timeout aplica al instante. La sección
@@ -252,8 +267,11 @@ Muse, Claude Code) le encarguen tareas:
   binario borra su sección. Las preferencias de Command Code
   (retención cero de datos, esfuerzo de razonamiento) viven
   igual en su pantalla, ya no como filas fijas de Advanced.
-- El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
-  archivo nunca se pega para depurar; `settings.json` sí.
+- El token y el registro de agentes vinculados viven en
+  `~/.gopencode/mcpserver.json` (0600, atómico, claves
+  desconocidas preservadas; un archivo dañado es un error
+  visible y nunca se sobrescribe). Ese archivo nunca se pega
+  para depurar; `settings.json` sí.
 - La tira de estado muestra el servidor mientras corre. La
   actividad de cada cliente se ve entera: sus mensajes van en
   su pestaña con barra verde y etiqueta `ChatGPT · MCP`

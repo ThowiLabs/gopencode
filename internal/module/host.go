@@ -76,12 +76,18 @@ type CommandResult struct {
 // state (no rows): it explains how to create the first item,
 // it is not an error. Note is a one-line warning under the
 // title. Closing the dialog never stops anything the module
-// started.
+// started. ConfirmDelete makes the delete key two-step (the
+// /login pattern): the first press arms the row — it shows
+// "Press ctrl+d again to confirm" in the destructive style —
+// and only the second press dispatches DeleteAction; moving
+// the selection or Esc disarms. Without it the delete key
+// dispatches at once (/tunnels stopping a tunnel).
 type ListDialog struct {
-	Title      string
-	Note       string
-	EmptyLines []string
-	Rows       []ListRow
+	Title         string
+	Note          string
+	EmptyLines    []string
+	Rows          []ListRow
+	ConfirmDelete bool
 }
 
 // Row tones for ListRow.Tone: the TUI maps them to its palette
@@ -137,12 +143,22 @@ type ListRow struct {
 // (settings.go), so a preference edit arrives with this set and
 // an action that needs the module live must refuse instead of
 // starting something the user disabled.
+// Sessions is a snapshot of the open tabs at dispatch time,
+// filled only when the dispatch originates on the TUI update
+// loop (a command, a settings screen, a list action): those
+// run on the loop, so they must not call host methods that
+// marshal back onto it (ListSessions, Status) — the snapshot
+// is how such a dispatch reads tab state (which tabs a client
+// owns, their titles). It is nil for dispatches off the loop
+// (a module tool called from a server goroutine), where the
+// host methods are the way to read live state.
 type StartOptions struct {
 	ConfigDir         string
 	WorkingDir        string
 	AppVersion        string
 	ModuleListenPorts []int
 	ModuleDisabled    bool
+	Sessions          []SessionInfo
 }
 
 // ServerInfo describes a started server: where it listens and the

@@ -738,6 +738,17 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		connected:   time.Now(),
 		lastSeen:    time.Now(),
 	}
+	// Linking happens here: the registry entry is created or
+	// refreshed (reported name/version, last seen) and saved
+	// before the session is issued, so a client the user can
+	// see connected is a client the Linked agents list knows.
+	// A registry write failure fails the initialize visibly
+	// instead of connecting an agent that silently is not
+	// remembered.
+	if err := s.store.RegisterAgent(cl.info.ID, cl.info.Name, cl.info.Version, cl.connected); err != nil {
+		writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, "recording linked agent: "+err.Error()))
+		return
+	}
 	s.addClient(cl)
 	w.Header().Set("Mcp-Session-Id", id)
 	s.touch(module.ActivityClient)
@@ -908,12 +919,19 @@ func (s *server) clientList() []map[string]any {
 	out := make([]map[string]any, 0, len(clients))
 	for _, cl := range clients {
 		out = append(out, map[string]any{
-			"name":         cl.info.Name,
-			"version":      cl.info.Version,
-			"auth_method":  cl.info.AuthMethod,
-			"session_id":   cl.sessionID,
-			"connected_at": cl.connected.Format(time.RFC3339),
-			"last_seen_at": cl.lastSeen.Format(time.RFC3339),
+			// name is the display name; reported_name is what
+			// the client called itself. They are the same
+			// until custom names land, when name becomes the
+			// assigned one and reported_name stays the
+			// client's own. The stable id (a credential
+			// fingerprint) is never reported.
+			"name":          cl.info.Name,
+			"reported_name": cl.info.Name,
+			"version":       cl.info.Version,
+			"auth_method":   cl.info.AuthMethod,
+			"session_id":    cl.sessionID,
+			"connected_at":  cl.connected.Format(time.RFC3339),
+			"last_seen_at":  cl.lastSeen.Format(time.RFC3339),
 		})
 	}
 	return out

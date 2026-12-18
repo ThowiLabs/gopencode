@@ -105,6 +105,11 @@ func (m Model) mouseWheel(msg tea.MouseMsg) (Model, tea.Cmd) {
 				} else {
 					m.dialog.sel = (m.dialog.sel + 1) % n
 				}
+				// Moving the selection disarms a two-step
+				// module-list delete, like the arrow keys.
+				if m.moduleList != nil {
+					m.moduleList.deleteArmed = ""
+				}
 			}
 		}
 		return m, nil
@@ -168,6 +173,11 @@ func (m Model) mouseHover(msg tea.MouseMsg) Model {
 			return m
 		}
 		if _, row := m.dialogRowAt(msg.X, msg.Y); row >= 0 {
+			if row != m.dialog.sel && m.moduleList != nil {
+				// Hover moving the selection disarms a
+				// two-step module-list delete.
+				m.moduleList.deleteArmed = ""
+			}
 			m.dialog.sel = row
 		}
 		return m
@@ -439,6 +449,9 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 		}
 	case "dialog":
 		if _, row := m.dialogRowAt(msg.X, msg.Y); row == dn.index && row >= 0 {
+			if row != m.dialog.sel && m.moduleList != nil {
+				m.moduleList.deleteArmed = ""
+			}
 			m.dialog.sel = row
 			return m, m.runDialogAction()
 		}

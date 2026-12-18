@@ -341,7 +341,7 @@ func TestAgentsEmptyStateCreatesNothing(t *testing.T) {
 	}
 	if result.List == nil || len(result.List.Rows) != 0 ||
 		len(result.List.EmptyLines) != 1 ||
-		result.List.EmptyLines[0] != "No linked agents yet — connect a client with the URL from /start-mcp." {
+		result.List.EmptyLines[0] != "No linked agents yet — connect a client with the URL from /start-mcp, or add one with /login-mcp." {
 		t.Fatalf("empty list = %+v, want the empty state and no Add row", result.List)
 	}
 	if _, err := os.Stat(filepath.Join(dir, secretsFile)); !os.IsNotExist(err) {

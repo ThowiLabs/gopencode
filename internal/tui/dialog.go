@@ -199,7 +199,8 @@ func allSlashCommandsFor(moduleCmds []slashCommand) []slashCommand {
 
 // slashFiltered returns the popup rows matching the typed query.
 // ocd's autocomplete is a fuzzy match over the command name and
-// its description, ranked: name prefix first, then name substring,
+// its description, ranked: exact name first, then name prefix,
+// then name substring,
 // then description substring, then a fuzzy subsequence match over
 // "name description" (e.g. "/mod" gives models, effort, thinking,
 // variants, automation, btw, review). Within a rank the registry
@@ -236,6 +237,8 @@ func slashFilteredFor(query string, commands []slashCommand) []slashCommand {
 		desc := strings.ToLower(c.desc)
 		score := -1
 		switch {
+		case name == q:
+			score = 4
 		case strings.HasPrefix(name, q):
 			score = 3
 		case strings.Contains(name, q):

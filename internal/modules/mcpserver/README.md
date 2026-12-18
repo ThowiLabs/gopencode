@@ -9,6 +9,22 @@ in visible tabs, one at a time in FIFO order, with full access
   with a Copy link button. Esc closes only the dialog.
   `/start-mcp --rotate-token` mints a new token, invalidating
   the old one at once.
+- `/login-mcp` manages the clients, like `/login` manages
+  providers but for MCP clients (ChatGPT web, Claude web,
+  Muse web): created clients and linked agents in one list,
+  distinguishable per row, Add MCP client last. Add prompts
+  for a name, generates the client's PIN, starts the server
+  when stopped and shows the connection dialog with the PIN
+  URL (Copy link; Esc returns to the list, refreshed);
+  Enter edits a name; `c` on a created client shows its
+  connection URL again (starting the server first when
+  stopped; a disabled module refuses); ctrl+d/x
+  deletes/forgets in two steps. Opening the list starts
+  nothing. It is the same list implementation as the
+  settings Linked agents sub-list, so edit/delete behave
+  identically in both. Typing `/login-mcp` in full, or
+  picking it from the slash popup after typing `/login`,
+  opens MCP clients — never the provider list.
 - `/stop-mcp` stops it. Disabling the module in `/modules` or
   quitting gopencode also stops it; queued/running remote tasks
   are cancelled then.
@@ -412,8 +428,9 @@ module.
   Absent file/key loads the defaults. An old `"fullControl"`
   key is ignored. The preferences screen above writes this
   block; hand-editing it still works.
-- `~/.gopencode/mcpserver.json` (mode 0600): the token, the
-  linked-agents registry (`agents`) and, later, OAuth state.
+- `~/.gopencode/mcpserver.json` (mode 0600): the global
+  token, the registry (`agents`: linked agents and created
+  clients with their PINs) and, later, OAuth state.
   Written atomically, unknown keys preserved; a damaged file
   is a visible error and is never overwritten. Never paste
   this file.
@@ -422,6 +439,6 @@ module.
 
 Disable it in `/modules`, or delete this package plus its
 import and Register line in `internal/modules/all.go` and
-rebuild: `/start-mcp`, `/stop-mcp` and its preferences section
-disappear with it. Its saved `mcpServer` values and
+rebuild: `/start-mcp`, `/stop-mcp`, `/login-mcp` and its
+preferences section disappear with it. Its saved `mcpServer` values and
 `mcpserver.json` stay on disk, untouched.

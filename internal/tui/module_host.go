@@ -103,6 +103,7 @@ const dialogModuleCommand dialogKind = 103
 // dialog's pattern.
 type moduleCommandDialogState struct {
 	moduleID   string
+	dialogID   string // CommandDialog.ID, for Activity refreshes
 	title      string
 	lines      []string
 	copyText   string
@@ -110,6 +111,11 @@ type moduleCommandDialogState struct {
 	copyFocus  bool // Tab focus: true = Copy link, false = Close
 	copied     bool
 	copyFailed bool
+	// returnList is the list this dialog opened over
+	// (CommandResult.Dialog + List): closing returns to it,
+	// refreshed through its RefreshAction.
+	returnList *moduleListDialogState
+	returnSel  int
 }
 
 // dialogModuleList is a module's interactive list dialog (the
@@ -856,7 +862,8 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 		})
 		m.persistSession(target)
 	}
-	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID {
+	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID &&
+		(ev.Dialog.ID == "" || m.moduleDialog.dialogID == ev.Dialog.ID) {
 		m.openModuleCommandDialog(ev.ModuleID, *ev.Dialog)
 	}
 	if ev.List != nil && m.moduleList != nil && m.moduleList.moduleID == ev.ModuleID && m.dialog.kind == dialogModuleList {
@@ -1608,14 +1615,23 @@ func (m *Model) openModuleCommandDialog(moduleID string, d module.CommandDialog)
 	if label == "" {
 		label = "Copy link"
 	}
-	m.moduleDialog = &moduleCommandDialogState{
+	state := &moduleCommandDialogState{
 		moduleID:  moduleID,
+		dialogID:  d.ID,
 		title:     d.Title,
 		lines:     d.Lines,
 		copyText:  d.CopyText,
 		copyLabel: label,
 		copyFocus: d.CopyText != "",
 	}
+	// An Activity refresh of the same dialog keeps its
+	// return-to-list target.
+	if m.moduleDialog != nil && m.moduleDialog.moduleID == moduleID &&
+		(d.ID == "" || m.moduleDialog.dialogID == d.ID) {
+		state.returnList = m.moduleDialog.returnList
+		state.returnSel = m.moduleDialog.returnSel
+	}
+	m.moduleDialog = state
 	m.dialog = Dialog{kind: dialogModuleCommand}
 }
 
@@ -1636,28 +1652,51 @@ func (m *Model) moduleCommandDialogCopy() {
 }
 
 // closeModuleCommandDialog closes the module-command dialog:
-// back to the module's preferences screen when it was opened
-// from there (module_settings.go), closed outright otherwise.
-// It never stops a server the dialog showed.
-func (m *Model) closeModuleCommandDialog() {
+// back to the list it opened over (refreshed through the
+// list's RefreshAction, so a client that connected while the
+// dialog was open shows connected), else back to the
+// module's preferences screen when it was opened from there
+// (module_settings.go), closed outright otherwise. It never
+// stops a server the dialog showed.
+func (m *Model) closeModuleCommandDialog() tea.Cmd {
+	if m.moduleDialog != nil && m.moduleDialog.returnList != nil {
+		state := m.moduleDialog.returnList
+		sel := m.moduleDialog.returnSel
+		m.moduleDialog = nil
+		m.moduleList = state
+		if sel >= len(state.dialog.Rows) {
+			sel = len(state.dialog.Rows) - 1
+		}
+		if sel < 0 {
+			sel = 0
+		}
+		m.dialog = Dialog{kind: dialogModuleList, sel: sel}
+		m.resize()
+		if state.dialog.RefreshAction != "" {
+			return m.runModuleListAction(state.dialog.RefreshAction, "")
+		}
+		return nil
+	}
+	m.moduleDialog = nil
 	if m.moduleSettings != nil && m.moduleSettings.subReturn {
 		m.backToModuleSettings()
-		return
+		return nil
 	}
 	m.closeDialog()
+	return nil
 }
 
 // handleModuleCommandDialogKey runs the dialog's keys: Tab moves
 // between Copy link and Close, Enter activates the focused
 // button, Esc closes only the dialog (never the server).
-func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
+func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) tea.Cmd {
 	if m.moduleDialog == nil {
 		m.closeDialog()
-		return
+		return nil
 	}
 	switch msg.String() {
 	case "esc":
-		m.closeModuleCommandDialog()
+		return m.closeModuleCommandDialog()
 	case "tab", "shift+tab":
 		if m.moduleDialog.copyText != "" {
 			m.moduleDialog.copyFocus = !m.moduleDialog.copyFocus
@@ -1665,10 +1704,11 @@ func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
 	case "enter":
 		if m.moduleDialog.copyFocus && m.moduleDialog.copyText != "" {
 			m.moduleCommandDialogCopy()
-			return
+			return nil
 		}
-		m.closeModuleCommandDialog()
+		return m.closeModuleCommandDialog()
 	}
+	return nil
 }
 
 // --- the module list dialog ------------------------------------------------
@@ -1682,6 +1722,14 @@ func (m *Model) openModuleListDialog(moduleID string, d module.ListDialog) {
 	sel := 0
 	if m.moduleList != nil && m.moduleList.moduleID == moduleID && m.dialog.kind == dialogModuleList {
 		sel = m.dialog.sel
+	}
+	if d.SelectedID != "" {
+		for i, r := range d.Rows {
+			if r.ID == d.SelectedID {
+				sel = i
+				break
+			}
+		}
 	}
 	if sel >= len(d.Rows) {
 		sel = len(d.Rows) - 1
@@ -1753,13 +1801,18 @@ func (m *Model) moduleListDialog() *listDialog {
 		if sel.EnterLabel != "" {
 			left = []footerPart{{text: sel.EnterLabel}, {text: " enter", muted: true}}
 		}
+		if sel.AltLabel != "" {
+			if len(left) > 0 {
+				left = append(left, footerPart{text: " · ", muted: true})
+			}
+			left = append(left, footerPart{text: sel.AltLabel}, footerPart{text: " c", muted: true})
+		}
 		if sel.DeleteLabel != "" {
-			// A sub-list opened from the module's settings
-			// screen names ctrl+d (the /login delete key);
-			// /tunnels keeps naming x. Both keys work in
-			// both places.
+			// A two-step delete names ctrl+d (the /login
+			// delete key); /tunnels keeps naming x. Both
+			// keys work in both places.
 			key := " x"
-			if m.moduleSettings != nil && m.moduleSettings.subReturn {
+			if d.ConfirmDelete || (m.moduleSettings != nil && m.moduleSettings.subReturn) {
 				key = " ctrl+d"
 			}
 			right = []footerPart{{text: sel.DeleteLabel}, {text: key, muted: true}}
@@ -1789,7 +1842,8 @@ func (m *Model) selectedModuleListRow() *module.ListRow {
 // handleModuleListDialogKey runs the list dialog's keys:
 // arrows move, Enter copies the row's value (OSC52/clip.exe,
 // the module-command dialog's copy) or runs its EnterAction,
-// x/Del/ctrl+d runs its DeleteAction — two-step when the
+// c runs its AltAction, x/Del/ctrl+d runs its DeleteAction —
+// two-step when the
 // dialog asks for confirmation (ConfirmDelete): the first
 // press arms the row, the second dispatches, moving the
 // selection or Esc disarms — Esc closes only the dialog, or
@@ -1824,6 +1878,11 @@ func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "enter":
 		return m.moduleListEnter()
+	case "c":
+		if row := m.selectedModuleListRow(); row != nil && row.AltAction != "" {
+			m.moduleList.deleteArmed = ""
+			return m.runModuleListAction(row.AltAction, row.ID)
+		}
 	case "x", "delete", "ctrl+d":
 		if row := m.selectedModuleListRow(); row != nil && row.DeleteAction != "" {
 			if m.moduleList.dialog.ConfirmDelete && m.moduleList.deleteArmed != row.ID {
@@ -1918,6 +1977,28 @@ func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandR
 	switch {
 	case result.Prompt != nil:
 		m.openModulePrompt(moduleID, result.Prompt, false)
+	case result.Dialog != nil && result.List != nil:
+		// The dialog opens over the list: closing it
+		// returns to the list, refreshed. The selection
+		// lands on the list's SelectedID (a just-created
+		// item), else where the prompt/list left it.
+		sel := 0
+		if m.dialog.kind == dialogModulePrompt && m.modulePrompt != nil && m.modulePrompt.returnList != nil {
+			sel = m.modulePrompt.returnSel
+		} else if m.dialog.kind == dialogModuleList {
+			sel = m.dialog.sel
+		}
+		for i, r := range result.List.Rows {
+			if result.List.SelectedID != "" && r.ID == result.List.SelectedID {
+				sel = i
+				break
+			}
+		}
+		m.modulePrompt = nil
+		m.moduleList = &moduleListDialogState{moduleID: moduleID, dialog: *result.List}
+		m.openModuleCommandDialog(moduleID, *result.Dialog)
+		m.moduleDialog.returnList = m.moduleList
+		m.moduleDialog.returnSel = sel
 	case result.List != nil:
 		// Keep the selection when the list replaces the
 		// prompt that was opened from it (a rename landing

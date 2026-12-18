@@ -213,7 +213,7 @@ func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, err
 	agentsRow := module.SettingRow{
 		ID: rowAgents, Section: "Agents", Label: "Linked agents",
 		Kind:        module.SettingList,
-		Description: "Clients that have connected, like /login lists providers: connected or last seen, their tabs, Enter renames (a taken name asks Enter again to replace it; clearing reverts to the reported name), ctrl+d forgets. An agent links by connecting with the URL and token; forgetting deletes only the registry entry.",
+		Description: "Created clients (own PIN, made in /login-mcp) and agents linked by connecting with the global token, like /login lists providers: connected or last seen, their tabs, Enter renames (a taken name asks Enter again to replace it), c on a created client shows its connection URL, ctrl+d deletes/forgets (a created delete revokes its PIN).",
 	}
 	if views, _, err := m.agentsView(opts); err != nil {
 		agentsRow.Detail = "unavailable"
@@ -353,6 +353,7 @@ func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts m
 			dialog = srv.startDialog()
 		} else {
 			dialog = &module.CommandDialog{
+				ID:       "mcp-server",
 				Title:    "MCP server",
 				Lines:    []string{"Listening on " + info.Address + " (loopback only).", "", "URL with token (treat it like a password):", info.TokenURL},
 				CopyText: info.TokenURL,

@@ -123,6 +123,22 @@ que gopencode consume como cliente. Aparte, gopencode puede
 actuar como servidor MCP para que otros clientes (ChatGPT,
 Muse, Claude Code) le encarguen tareas:
 
+- `/login-mcp` gestiona los clientes, como `/login` gestiona
+  proveedores pero para clientes MCP (ChatGPT web, Claude
+  web, Muse web), no proveedores: lista clientes creados y
+  agentes vinculados distinguibles por fila, con Add MCP
+  client al final. Add pide un nombre, genera el PIN del
+  cliente, arranca el servidor si está parado y muestra el
+  diálogo de conexión con la URL con PIN (Copy link; Esc
+  vuelve a la lista, refrescada); Enter edita el nombre; `c`
+  sobre un cliente creado muestra su URL de conexión otra
+  vez (arrancando el servidor si está parado; si el módulo
+  está desactivado se niega); ctrl+d/x borra/olvida en dos
+  pasos. Abrir la lista no arranca nada. Es la misma lista
+  que Linked agents en settings, con el mismo
+  editar/borrar. Escribir `/login-mcp` completo, o elegirlo
+  en el popup tras escribir `/login`, abre MCP clients —
+  nunca la lista de proveedores.
 - `/start-mcp` arranca el servidor y muestra un diálogo con la
   URL y la URL con token (botón Copy link, que copia por OSC52
   y funciona también en servidores sin escritorio). Esc solo

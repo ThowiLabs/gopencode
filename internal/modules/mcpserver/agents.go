@@ -642,6 +642,12 @@ func (m *Module) agentsView(opts module.StartOptions) (views []agentView, runnin
 		if !records[i].FirstSeen.Equal(records[j].FirstSeen) {
 			return records[i].FirstSeen.Before(records[j].FirstSeen)
 		}
+		// Same-second tie: created clients first (the ones
+		// the user made, like /login's custom providers),
+		// then id for determinism.
+		if records[i].created() != records[j].created() {
+			return records[i].created()
+		}
 		return records[i].ID < records[j].ID
 	})
 	for _, rec := range records {
@@ -656,16 +662,52 @@ func (m *Module) agentsView(opts module.StartOptions) (views []agentView, runnin
 }
 
 // linkedSummary is the Linked agents row's detail:
-// "3 linked · 1 connected" (connected counts linked agents
-// with a live connection, never session-less callers).
+// "3 linked · 1 connected", with created clients counted
+// apart ("1 created · 2 linked · 1 connected"; connected
+// counts entries with a live connection, never session-less
+// callers).
 func linkedSummary(views []agentView) string {
-	connected := 0
+	connected, created := 0, 0
 	for _, v := range views {
 		if v.connected {
 			connected++
 		}
+		if v.record.created() {
+			created++
+		}
+	}
+	if created > 0 {
+		return fmt.Sprintf("%d created · %d linked · %d connected",
+			created, len(views)-created, connected)
 	}
 	return fmt.Sprintf("%d linked · %d connected", len(views), connected)
+}
+
+// The two faces of the one registry list: the settings
+// sub-list (Linked agents) and /login-mcp (MCP clients, with
+// the Add row). Row actions carry the variant so a result
+// returns to the list it came from; the settings actions
+// keep their bare names.
+const (
+	listSettings = "settings"
+	listLoginMCP = "login-mcp"
+)
+
+// variantAction names a row action for a list variant.
+func variantAction(action, variant string) string {
+	if variant == listLoginMCP {
+		return action + ":" + listLoginMCP
+	}
+	return action
+}
+
+// splitVariantAction is variantAction's inverse: the bare
+// action and the variant it was dispatched from.
+func splitVariantAction(action string) (string, string) {
+	if base, ok := strings.CutSuffix(action, ":"+listLoginMCP); ok {
+		return base, listLoginMCP
+	}
+	return action, listSettings
 }
 
 // lastSeenAgo renders a last-seen time for a row detail:
@@ -695,7 +737,7 @@ func lastSeenAgo(t, now time.Time) string {
 // selected-row info lines. Enter opens the rename prompt
 // prefilled with the display name; forget is ctrl+d (or x),
 // two-step through ConfirmDelete.
-func agentRow(view agentView, now time.Time) module.ListRow {
+func agentRow(view agentView, now time.Time, variant string) module.ListRow {
 	rec := view.record
 	kind := "linked"
 	if rec.created() {
@@ -753,19 +795,28 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 	if rec.created() {
 		deleteLabel = "delete"
 	}
-	return module.ListRow{
+	row := module.ListRow{
 		ID:           rec.ID,
 		Label:        rec.displayName(),
 		Detail:       detail,
 		Info:         info,
 		Description:  desc,
-		EnterAction:  "rename-agent",
+		EnterAction:  variantAction("rename-agent", variant),
 		EnterLabel:   "edit name",
-		DeleteAction: "forget-agent",
+		DeleteAction: variantAction("forget-agent", variant),
 		DeleteLabel:  deleteLabel,
 		Muted:        !view.connected,
 		Tone:         tone,
 	}
+	if rec.created() {
+		// c shows (and copies) the connection URL with
+		// this client's PIN again, starting the server
+		// first when stopped; Enter keeps editing the
+		// name, like /login's provider rows.
+		row.AltAction = variantAction("client-url", variant)
+		row.AltLabel = "connection URL"
+	}
+	return row
 }
 
 // seenText is a first/last-seen timestamp for the info line,
@@ -783,21 +834,56 @@ func seenText(t time.Time) string {
 // disconnected) and says so; opening it never starts the
 // server.
 func (m *Module) agentsListDialog(opts module.StartOptions) (*module.ListDialog, error) {
+	return m.registryListDialog(opts, listSettings)
+}
+
+// clientsListDialog builds the /login-mcp list: the same
+// registry rows plus the Add row, like /login lists
+// providers with Add custom provider. Opening it never
+// starts the server; Add and c (connection URL) do.
+func (m *Module) clientsListDialog(opts module.StartOptions) (*module.ListDialog, error) {
+	return m.registryListDialog(opts, listLoginMCP)
+}
+
+// registryListDialog is the one list implementation behind
+// both faces, so rename/forget/delete behave identically
+// wherever they are pressed.
+func (m *Module) registryListDialog(opts module.StartOptions, variant string) (*module.ListDialog, error) {
 	views, running, err := m.agentsView(opts)
 	if err != nil {
 		return nil, err
 	}
 	dialog := &module.ListDialog{
-		Title:         "Linked agents",
-		EmptyLines:    []string{"No linked agents yet — connect a client with the URL from /start-mcp."},
 		ConfirmDelete: true,
+		RefreshAction: "refresh-list:" + variant,
 	}
-	if !running {
-		dialog.Note = "server stopped — start it with /start-mcp"
+	if variant == listLoginMCP {
+		dialog.Title = "MCP clients"
+		dialog.Note = "Enter edit · c connection URL · ctrl+d delete/forget"
+		if !running {
+			dialog.Note = "server stopped — Add or c starts it"
+		}
+	} else {
+		dialog.Title = "Linked agents"
+		dialog.EmptyLines = []string{"No linked agents yet — connect a client with the URL from /start-mcp, or add one with /login-mcp."}
+		if !running {
+			dialog.Note = "server stopped — start it with /start-mcp"
+		}
 	}
 	now := time.Now()
 	for _, view := range views {
-		dialog.Rows = append(dialog.Rows, agentRow(view, now))
+		dialog.Rows = append(dialog.Rows, agentRow(view, now, variant))
+	}
+	if variant == listLoginMCP {
+		dialog.Rows = append(dialog.Rows, module.ListRow{
+			ID:          "add-client",
+			Label:       "Add MCP client",
+			Detail:      "create with its own PIN",
+			Info:        "Creates a client under a name you choose (e.g. Trabajo for ChatGPT web), generates its PIN, starts the server and shows its connection URL.",
+			Description: "The PIN identifies the client whatever name it reports; deleting the client revokes it.",
+			EnterAction: "add-client",
+			EnterLabel:  "add",
+		})
 	}
 	return dialog, nil
 }
@@ -840,14 +926,34 @@ func (m *Module) refreshLiveClientNames(records ...agentRecord) {
 	}
 }
 
-// ListAction runs one Linked agents row action: rename-agent
-// opens the generic text prompt prefilled with the agent's
-// display name; forget-agent deletes the registry entry
-// only. It runs on the TUI update loop and reads tab state
-// from the dispatch snapshot, never from host methods that
-// marshal back onto the loop.
+// ListAction runs one registry-list row action, from either
+// face (settings Linked agents or /login-mcp MCP clients):
+// rename-agent opens the generic text prompt prefilled with
+// the display name; forget-agent deletes the registry entry
+// only (a created client's PIN is revoked with it);
+// add-client opens the Add prompt; client-url (c) shows the
+// created client's connection dialog again, starting the
+// server first when stopped; refresh-list rebuilds the list
+// (a dialog over it closed). It runs on the TUI update loop
+// and reads tab state from the dispatch snapshot, never from
+// host methods that marshal back onto the loop.
 func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, action, rowID string) (module.CommandResult, error) {
-	switch action {
+	if variant, ok := strings.CutPrefix(action, "refresh-list:"); ok {
+		dialog, err := m.registryListDialog(opts, variant)
+		if err != nil {
+			return module.CommandResult{}, err
+		}
+		return module.CommandResult{List: dialog}, nil
+	}
+	base, variant := splitVariantAction(action)
+	switch base {
+	case "add-client":
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: "Add MCP client",
+			RowID: "add-client",
+		}}, nil
+	case "client-url":
+		return m.clientURLResult(host, opts, variant, rowID)
 	case "rename-agent":
 		store, err := m.agentsStore(opts)
 		if err != nil {
@@ -855,19 +961,23 @@ func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts modu
 		}
 		rec, found := store.Agent(rowID)
 		if !found {
-			dialog, err := m.agentsListDialog(opts)
+			dialog, err := m.registryListDialog(opts, variant)
 			if err != nil {
 				return module.CommandResult{}, err
 			}
 			return module.CommandResult{
 				List:    dialog,
-				Message: "That linked agent is no longer in the registry.",
+				Message: "That client is no longer in the registry.",
 			}, nil
+		}
+		promptID := "rename-agent:" + rowID
+		if variant == listLoginMCP {
+			promptID = "rename-agent:" + listLoginMCP + ":" + rowID
 		}
 		return module.CommandResult{Prompt: &module.TextPrompt{
 			Title:   editNameTitle(rec),
 			Initial: rec.displayName(),
-			RowID:   "rename-agent:" + rowID,
+			RowID:   promptID,
 		}}, nil
 	case "forget-agent":
 		store, err := m.agentsStore(opts)
@@ -878,7 +988,7 @@ func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts modu
 		if err != nil {
 			return module.CommandResult{}, err
 		}
-		dialog, err := m.agentsListDialog(opts)
+		dialog, err := m.registryListDialog(opts, variant)
 		if err != nil {
 			return module.CommandResult{}, err
 		}
@@ -893,17 +1003,30 @@ func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts modu
 	return module.CommandResult{}, fmt.Errorf("unknown MCP server list action %q", action)
 }
 
-// PromptAction receives the rename prompt's submitted text
-// (promptID "rename-agent:<id>"). confirmed is the armed
-// duplicate confirmation: the second Enter on the same text
-// after the Note showed; editing or Esc cancelled it in the
-// TUI, so an unconfirmed duplicate only re-arms.
+// PromptAction receives a prompt's submitted text: the Add
+// prompt ("add-client") or a rename prompt
+// ("rename-agent:<id>", or "rename-agent:login-mcp:<id>"
+// from /login-mcp). confirmed is the armed duplicate
+// confirmation: the second Enter on the same text after the
+// Note showed; editing or Esc cancelled it in the TUI, so an
+// unconfirmed duplicate only re-arms.
 func (m *Module) PromptAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, promptID, value string, confirmed bool) (module.CommandResult, error) {
-	id, ok := strings.CutPrefix(promptID, "rename-agent:")
-	if !ok || id == "" {
+	if promptID == "add-client" {
+		return m.addClient(host, opts, value, confirmed)
+	}
+	rest, ok := strings.CutPrefix(promptID, "rename-agent:")
+	if !ok || rest == "" {
 		return module.CommandResult{}, fmt.Errorf("unknown MCP server prompt %q", promptID)
 	}
-	return m.renameAgent(opts, promptID, id, value, confirmed)
+	variant := listSettings
+	if id, ok := strings.CutPrefix(rest, listLoginMCP+":"); ok {
+		variant = listLoginMCP
+		rest = id
+	}
+	if rest == "" {
+		return module.CommandResult{}, fmt.Errorf("unknown MCP server prompt %q", promptID)
+	}
+	return m.renameAgent(opts, promptID, rest, value, confirmed, variant)
 }
 
 // parseCustomName validates one typed agent name: trimmed,
@@ -957,7 +1080,7 @@ func duplicateNameNote(name string, holder agentRecord) string {
 // armed Note); success, a clear and a no-op return to the
 // sub-list refreshed, with a transcript message when
 // something changed.
-func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value string, confirmed bool) (module.CommandResult, error) {
+func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value string, confirmed bool, variant string) (module.CommandResult, error) {
 	store, err := m.agentsStore(opts)
 	if err != nil {
 		return module.CommandResult{}, err
@@ -993,14 +1116,15 @@ func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value strin
 			Confirm: true,
 		}}, nil
 	}
-	dialog, err := m.agentsListDialog(opts)
+	dialog, err := m.registryListDialog(opts, variant)
 	if err != nil {
 		return module.CommandResult{}, err
 	}
+	dialog.SelectedID = id
 	result := module.CommandResult{List: dialog}
 	switch {
 	case !out.found:
-		result.Message = "That linked agent is no longer in the registry."
+		result.Message = "That client is no longer in the registry."
 	case !out.changed:
 		// Its own current name (or clearing an unset one):
 		// a no-op, no warning, no message.

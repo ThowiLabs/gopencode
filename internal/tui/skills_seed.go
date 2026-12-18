@@ -93,8 +93,10 @@ var skillsSeedFS embed.FS
 // reverts) — same caveat. Version 19 teaches the wiki skill
 // created MCP clients and their per-client PINs (PIN auth,
 // created name in charge, exact tab origin, delete revokes)
-// — same caveat.
-const skillsSeedVersion = 19
+// — same caveat. Version 20 teaches it /login-mcp (Add with
+// its own PIN, c shows the URL again, exact dispatch) —
+// same caveat.
+const skillsSeedVersion = 20
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

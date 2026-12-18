@@ -433,7 +433,7 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 			if btn == 0 {
 				m.moduleCommandDialogCopy()
 			} else {
-				m.closeModuleCommandDialog()
+				return m, m.closeModuleCommandDialog()
 			}
 		}
 	case "moduleDialogURL":

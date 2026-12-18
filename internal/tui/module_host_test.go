@@ -29,10 +29,11 @@ import (
 // testServerModule is a fake server module: start/stop commands,
 // a status, and counters. It never opens a socket.
 type testServerModule struct {
-	mu      sync.Mutex
-	running bool
-	starts  int
-	stops   int
+	mu        sync.Mutex
+	running   bool
+	starts    int
+	stops     int
+	authExtra int
 }
 
 func (s *testServerModule) ID() string      { return "testserver" }
@@ -42,6 +43,7 @@ func (s *testServerModule) Commands() []module.CommandInfo {
 	return []module.CommandInfo{
 		{Name: "start-test", Description: "Start test server", TakesArgs: true},
 		{Name: "stop-test", Description: "Stop test server"},
+		{Name: "auth-extra", Description: "Module clients, not providers"},
 	}
 }
 
@@ -102,6 +104,11 @@ func (s *testServerModule) RunCommand(ctx context.Context, host module.TaskHost,
 			},
 			Status: &st,
 		}, nil
+	case "auth-extra":
+		s.mu.Lock()
+		s.authExtra++
+		s.mu.Unlock()
+		return module.CommandResult{Message: "auth-extra ran"}, nil
 	case "stop-test":
 		if err := s.Stop(ctx); err != nil {
 			return module.CommandResult{}, err
@@ -699,5 +706,71 @@ func TestModuleRemoteTurnAskModeNeverPrompts(t *testing.T) {
 	}
 	if tools != 3 {
 		t.Fatalf("remote tool rows = %d, want 3 (read/shell/write)", tools)
+	}
+}
+
+// TestSlashPopupSelectionDispatchesExactCommand is the
+// /login-mcp regression in generic form: a module command
+// sharing a built-in's prefix (auth-extra beside /auth) must
+// dispatch exactly — typed in full, and picked from the
+// popup after typing the built-in's name — never the
+// built-in provider list. The built-in still runs as typed,
+// and an alias (/model) is not stolen by its popup leader.
+func TestSlashPopupSelectionDispatchesExactCommand(t *testing.T) {
+	typeText := func(m Model, text string) Model {
+		for _, r := range text {
+			updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+			m = updated.(Model)
+		}
+		return m
+	}
+	enter := func(m Model) Model {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		return updated.(Model)
+	}
+
+	// Full typed command: exact match ranks first and runs.
+	m, srv := testModelWithServerModule(t)
+	if cmds := m.slashFiltered("auth-extra"); len(cmds) == 0 || cmds[0].name != "auth-extra" {
+		t.Fatalf("slashFiltered(auth-extra) = %v, want auth-extra first", cmds)
+	}
+	if cmds := m.slashFiltered("auth"); len(cmds) < 2 || cmds[0].name != "auth" || cmds[1].name != "auth-extra" {
+		t.Fatalf("slashFiltered(auth) = %v, want auth then auth-extra", cmds)
+	}
+	m = enter(typeText(m, "/auth-extra"))
+	if srv.authExtra != 1 || m.dialog.kind == dialogAuth {
+		t.Fatalf("typed /auth-extra: ran=%d dialog=%v, want the module command, never providers", srv.authExtra, m.dialog.kind)
+	}
+
+	// Popup selection: type the built-in, arrow to the
+	// module row, Enter runs the highlighted row.
+	m, srv = testModelWithServerModule(t)
+	m = typeText(m, "/auth")
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.slashSel != 1 {
+		t.Fatalf("slashSel = %d, want 1 (auth-extra highlighted)", m.slashSel)
+	}
+	m = enter(m)
+	if srv.authExtra != 1 || m.dialog.kind == dialogAuth {
+		t.Fatalf("popup pick: ran=%d dialog=%v, want the module command, never providers", srv.authExtra, m.dialog.kind)
+	}
+
+	// The built-in as typed still opens providers.
+	m, srv = testModelWithServerModule(t)
+	m = enter(typeText(m, "/auth"))
+	if srv.authExtra != 0 || m.dialog.kind != dialogAuth {
+		t.Fatalf("typed /auth: ran=%d dialog=%v, want the provider list", srv.authExtra, m.dialog.kind)
+	}
+
+	// Tab on the highlighted module row runs it too.
+	m, srv = testModelWithServerModule(t)
+	m = typeText(m, "/auth")
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if srv.authExtra != 1 || m.dialog.kind == dialogAuth {
+		t.Fatalf("tab pick: ran=%d dialog=%v, want the module command", srv.authExtra, m.dialog.kind)
 	}
 }

@@ -43,6 +43,13 @@ type CommandInfo struct {
 // anything the command started; that is the module's own stop
 // command or disabling the module.
 type CommandDialog struct {
+	// ID names which dialog this is, for Activity refreshes:
+	// an ActivityEvent.Dialog replaces the open dialog only
+	// when the IDs match, so a tunnel URL arriving for the
+	// server dialog never replaces a different dialog of the
+	// same module (a created client's connection dialog
+	// keeps its own credential). Empty matches empty.
+	ID        string
 	Title     string
 	Lines     []string
 	CopyText  string
@@ -52,7 +59,10 @@ type CommandDialog struct {
 // CommandResult is what running a module command produced: a
 // transcript message, a dialog, a list, a text prompt, and/or
 // the module's new server status for the status strip. Any
-// field may be empty. Prompt opens the generic one-line text
+// field may be empty. Dialog and List together open the
+// dialog over the list: closing the dialog returns to the
+// list (rebuilt through its RefreshAction when set, so state
+// that changed while the dialog was open shows). Prompt opens the generic one-line text
 // prompt (settings.go) over the current view — typically from
 // a list row's EnterAction, prefilled with the row's current
 // value; submitting it routes the text back through
@@ -95,6 +105,16 @@ type ListDialog struct {
 	EmptyLines    []string
 	Rows          []ListRow
 	ConfirmDelete bool
+	// RefreshAction, when set, is dispatched through
+	// ListModule (rowID "") when a dialog opened over this
+	// list closes, and its result replaces the list: the
+	// module rebuilds the rows from live state instead of
+	// the snapshot the dialog was opened from.
+	RefreshAction string
+	// SelectedID, when set, selects the row with that ID
+	// when the list opens (a just-created item), instead of
+	// keeping the previous selection.
+	SelectedID string
 }
 
 // Row tones for ListRow.Tone: the TUI maps them to its palette
@@ -114,10 +134,13 @@ const (
 // description pattern). CopyText, when set, is what Enter
 // copies (the OSC52/clip.exe copy); EnterAction, when set and
 // CopyText is empty, is dispatched to the module instead.
-// DeleteAction is dispatched on x/Del. EnterLabel/DeleteLabel
-// name the footer keys ("copy", "raise", "stop"); empty means
-// the key does nothing on this row. Muted renders the label
-// grey (a saved-but-not-running item); Tone colours Detail.
+// DeleteAction is dispatched on x/Del/ctrl+d. AltAction is
+// dispatched on c (a secondary action, e.g. showing a created
+// client's connection URL while Enter edits its name).
+// EnterLabel/AltLabel/DeleteLabel name the footer keys
+// ("copy", "raise", "stop"); empty means the key does
+// nothing on this row. Muted renders the label grey (a
+// saved-but-not-running item); Tone colours Detail.
 type ListRow struct {
 	ID           string
 	Label        string
@@ -127,6 +150,8 @@ type ListRow struct {
 	CopyText     string
 	EnterAction  string
 	EnterLabel   string
+	AltAction    string
+	AltLabel     string
 	DeleteAction string
 	DeleteLabel  string
 	Muted        bool

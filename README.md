@@ -260,7 +260,21 @@ across created and linked entries: taking a held name needs
 the two-Enter confirmation, and a displaced created client
 is deleted (its PIN stops working) rather than renamed
 back, while a global-token client whose reported name is
-held links as e.g. `ChatGPT (linked)`.
+held links as e.g. `ChatGPT (linked)`. `/login-mcp` is
+where clients are managed — the /login provider list
+borrowed for MCP clients (ChatGPT web, Claude web, Muse
+web), not providers: it lists created clients and linked
+agents distinguishably, Add MCP client prompts for a name,
+generates the PIN, starts the server when stopped and shows
+the connection dialog with the PIN URL (Copy link; Esc
+returns to the list), Enter edits a name, `c` on a created
+client shows its connection URL again (starting the server
+first when stopped), and ctrl+d/x deletes/forgets in two
+steps. Opening the list starts nothing; the same list, with
+the same edit/delete behavior, lives in settings as Linked
+agents. Typing `/login-mcp` in full, or picking it from the
+slash popup after typing `/login`, opens MCP clients —
+never the provider list.
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
@@ -423,8 +437,8 @@ on restart — the rows and the section note say so while the
 server runs with different saved values — and the idle timeout
 applies at once. Removing the module — delete
 `internal/modules/mcpserver/` plus its line in
-`internal/modules/all.go` — removes `/start-mcp`, `/stop-mcp`
-and its preferences section with it.
+`internal/modules/all.go` — removes `/start-mcp`, `/stop-mcp`,
+`/login-mcp` and its preferences section with it.
 
 Tunnels module (`internal/modules/tunnels`): public Gradio
 tunnels for local projects — one loopback port, one temporary

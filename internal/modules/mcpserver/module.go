@@ -59,6 +59,7 @@ func (m *Module) Commands() []module.CommandInfo {
 	return []module.CommandInfo{
 		{Name: "start-mcp", Description: "Start the MCP server and show its URL", TakesArgs: true},
 		{Name: "stop-mcp", Description: "Stop the MCP server"},
+		{Name: loginMCPCommand, Description: "MCP clients: add, edit, delete (own PIN each)"},
 	}
 }
 
@@ -128,9 +129,12 @@ func (m *Module) Status() module.ServerStatus {
 	return srv.status()
 }
 
-// RunCommand dispatches /start-mcp and /stop-mcp.
+// RunCommand dispatches /start-mcp, /stop-mcp and
+// /login-mcp.
 func (m *Module) RunCommand(ctx context.Context, host module.TaskHost, opts module.StartOptions, name string, args []string) (module.CommandResult, error) {
 	switch name {
+	case loginMCPCommand:
+		return m.runLoginMCP(opts, args)
 	case "start-mcp":
 		return m.runStart(ctx, host, opts, args)
 	case "stop-mcp":
@@ -186,6 +190,7 @@ func (m *Module) runStart(ctx context.Context, host module.TaskHost, opts module
 		// Stopped between Start and here: fall back to the
 		// loopback URL from info.
 		dialog = &module.CommandDialog{
+			ID:       "mcp-server",
 			Title:    "MCP server",
 			Lines:    []string{"Listening on " + info.Address + " (loopback only).", "", "URL with token (treat it like a password):", info.TokenURL},
 			CopyText: info.TokenURL,

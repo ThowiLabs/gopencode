@@ -1358,8 +1358,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// the focused button, Esc closes only the dialog —
 			// a server the command started keeps running.
 			if m.dialog.kind == dialogModuleCommand {
-				m.handleModuleCommandDialogKey(msg)
-				return m, nil
+				return m, m.handleModuleCommandDialogKey(msg)
 			}
 			// The module list dialog (module_host.go): arrows
 			// move, Enter copies/raises, x stops, Esc closes
@@ -2242,6 +2241,13 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// scroll_from_bottom on submit, unless submit_scroll is
 	// "keep"); refresh() then keeps the view at the bottom
 	// while the reply's lines arrive.
+	// The popup selection is captured before the composer
+	// resets: Enter runs the highlighted item (below), and
+	// resetting first would silently run the first match
+	// instead — typing /login, arrowing to a module's
+	// /login-mcp and pressing Enter must not open /login.
+	popupActive := m.slashActive()
+	popupSel := m.slashSel
 	m.followBottom = true
 	m.viewport.GotoBottom()
 	m.textarea.Reset()
@@ -2252,11 +2258,24 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		// The command name is the first word after "/".
 		fields := strings.Fields(text)
 		name := strings.TrimPrefix(fields[0], "/")
-		// Enter accepts the highlighted autocomplete item when the
-		// typed name is not a complete command (ocd behavior).
-		if !m.isKnownSlash(name) {
-			if cmds := m.slashFiltered(name); len(cmds) > 0 && m.slashSel < len(cmds) {
-				name = cmds[m.slashSel].name
+		// Enter accepts the highlighted autocomplete item:
+		// when the typed name is not a complete command
+		// (ocd behavior), when the highlight is the typed
+		// command itself (the exact match ranks first), and
+		// when the user arrowed/clicked to another row —
+		// the selection resets on every query change, so a
+		// non-first highlight is a deliberate pick and wins
+		// over the complete typed name. A complete typed
+		// name with the highlight still first and pointing
+		// elsewhere (an alias like /model, whose popup
+		// leads with /models) runs as typed. Arguments end
+		// the popup, so they always run as typed.
+		if popupActive && len(fields) == 1 {
+			if cmds := m.slashFiltered(name); popupSel >= 0 && popupSel < len(cmds) {
+				picked := cmds[popupSel].name
+				if popupSel != 0 || !m.isKnownSlash(name) || picked == name {
+					name = picked
+				}
 			}
 		}
 		switch name {

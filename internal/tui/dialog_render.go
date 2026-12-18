@@ -72,6 +72,7 @@ type listDialog struct {
 	footer      *dialogFooter
 	footerTrail bool // footer band trailing blank row (help, models)
 	desc        string // settings: description of the selected item
+	descLines   []string // module settings: the description wrapped over several rows (desc stays the ocd single row)
 	selValueWhite bool // settings-style dialog: the selected row's value is white (ocd's choice_text)
 	helpBody    []string // help dialog: body text rows
 	trailingBlank bool // agents/auth: blank row at the end
@@ -510,6 +511,13 @@ func renderListDialogWithMap(dlg *listDialog, sel int, filter string) ([]string,
 	if dlg.desc != "" {
 		add(dlg.blankRow(), -1)
 		add(dlg.descRow(), -1)
+		add(dlg.blankRow(), -1)
+	}
+	if len(dlg.descLines) > 0 {
+		add(dlg.blankRow(), -1)
+		for _, line := range dlg.descLines {
+			add(dialogSpaces(dlg.indent)+dlgStyle(descFG, false).Render(line)+dialogSpaces(dlg.w()-dlg.indent-len([]rune(line))), -1)
+		}
 		add(dlg.blankRow(), -1)
 	}
 	if dlg.preFooterBlank {

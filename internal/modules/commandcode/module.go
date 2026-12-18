@@ -94,7 +94,14 @@ func (Provider) AuthMethods() []module.AuthMethod {
 // back to /alpha/generate when the plan has no API access. An
 // empty key is allowed: the transport reports the missing key
 // when a turn starts, like the OpenAI client does with no key.
+// The module's own preferences (zero data retention, reasoning
+// effort — settings.go) are read from opts.ConfigDir here, so
+// the TUI passes no module-specific values through; without a
+// config dir the opts values stand as given.
 func (Provider) NewTransport(apiKey string, opts module.TransportOpts) (module.ChatTransport, error) {
+	if opts.ConfigDir != "" {
+		opts.ZDR, opts.ReasoningEffort = effectiveSettings(opts.ConfigDir)
+	}
 	return newRoutingTransport(apiKey, opts), nil
 }
 

@@ -81,8 +81,12 @@ var skillsSeedFS embed.FS
 // yet) — same caveat. Version 14 teaches it the MCP tunnel
 // tools (tunnel_start/list/stop/status through the host seam:
 // shared ownership, cap 8, deny list, green traces, no health
-// checks yet) — same caveat.
-const skillsSeedVersion = 15
+// checks yet) — same caveat. Version 15 teaches it
+// request_upload. Version 16 teaches both skills the module
+// preferences screens (/settings -> Advanced -> Modules: the
+// MCP server and Command Code sections, applies-on-restart,
+// disabled-but-editable) — same caveat.
+const skillsSeedVersion = 16
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

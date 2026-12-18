@@ -25,16 +25,17 @@ func defaultAdvancedSettings() []setting {
 		{"Permissions", "Permissions mode", []string{permAsk, permFull}, 0, "Ask first, or full access: read, write, cd, run commands"},
 		{"Advanced", "Max steps", maxStepsValues, 2, "Maximum tool rounds per turn before the model summarizes in text"},
 		{"Advanced", "Subagents", []string{"on", "off"}, 0, "Allow the model to spawn subagents with the task tool (off: the main model does everything, and the task tool is not declared to it; stays off when switching models — better for local llama.cpp, which has no shared KV cache between parallel requests)"},
-		{"Advanced", "Command Code zero data retention", []string{"off", "on"}, 0, "Send x-cmd-zdr: 1 so Command Code keeps no prompts or replies (a model with no ZDR upstream is refused)"},
-		{"Advanced", "Command Code reasoning effort", []string{"default", "low", "medium", "high", "xhigh", "max"}, 0, "Reasoning depth for Command Code models that offer it (default: the gateway's own choice)"},
 	}
 }
 
 // advancedSettingsFor builds the registry with the Permissions
 // mode row set to mode (loaded from settings.json), the Max steps
-// row set to maxSteps, the Subagents row set to subagents, and the
-// Command Code rows set to ccZDR / ccEffort.
-func advancedSettingsFor(mode string, maxSteps int, subagents bool, ccZDR bool, ccEffort string) []setting {
+// row set to maxSteps, and the Subagents row set to subagents.
+// Module preferences are not rows here: they live in each
+// module's own screen under the Modules section this screen
+// appends (module_settings.go) — the Command Code rows that
+// used to be hard-coded here moved behind that seam.
+func advancedSettingsFor(mode string, maxSteps int, subagents bool) []setting {
 	settings := defaultAdvancedSettings()
 	for i := range settings {
 		if settings[i].title == "Permissions mode" {
@@ -51,19 +52,6 @@ func advancedSettingsFor(mode string, maxSteps int, subagents bool, ccZDR bool, 
 		if settings[i].title == "Subagents" {
 			if !subagents {
 				settings[i].idx = 1
-			}
-		}
-		if settings[i].title == "Command Code zero data retention" {
-			if ccZDR {
-				settings[i].idx = 1
-			}
-		}
-		if settings[i].title == "Command Code reasoning effort" {
-			for j, v := range settings[i].values {
-				if (ccEffort == "" && v == "default") || v == ccEffort {
-					settings[i].idx = j
-					break
-				}
 			}
 		}
 	}
@@ -168,52 +156,6 @@ func (m *Model) setMaxSteps(n int) {
 		}
 	}
 	saveMaxSteps(n)
-}
-
-// syncCommandCodeRows sets the Advanced screen's Command Code
-// rows to m.ccZDR / m.ccEffort.
-func (m *Model) syncCommandCodeRows() {
-	for i := range m.advancedSettings {
-		switch m.advancedSettings[i].title {
-		case "Command Code zero data retention":
-			if m.ccZDR {
-				m.advancedSettings[i].idx = 1
-			} else {
-				m.advancedSettings[i].idx = 0
-			}
-		case "Command Code reasoning effort":
-			for j, v := range m.advancedSettings[i].values {
-				if (m.ccEffort == "" && v == "default") || v == m.ccEffort {
-					m.advancedSettings[i].idx = j
-					break
-				}
-			}
-		}
-	}
-}
-
-// setCommandCodeZDR applies the Command Code zero-data-retention
-// choice: the Advanced screen's row follows it, and the choice
-// persists in settings.json. The next turn's transport reads it
-// (m.ccZDR, via clientForProvider).
-func (m *Model) setCommandCodeZDR(on bool) {
-	m.ccZDR = on
-	m.syncCommandCodeRows()
-	saveCommandCodeSettings(m.ccZDR, m.ccEffort)
-}
-
-// setCommandCodeEffort applies the Command Code reasoning-effort
-// choice ("", or a tier): the Advanced screen's row follows it,
-// and the choice persists in settings.json. The next turn's
-// transport reads it (m.ccEffort, via clientForProvider); the
-// transport sends it only for a model that declares the tier.
-func (m *Model) setCommandCodeEffort(effort string) {
-	if !validCommandCodeEffort(effort) {
-		effort = ""
-	}
-	m.ccEffort = effort
-	m.syncCommandCodeRows()
-	saveCommandCodeSettings(m.ccZDR, m.ccEffort)
 }
 
 // setPermissionsMode applies a permissions mode: both registries

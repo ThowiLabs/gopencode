@@ -433,6 +433,9 @@ func (s *server) startDialog() *module.CommandDialog {
 	if st.Message != "" {
 		lines = append(lines, "", st.Message)
 	}
+	lines = append(lines, "",
+		"Preferences: /settings → Advanced → Modules → MCP server.",
+	)
 	copyText := st.TokenURL
 	if st.PublicTokenURL != "" {
 		copyText = st.PublicTokenURL
@@ -459,6 +462,10 @@ func (s *server) status() module.ServerStatus {
 	}
 	clients := len(identities)
 	last := s.lastActivity
+	// IdleAfter is the one config value that can change live
+	// (the settings screen's Idle timeout row); read it under
+	// mu like setIdleAfter writes it.
+	idleAfter := s.cfg.IdleAfter
 	taskIDs := make([]string, 0, len(s.taskOwner))
 	for id := range s.taskOwner {
 		taskIDs = append(taskIDs, id)
@@ -476,7 +483,7 @@ func (s *server) status() module.ServerStatus {
 		}
 	}
 	idle := active == 0 && queued == 0 &&
-		s.cfg.IdleAfter > 0 && time.Since(last) >= s.cfg.IdleAfter
+		idleAfter > 0 && time.Since(last) >= idleAfter
 	s.mu.Lock()
 	publicURL, publicTokenURL := s.publicURLsLocked()
 	message := s.tunnelMessageLocked()
@@ -492,10 +499,29 @@ func (s *server) status() module.ServerStatus {
 		ActiveTasks:    active,
 		QueuedTasks:    queued,
 		Idle:           idle,
-		IdleAfter:      s.cfg.IdleAfter,
+		IdleAfter:      idleAfter,
 		LastActivity:   last,
 		Message:        message,
 	}
+}
+
+// setIdleAfter applies a new idle timeout to the running
+// server: status reads it on every snapshot, so the strip's
+// idle countdown follows at once. Port and tunnel are not
+// live — they apply on restart (settings.go declares it).
+func (s *server) setIdleAfter(d time.Duration) {
+	s.mu.Lock()
+	s.cfg.IdleAfter = d
+	s.mu.Unlock()
+}
+
+// configSnapshot is the config this server run started with
+// (IdleAfter as last set live): the settings screen compares
+// the saved config against it to declare "applies on restart".
+func (s *server) configSnapshot() serverConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg
 }
 
 // touch records an authenticated request and wakes the strip.

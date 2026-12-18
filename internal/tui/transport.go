@@ -20,8 +20,8 @@ func (m *Model) retryBackoffOff() bool {
 
 // clientForProvider builds the chat transport for a turn on this
 // provider. A module provider's transport comes from its module
-// (NewTransport, with the turn's session id and the Command Code
-// options — ZDR and the reasoning effort — when it is one); every
+// (NewTransport, with the turn's session id and the config dir,
+// from which the module reads its own preferences); every
 // other provider speaks the OpenAI-compatible wire, so it gets
 // openai.NewClient. A module provider whose module is missing
 // (unregistered since the entry was built) falls back to the
@@ -35,7 +35,7 @@ func (m *Model) retryBackoffOff() bool {
 func (m *Model) clientForProvider(p *customProvider, sessionID string) module.ChatTransport {
 	if p.ModuleID != "" && m.modules != nil {
 		if mod, ok := m.modules.Provider(p.ModuleID); ok {
-			if tr, err := mod.NewTransport(p.APIKey, module.TransportOpts{SessionID: sessionID, WorkingDir: m.cwd, ZDR: m.ccZDR, ReasoningEffort: m.ccEffort, NoRetryBackoff: m.retryBackoffOff()}); err == nil {
+			if tr, err := mod.NewTransport(p.APIKey, module.TransportOpts{ConfigDir: configDir(), SessionID: sessionID, WorkingDir: m.cwd, NoRetryBackoff: m.retryBackoffOff()}); err == nil {
 				return tr
 			}
 		}

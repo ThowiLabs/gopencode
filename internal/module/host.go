@@ -68,7 +68,9 @@ type CommandResult struct {
 // the TUI to show (the /modules list-dialog pattern, owned by
 // the module): one selectable row per item, Enter copies the
 // row's CopyText or runs its EnterAction through ListModule,
-// x (or Del) runs its DeleteAction, Esc closes. The TUI knows
+// x, Del or ctrl+d runs its DeleteAction, Esc closes — or,
+// when the list was opened from the module's settings screen,
+// Esc returns to that screen refreshed (settings.go). The TUI knows
 // nothing about what the rows mean; the actions are opaque
 // strings the module interprets. EmptyLines is the empty
 // state (no rows): it explains how to create the first item,
@@ -129,11 +131,18 @@ type ListRow struct {
 // module) must refuse these, or it would publish another module's
 // endpoint outside that module's management. It is a snapshot at
 // dispatch time, empty when no other module is listening.
+// ModuleDisabled reports whether the module being dispatched to
+// is disabled: commands and tools are never dispatched to a
+// disabled module, but its settings screen stays editable
+// (settings.go), so a preference edit arrives with this set and
+// an action that needs the module live must refuse instead of
+// starting something the user disabled.
 type StartOptions struct {
 	ConfigDir         string
 	WorkingDir        string
 	AppVersion        string
 	ModuleListenPorts []int
+	ModuleDisabled    bool
 }
 
 // ServerInfo describes a started server: where it listens and the

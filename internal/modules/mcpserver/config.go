@@ -88,3 +88,54 @@ func loadConfig(configDir string) (serverConfig, error) {
 	}
 	return cfg, nil
 }
+
+// saveConfig writes cfg into the mcpServer block of
+// settings.json, preserving every other key in the document
+// and inside the block itself (an old "fullControl", a future
+// key): read the whole document, touch only port/idleSeconds/
+// tunnel, write a temp file, rename. A damaged document is an
+// error, never overwritten — saving over it would silently
+// destroy the user's other settings (the tunnels pattern).
+func saveConfig(configDir string, cfg serverConfig) error {
+	if configDir == "" {
+		return fmt.Errorf("no config directory to save MCP server preferences in")
+	}
+	path := filepath.Join(configDir, "settings.json")
+	doc := map[string]any{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil && len(data) > 0:
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("settings.json is damaged: %w", err)
+		}
+		if doc == nil {
+			doc = map[string]any{}
+		}
+	case err != nil && !os.IsNotExist(err):
+		return fmt.Errorf("reading settings.json: %w", err)
+	}
+	block := map[string]any{}
+	if raw, ok := doc["mcpServer"]; ok {
+		existing, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("settings.json mcpServer is not an object; fix it by hand")
+		}
+		block = existing
+	}
+	block["port"] = cfg.Port
+	block["idleSeconds"] = int(cfg.IdleAfter / time.Second)
+	block["tunnel"] = cfg.Tunnel
+	doc["mcpServer"] = block
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

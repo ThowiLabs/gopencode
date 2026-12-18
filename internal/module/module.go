@@ -49,6 +49,13 @@ type AuthMethod struct {
 // TransportOpts are the per-turn options a module transport is
 // built with.
 type TransportOpts struct {
+	// ConfigDir is ~/.gopencode: a provider module that owns
+	// preferences (SettingsModule) reads its own settings.json
+	// key from there when building a transport, instead of the
+	// TUI passing module-specific values through. "" means the
+	// caller did not provide one (tests): the ZDR and
+	// ReasoningEffort fields below then stand as given.
+	ConfigDir string
 	// SessionID is the session the turn belongs to: transports
 	// that need a per-session id (CommandCode's x-session-id
 	// header) take it from here instead of minting one per

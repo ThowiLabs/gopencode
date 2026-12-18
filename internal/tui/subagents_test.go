@@ -83,7 +83,7 @@ func TestSubagentsAdvancedRow(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	s := advancedSettingsFor(permAsk, defaultMaxSteps, false, false, "")
+	s := advancedSettingsFor(permAsk, defaultMaxSteps, false)
 	var row *setting
 	for i := range s {
 		if s[i].title == "Subagents" {

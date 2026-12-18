@@ -167,14 +167,6 @@ type Model struct {
 	// mode ("ask" default, "full access" = no permission prompts).
 	advancedSettings []setting
 	permMode         string
-	// ccZDR / ccEffort are the Command Code module options
-	// (advanced.go, settings.json "commandcode"): zero data
-	// retention, and the reasoning effort ("" = the gateway's
-	// default). The transport reads them per turn through
-	// clientForProvider. ccZDR is also on when CMD_ZDR=1 is in
-	// the environment at startup, like the CLI.
-	ccZDR    bool
-	ccEffort string
 	// subagentsEnabled is the settings.json "subagents" switch
 	// (advanced.go, prefs.go): with it off the task tool is not
 	// declared to the model and handleTask refuses direct calls.
@@ -214,6 +206,13 @@ type Model struct {
 	// moduleList is the open module list dialog's state (the
 	// /tunnels list), or nil.
 	moduleList *moduleListDialogState
+	// moduleSettings is the open module preferences screen's
+	// state (module_settings.go: /settings -> Advanced ->
+	// Modules -> <module>), or nil. It survives while a
+	// sub-dialog opened from that screen (text prompt, sub-list,
+	// connection dialog, usage/status) is showing, so Esc
+	// returns to the screen instead of closing everything.
+	moduleSettings *moduleSettingsState
 	// serverStatuses is each running server module's last
 	// reported status, for the status strip row. A stopped
 	// server has no entry. serverTickArmed/Gen keep exactly
@@ -560,20 +559,14 @@ func New(cwd string) Model {
 	// working directory: commands/*.toml from the project, the
 	// global config and the Claude Code plugins.
 	refreshPluginCommands(cwd)
-	// Command Code options (advanced.go): the ZDR setting, or
-	// CMD_ZDR=1 in the environment at startup, like the CLI —
-	// only "1" turns it on.
-	m.ccZDR, m.ccEffort = loadCommandCodeSettings()
-	if os.Getenv("CMD_ZDR") == "1" {
-		m.ccZDR = true
-	}
 	// The advanced registry mirrors the loaded permissions mode
-	// and the configured max steps, the subagents switch, plus
-	// the Command Code options (the ZDR setting, or CMD_ZDR=1 in
-	// the environment at startup, like the CLI).
+	// and the configured max steps and the subagents switch.
+	// Module preferences are not loaded here: each module reads
+	// its own settings.json key when its screen opens and when
+	// it builds a transport (module_settings.go).
 	m.subagentsEnabled = loadSubagentsEnabled()
 	setSubagentsDisabled(!m.subagentsEnabled)
-	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps(), m.subagentsEnabled, m.ccZDR, m.ccEffort)
+	m.advancedSettings = advancedSettingsFor(m.permMode, loadMaxSteps(), m.subagentsEnabled)
 	// The compiled-in modules (modules.go): registered first,
 	// so their providers are in place before the saved
 	// favorites/selection are pruned and the startup model is
@@ -1372,6 +1365,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.dialog.kind == dialogModuleList {
 				return m, m.handleModuleListDialogKey(msg)
 			}
+			// The module-settings text prompt
+			// (module_settings.go): typing edits, Enter
+			// submits to the module, Esc returns to the
+			// module's preferences screen.
+			if m.dialog.kind == dialogModuleSettingPrompt {
+				return m, m.handleModuleSettingPromptKey(msg)
+			}
 			// The export options dialog: arrows move the focus,
 			// ←/→/space toggle the focused option, c copies the
 			// export, Enter saves it to a file, Esc closes.
@@ -1495,13 +1495,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// session.
 			switch msg.String() {
 			case "esc":
-				// Esc on the advanced screen goes back to the
-				// base /settings dialog it came from; Esc in
-				// the rewind action menu goes back to the
-				// checkpoint list; Esc anywhere else closes
+				// Esc chains back through settings: a module
+				// preferences screen to Advanced, Advanced to
+				// the base /settings dialog it came from
+				// (selection kept at each step,
+				// module_settings.go); a usage view opened
+				// from a module screen back to that screen;
+				// the rewind action menu back to the
+				// checkpoint list; anywhere else Esc closes
 				// the dialog.
+				if m.dialog.kind == dialogModuleSettings {
+					m.escFromModuleSettings()
+					return m, nil
+				}
+				if m.dialog.kind == dialogModuleUsage && m.moduleSettings != nil && m.moduleSettings.subReturn {
+					m.backToModuleSettings()
+					return m, nil
+				}
 				if m.dialog.kind == dialogAdvancedSettings {
-					m.openDialog(dialogSettings)
+					m.syncSettingsPermissionsRow()
+					// Back to the base with the selection on
+					// the row that opened Advanced and a
+					// fresh filter, so typing filters from
+					// scratch instead of appending to the
+					// filter that found the row.
+					m.dialog = Dialog{kind: dialogSettings}
+					for i, row := range m.dialogRows() {
+						if row.label == "Advanced settings" {
+							m.dialog.sel = i
+							break
+						}
+					}
 					return m, nil
 				}
 				if m.dialog.kind == dialogRewindActions {
@@ -1513,6 +1537,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				if m.dialog.kind == dialogHelp {
 					m.closeDialog()
+					return m, nil
+				}
+				if m.dialog.kind == dialogModuleUsage && m.moduleSettings != nil && m.moduleSettings.subReturn {
+					m.backToModuleSettings()
 					return m, nil
 				}
 				if cmd := m.runDialogAction(); cmd != nil {
@@ -1543,12 +1571,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "ctrl+t":
-				// The /modules list (modules.go): toggle the
+				// The /modules list (modules.go) and the
+				// Advanced Modules section: toggle the
 				// selected module, provider or server. The
 				// dialog stays open so the state flip is
 				// visible; disabling a server stops it.
-				if m.dialog.kind == dialogModules && m.modules != nil {
-					if id := m.selectedModuleID(); id != "" {
+				if m.modules != nil {
+					id := ""
+					if m.dialog.kind == dialogModules {
+						id = m.selectedModuleID()
+					} else if m.dialog.kind == dialogAdvancedSettings {
+						id = m.selectedAdvancedModuleID()
+					}
+					if id != "" {
 						if _, ok := m.modules.Module(id); ok {
 							m.setModuleDisabled(id, !m.isModuleDisabled(id))
 							return m, m.takePendingModuleCmd()

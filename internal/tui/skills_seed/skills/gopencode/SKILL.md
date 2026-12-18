@@ -86,7 +86,12 @@ Todo en `~/.gopencode/settings.json`. Las claves que existen:
 - `modules.disabled`: `{"modules": {"disabled": ["commandcode"]}}`.
   Un módulo listado ahí no se registra al arrancar: su proveedor no
   aparece en `/models` ni en `/login`, sin recompilar. Se gestiona
-  en `/modules` (o editando `settings.json`).
+  en `/modules`, en la fila Enabled de su pantalla de preferencias
+  (`/settings` → Advanced → Modules → el módulo) o editando
+  `settings.json`. Esa sección Modules lista cada módulo compilado
+  y Enter abre su pantalla: Enabled/Version del host más las filas
+  que el módulo declara; desactivado sigue visible, apagado y
+  editable, y borrar el módulo del binario borra su sección.
 - `skillsSeeded`: `{"version": N, "installed": ["gopencode",
   "ponytail", …]}`. Registro de la instalación inicial de skills;
   no lo edites a mano.
@@ -96,7 +101,15 @@ Todo en `~/.gopencode/settings.json`. Las claves que existen:
   módulo CommandCode: retención cero de datos y esfuerzo de
   razonamiento (`low`, `medium`, `high`, `xhigh`, `max`; vacío es
   el valor por defecto del gateway). Solo se guardan los valores no
-  por defecto.
+  por defecto. Se editan en `/settings` → Advanced → Modules →
+  Command Code (ya no son filas fijas de Advanced); el módulo las
+  lee él mismo al construir cada transporte, y `CMD_ZDR=1` en el
+  entorno fuerza la retención cero.
+- `mcpServer`: `{"port": 8765, "idleSeconds": 60, "tunnel": true}`.
+  Opciones del módulo servidor MCP, editables en `/settings` →
+  Advanced → Modules → MCP server (estado, Connection URL, túnel
+  público, puerto, idle timeout, Restart/Stop). Puerto y túnel
+  aplican al reiniciar el servidor; el idle timeout, al instante.
 
 ## Modelos y proveedores
 

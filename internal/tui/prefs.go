@@ -396,19 +396,31 @@ func loadDisabledModules() []string {
 	return ids
 }
 
-// saveDisabledModules persists the disabled-module ids. An empty
-// list removes the "modules" section instead of leaving an empty
-// object behind.
+// saveDisabledModules persists the disabled-module ids,
+// preserving sibling keys inside the "modules" object (it used
+// to replace the object whole, which would have eaten any
+// other key sharing the section). An empty list removes the
+// "disabled" key, and the section itself when nothing else
+// lives in it.
 func saveDisabledModules(ids []string) {
 	doc := loadAdvancedSettingsDoc()
+	section, _ := doc["modules"].(map[string]any)
+	if section == nil {
+		section = map[string]any{}
+	}
 	if len(ids) == 0 {
-		delete(doc, "modules")
+		delete(section, "disabled")
 	} else {
 		raw := make([]any, 0, len(ids))
 		for _, id := range ids {
 			raw = append(raw, id)
 		}
-		doc["modules"] = map[string]any{"disabled": raw}
+		section["disabled"] = raw
+	}
+	if len(section) == 0 {
+		delete(doc, "modules")
+	} else {
+		doc["modules"] = section
 	}
 	saveAdvancedSettingsDoc(doc)
 }
@@ -464,73 +476,6 @@ func loadMaxSteps() int {
 func saveMaxSteps(n int) {
 	doc := loadAdvancedSettingsDoc()
 	doc["maxSteps"] = clampMaxSteps(n)
-	saveAdvancedSettingsDoc(doc)
-}
-
-// --- Command Code settings (settings.json "commandcode") ------------
-//
-// Module-specific options for the Command Code provider module
-// (phase 4): zero data retention and the reasoning effort. They
-// live in a nested object, {"commandcode": {"zdr": true,
-// "effort": "high"}}, like "modules.disabled" — so future module
-// settings share the same shape. Only non-default values are
-// saved; when both are default the section is removed.
-
-// commandCodeEfforts are the valid reasoning-effort values
-// ("" = default: the gateway's own choice).
-var commandCodeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
-
-// validCommandCodeEffort reports whether the value is a tier the
-// gateway accepts (or "" for the default).
-func validCommandCodeEffort(effort string) bool {
-	if effort == "" {
-		return true
-	}
-	for _, e := range commandCodeEfforts {
-		if e == effort {
-			return true
-		}
-	}
-	return false
-}
-
-// loadCommandCodeSettings reads the Command Code options
-// (false/"" when unset or invalid).
-func loadCommandCodeSettings() (zdr bool, effort string) {
-	doc := loadAdvancedSettingsDoc()
-	mods, ok := doc["commandcode"].(map[string]any)
-	if !ok {
-		return false, ""
-	}
-	if v, ok := mods["zdr"].(bool); ok {
-		zdr = v
-	}
-	if v, ok := mods["effort"].(string); ok && validCommandCodeEffort(v) {
-		effort = v
-	}
-	return zdr, effort
-}
-
-// saveCommandCodeSettings persists the Command Code options. A
-// default pair removes the section instead of leaving an empty
-// object behind.
-func saveCommandCodeSettings(zdr bool, effort string) {
-	if !validCommandCodeEffort(effort) {
-		effort = ""
-	}
-	doc := loadAdvancedSettingsDoc()
-	if !zdr && effort == "" {
-		delete(doc, "commandcode")
-	} else {
-		section := map[string]any{}
-		if zdr {
-			section["zdr"] = true
-		}
-		if effort != "" {
-			section["effort"] = effort
-		}
-		doc["commandcode"] = section
-	}
 	saveAdvancedSettingsDoc(doc)
 }
 

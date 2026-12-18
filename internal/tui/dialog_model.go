@@ -74,6 +74,10 @@ func (m *Model) closeDialog() {
 	// never stops a server the command started.
 	m.moduleDialog = nil
 	m.moduleList = nil
+	// The module preferences screen dies with a full close too
+	// (Esc back through the chain clears it step by step
+	// instead — module_settings.go).
+	m.moduleSettings = nil
 	// A pending rewind confirmation is dropped with the dialog:
 	// a stale plan must never be confirmed later.
 	m.rewindSelected = ""
@@ -262,18 +266,22 @@ func (m *Model) currentDialog() *listDialog {
 		// The gopencode-only extended settings screen
 		// (advanced.go): same style as the base settings dialog
 		// — sections, cycling values, description of the
-		// selected row — over the advanced registry.
-		def := settingsDef(m.advancedSettings, m.dialog.filter)
+		// selected row — over the advanced registry, with the
+		// Modules section appended at the end
+		// (module_settings.go). The base /settings screen is
+		// not touched.
+		def := m.advancedDef()
 		d := &listDialog{
 			title: "Search advanced settings", headerRight: "esc", indent: 4,
 			list:          flattenList(def),
 			maxVisible:    10,
 			selValueWhite: true,
 		}
-		if s := m.selectedAdvancedSetting(); s != nil {
-			d.desc = s.desc
-		}
+		d.desc = m.advancedRowDescription()
 		return d
+	case dialogModuleSettings:
+		// A module's preferences screen (module_settings.go).
+		return m.moduleSettingsDialog()
 	case dialogSessions:
 		// ocd's session list (ctrl+x l): ocd's Large dialog (88
 		// wide), title "Search sessions in <project>", no search
@@ -609,6 +617,15 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
+	if m.dialog.kind == dialogModuleSettingPrompt {
+		// The module-settings text prompt, like rename.
+		rows := m.moduleSettingPromptRows()
+		sel := make([]int, len(rows))
+		for i := range sel {
+			sel[i] = -1
+		}
+		return rows, sel
+	}
 	d := m.currentDialog()
 	if d == nil {
 		return nil, nil
@@ -618,8 +635,9 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		// settingsDef already filtered; rebuild the flat list.
 		d.list = flattenList(settingsDef(m.settings, m.dialog.filter))
 	} else if m.dialog.kind == dialogAdvancedSettings {
-		// Same rebuild over the advanced registry.
-		d.list = flattenList(settingsDef(m.advancedSettings, m.dialog.filter))
+		// Same rebuild over the advanced registry plus the
+		// Modules section (advancedDef already filtered).
+		d.list = flattenList(m.advancedDef())
 	} else if !d.preFiltered {
 		// Filter the flat list by the dialog filter.
 		q := strings.ToLower(m.dialog.filter)
@@ -672,6 +690,10 @@ func (m *Model) runDialogAction() tea.Cmd {
 		// A click on a module list row is its Enter
 		// (copy/raise); the dialog stays open.
 		return m.moduleListEnter()
+	}
+	if m.dialog.kind == dialogModuleSettings {
+		// A click on a module preferences row is its Enter.
+		return m.moduleSettingEnter()
 	}
 	rows := m.dialogRows()
 	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
@@ -873,6 +895,11 @@ func (m *Model) runAction(action string) tea.Cmd {
 	case strings.HasPrefix(action, "theme:"):
 		m.theme = strings.TrimPrefix(action, "theme:")
 		m.closeDialog()
+	case strings.HasPrefix(action, "module-settings:"):
+		// The Advanced screen's Modules section
+		// (module_settings.go): Enter opens the module's
+		// preferences screen.
+		m.openModuleSettings(strings.TrimPrefix(action, "module-settings:"))
 	case action == "setting":
 		// The advanced screen cycles its own registry: the
 		// Permissions mode row applies and persists the mode
@@ -894,23 +921,14 @@ func (m *Model) runAction(action string) tea.Cmd {
 				if s.title == "Subagents" {
 					m.setSubagentsEnabled(s.values[s.idx] == "on")
 				}
-				if s.title == "Command Code zero data retention" {
-					m.setCommandCodeZDR(s.values[s.idx] == "on")
-				}
-				if s.title == "Command Code reasoning effort" {
-					effort := s.values[s.idx]
-					if effort == "default" {
-						effort = ""
-					}
-					m.setCommandCodeEffort(effort)
-				}
 			}
 			return nil
 		}
 		if s := m.selectedSetting(); s != nil {
 			if s.title == "Advanced settings" {
 				// The base dialog's entry point to the extended
-				// screen (advanced.go).
+				// screen (advanced.go). Esc back lands on
+				// this row again (model.go).
 				m.openDialog(dialogAdvancedSettings)
 				return nil
 			}
@@ -1380,6 +1398,23 @@ func (m *Model) moduleAuthRenderRows() []string {
 // shows in muted grey with no cursor block (ocd's /btw capture
 // shows no reversed cell there).
 func (m *Model) promptDialogRows(title, placeholder, value string, cursor int) []string {
+	return m.promptDialogRowsExtra(title, placeholder, value, cursor, nil)
+}
+
+// promptExtraLine is one line under a prompt's input (the
+// module-settings prompt's armed-confirmation note or
+// validation error): note lines render in the warning colour,
+// error lines in the error colour (the custom-provider form's
+// error pattern).
+type promptExtraLine struct {
+	text string
+	note bool
+}
+
+// promptDialogRowsExtra is promptDialogRows with extra lines
+// between the input and the Submit button. With no extra lines
+// the rows are exactly promptDialogRows'.
+func (m *Model) promptDialogRowsExtra(title, placeholder, value string, cursor int, extra []promptExtraLine) []string {
 	d := &listDialog{title: title, titleWhite: true, headerRight: "esc", indent: 3, width: dialogWidth}
 	var rows []string
 	rows = append(rows, d.blankRow())
@@ -1435,6 +1470,17 @@ func (m *Model) promptDialogRows(title, placeholder, value string, cursor int) [
 	}
 	rows = append(rows, b.String())
 	rows = append(rows, d.blankRow())
+	for _, line := range extra {
+		fg := errorFG
+		if line.note {
+			fg = warningFG
+		}
+		text := truncateWidth(line.text, d.w()-6)
+		rows = append(rows, dialogSpaces(3)+lipgloss.NewStyle().Foreground(fg).Background(dialogBG).Render(text)+dialogSpaces(d.w()-3-len([]rune(text))))
+	}
+	if len(extra) > 0 {
+		rows = append(rows, d.blankRow())
+	}
 	// Submit button: " Submit " (8 cells), white on #23344B,
 	// ending 3 cells from the right edge.
 	btn := lipgloss.NewStyle().Foreground(fgBase).Background(selectedBG).Render(" Submit ")

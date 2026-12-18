@@ -236,7 +236,22 @@ Muse, Claude Code) le encarguen tareas:
   tarea ni petición tras el cual la fila de estado pasa a idle
   estática; el servidor sigue escuchando hasta `/stop-mcp`.
   `"tunnel": false` desactiva el túnel público (solo
-  loopback). Una clave vieja `"fullControl"` se ignora.
+  loopback). Una clave vieja `"fullControl"` se ignora. Todo
+  eso se edita sin tocar JSON en `/settings` → Advanced →
+  Modules → MCP server: estado en vivo, Connection URL
+  (arranca el servidor si está parado y abre el diálogo con la
+  URL), túnel público on/off, puerto (validado en el prompt),
+  idle timeout y Restart/Stop mientras corre. Puerto y túnel
+  aplican al reiniciar el servidor (las filas lo dicen
+  "applies on restart" mientras corre con valores guardados
+  distintos); el idle timeout aplica al instante. La sección
+  Modules de Advanced lista cada módulo compilado y Enter abre
+  su pantalla de preferencias (Enabled/Version del host más
+  las filas que el módulo declara); un módulo desactivado
+  sigue visible, apagado y editable, y borrar un módulo del
+  binario borra su sección. Las preferencias de Command Code
+  (retención cero de datos, esfuerzo de razonamiento) viven
+  igual en su pantalla, ya no como filas fijas de Advanced.
 - El token vive en `~/.gopencode/mcpserver.json` (0600). Ese
   archivo nunca se pega para depurar; `settings.json` sí.
 - La tira de estado muestra el servidor mientras corre. La

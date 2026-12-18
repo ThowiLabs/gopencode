@@ -1,0 +1,672 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
+)
+
+// Module preferences in settings (/settings -> Advanced ->
+// Modules -> <module>), through the generic SettingsModule seam
+// (internal/module/settings.go). The base /settings screen is
+// the 1:1 ocd copy and is not touched: the Modules section
+// lives at the end of the Advanced screen, the gopencode-only
+// space, one row per registered module. Enter opens the
+// module's preferences screen (dialogModuleSettings): host rows
+// first (Enabled, Version — the same for every module), then
+// the rows the module declares, then the Usage/Status view
+// actions /modules used to own. The TUI renders the six row
+// kinds generically and dispatches edits back; rows, ids and
+// values are opaque strings, so deleting a module deletes its
+// section with it and this file never imports one. A disabled
+// module's screen stays visible, muted and editable.
+//
+// Navigation is a chain, selection kept at every step: Esc
+// from a sub-dialog opened from the module screen (text
+// prompt, sub-list, connection dialog, usage/status) returns
+// to the module screen refreshed; Esc there returns to
+// Advanced where the module row was; Esc there returns to the
+// base /settings where Advanced was opened from.
+
+// dialogModuleSettings is a module's preferences screen (a
+// gopencode-only kind above 100, like the module list).
+const dialogModuleSettings dialogKind = 105
+
+// dialogModuleSettingPrompt is the generic one-line text
+// prompt a module setting opens (the rename prompt, generic):
+// title, prefilled value, optional error/note lines.
+const dialogModuleSettingPrompt dialogKind = 106
+
+// moduleSettingsState is the open module preferences screen:
+// which module, its last declared section, and where Esc goes
+// back to. prompt is set while the text prompt is open;
+// subReturn marks that the dialog currently showing (prompt,
+// sub-list, command dialog, usage/status) was opened from
+// this screen, so closing it returns here instead of closing
+// everything.
+type moduleSettingsState struct {
+	moduleID string
+	section  module.SettingsSection
+	// sel/filter are the module screen's own selection, kept
+	// while a sub-dialog is open over it.
+	sel    int
+	filter string
+	// advancedSel/advancedFilter are the Advanced screen's
+	// selection when the module row was entered.
+	advancedSel    int
+	advancedFilter string
+	subReturn      bool
+	prompt         *module.TextPrompt
+	promptValue    string
+	promptCursor   int
+}
+
+// composedSettingRow is one row of the module screen: a
+// module-declared row (host == "") or a host-synthesized one
+// (host names it: "enabled", "version", "usage", "status").
+type composedSettingRow struct {
+	row  module.SettingRow
+	host string
+}
+
+// advancedDef is the Advanced screen's dialog definition: the
+// advanced registry rows, then the Modules section — one row
+// per registered module in registration order, name as label,
+// "v<version> · enabled|disabled" as detail (+ the live
+// running/idle/stopped state for a server module, like
+// /modules). A disabled module's row is muted but still
+// enters: configuring before enabling is legitimate.
+func (m *Model) advancedDef() []dialogSection {
+	def := settingsDef(m.advancedSettings, m.dialog.filter)
+	if m.modules == nil {
+		return def
+	}
+	q := strings.ToLower(m.dialog.filter)
+	var rows []dialogRow
+	for _, mod := range m.modules.All() {
+		if q != "" && !strings.Contains(strings.ToLower(mod.Name()), q) {
+			continue
+		}
+		state := "enabled"
+		if m.isModuleDisabled(mod.ID()) {
+			state = "disabled"
+		}
+		detail := "v" + mod.Version() + " · " + state
+		if sm, ok := mod.(module.ServerModule); ok {
+			st := m.effectiveServerStatus(sm.Status())
+			switch {
+			case !st.Running:
+				detail += " · stopped"
+			case st.Idle:
+				detail += " · idle"
+			default:
+				detail += " · running"
+			}
+		}
+		rows = append(rows, dialogRow{
+			label:  mod.Name(),
+			detail: detail,
+			muted:  m.isModuleDisabled(mod.ID()),
+			action: "module-settings:" + mod.ID(),
+		})
+	}
+	if len(rows) > 0 {
+		def = append(def, dialogSection{header: "Modules", rows: rows})
+	}
+	return def
+}
+
+// advancedVisibleRows is the Advanced screen's selectable
+// rows in order, built from advancedDef directly — never
+// through dialogRows/currentDialog, whose description lookup
+// calls back here.
+func (m *Model) advancedVisibleRows() []dialogRow {
+	var rows []dialogRow
+	for _, section := range m.advancedDef() {
+		rows = append(rows, section.rows...)
+	}
+	return rows
+}
+
+// selectedAdvancedModuleID is the module id of the selected
+// Advanced row when it is a Modules row, else "".
+func (m *Model) selectedAdvancedModuleID() string {
+	if m.dialog.kind != dialogAdvancedSettings {
+		return ""
+	}
+	rows := m.advancedVisibleRows()
+	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
+		return ""
+	}
+	if !strings.HasPrefix(rows[m.dialog.sel].action, "module-settings:") {
+		return ""
+	}
+	return strings.TrimPrefix(rows[m.dialog.sel].action, "module-settings:")
+}
+
+// advancedRowDescription is the description line for the
+// selected Advanced row: a registry row's own description, or
+// a Modules row's.
+func (m *Model) advancedRowDescription() string {
+	if id := m.selectedAdvancedModuleID(); id != "" {
+		if m.modules != nil {
+			if mod, ok := m.modules.Module(id); ok {
+				if m.isModuleDisabled(id) {
+					return mod.Name() + " preferences (module disabled — still editable)"
+				}
+				return mod.Name() + " preferences"
+			}
+		}
+		return ""
+	}
+	if s := m.selectedAdvancedSetting(); s != nil {
+		return s.desc
+	}
+	return ""
+}
+
+// openModuleSettings opens a module's preferences screen from
+// the Advanced Modules section, remembering the Advanced
+// selection for the Esc chain back.
+func (m *Model) openModuleSettings(id string) {
+	if m.modules == nil {
+		return
+	}
+	mod, ok := m.modules.Module(id)
+	if !ok {
+		return
+	}
+	state := &moduleSettingsState{
+		moduleID:       id,
+		section:        module.SettingsSection{Title: mod.Name()},
+		advancedSel:    m.dialog.sel,
+		advancedFilter: m.dialog.filter,
+	}
+	m.moduleSettings = state
+	m.refreshModuleSettingsSection()
+	m.dialog = Dialog{kind: dialogModuleSettings, sel: 0}
+}
+
+// refreshModuleSettingsSection re-asks the module for its rows
+// (the module is the only source of truth for its values). A
+// module without SettingsModule keeps the empty section — host
+// rows only. A Settings error shows as the section note over
+// the host rows instead of hiding the screen.
+func (m *Model) refreshModuleSettingsSection() {
+	state := m.moduleSettings
+	if state == nil || m.modules == nil {
+		return
+	}
+	mod, ok := m.modules.Module(state.moduleID)
+	if !ok {
+		return
+	}
+	sm, ok := mod.(module.SettingsModule)
+	if !ok {
+		state.section = module.SettingsSection{Title: mod.Name()}
+		return
+	}
+	host := m.taskHost().(moduleTaskHost)
+	section, err := sm.Settings(host.startOptions(mod.ID()))
+	if err != nil {
+		state.section = module.SettingsSection{
+			Title: mod.Name(),
+			Note:  "Could not read preferences: " + err.Error(),
+		}
+		return
+	}
+	if section.Title == "" {
+		section.Title = mod.Name()
+	}
+	state.section = section
+}
+
+// composedModuleSettingRows is the module screen's full row
+// list: host rows (Enabled, Version), the module's declared
+// rows, then the Usage/Status view actions when they apply.
+// While the module is disabled its declared rows (and Version)
+// render muted; Enabled stays normal — it is the way back —
+// and every row stays editable.
+func (m *Model) composedModuleSettingRows() []composedSettingRow {
+	state := m.moduleSettings
+	if state == nil || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Module(state.moduleID)
+	if !ok {
+		return nil
+	}
+	disabled := m.isModuleDisabled(mod.ID())
+	enabledValue := "on"
+	if disabled {
+		enabledValue = "off"
+	}
+	rows := []composedSettingRow{
+		{host: "enabled", row: module.SettingRow{
+			ID: "host:enabled", Label: "Enabled", Kind: module.SettingToggle,
+			Value:       enabledValue,
+			Description: "Off removes its commands, provider and tools at once and stops a running server, cancelling its tasks. Preferences stay editable while disabled.",
+		}},
+		{host: "version", row: module.SettingRow{
+			ID: "host:version", Label: "Version", Kind: module.SettingInfo,
+			Detail:      "v" + mod.Version() + " · compiled",
+			Description: "The module is compiled into this binary. Removing it is deleting its package and its Register line, then rebuilding.",
+			Muted:       disabled,
+		}},
+	}
+	for _, r := range state.section.Rows {
+		if disabled {
+			r.Muted = true
+		}
+		rows = append(rows, composedSettingRow{row: r})
+	}
+	if _, ok := mod.(module.ProviderModule); ok {
+		if _, ok := mod.(module.UsageFetcher); ok {
+			rows = append(rows, composedSettingRow{host: "usage", row: module.SettingRow{
+				ID: "host:usage", Label: "Usage", Kind: module.SettingAction,
+				Description: "Plan, credit balances and usage windows for this provider.",
+				Muted:       disabled,
+			}})
+		}
+	}
+	if sm, ok := mod.(module.ServerModule); ok {
+		detail := "stopped"
+		if st := m.effectiveServerStatus(sm.Status()); st.Running {
+			detail = "running · " + st.Address
+		}
+		rows = append(rows, composedSettingRow{host: "status", row: module.SettingRow{
+			ID: "host:status", Label: "Status", Kind: module.SettingAction,
+			Detail:      detail,
+			Description: "The server's state, address, clients and tasks, with the token URL copyable while running.",
+			Muted:       disabled,
+		}})
+	}
+	return rows
+}
+
+// visibleModuleSettingRows is the composed rows under the
+// dialog filter (type-to-filter by label, like settings).
+func (m *Model) visibleModuleSettingRows() []composedSettingRow {
+	rows := m.composedModuleSettingRows()
+	q := strings.ToLower(m.dialog.filter)
+	if q == "" {
+		return rows
+	}
+	var out []composedSettingRow
+	for _, r := range rows {
+		if strings.Contains(strings.ToLower(r.row.Label), q) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// selectedModuleSettingRow is the row under the selection.
+func (m *Model) selectedModuleSettingRow() *composedSettingRow {
+	rows := m.visibleModuleSettingRows()
+	if m.dialog.sel < 0 || m.dialog.sel >= len(rows) {
+		return nil
+	}
+	return &rows[m.dialog.sel]
+}
+
+// moduleSettingsDialog builds the module preferences screen:
+// the settings renderer (sections, detail right, description
+// below, type-to-filter, mouse) over the composed rows, the
+// section note as subtitle, and a footer naming the selected
+// row's Enter verb.
+func (m *Model) moduleSettingsDialog() *listDialog {
+	state := m.moduleSettings
+	if state == nil {
+		return &listDialog{title: "Module", headerRight: "esc", indent: 4, empty: "Nothing to show"}
+	}
+	var sections []dialogSection
+	for _, cr := range m.composedModuleSettingRows() {
+		r := cr.row
+		detail := r.Detail
+		if detail == "" {
+			detail = r.Value
+		}
+		detail = truncateWidth(detail, dialogWidth-14)
+		label := truncateWidth(r.Label, dialogWidth-9-len([]rune(detail)))
+		row := dialogRow{
+			label:  label,
+			detail: detail,
+			danger: r.Danger,
+			muted:  r.Muted,
+			action: "module-setting",
+		}
+		if len(sections) == 0 || sections[len(sections)-1].header != r.Section {
+			sections = append(sections, dialogSection{header: r.Section})
+		}
+		sections[len(sections)-1].rows = append(sections[len(sections)-1].rows, row)
+	}
+	d := &listDialog{
+		title:         state.section.Title,
+		titleWhite:    true,
+		headerRight:   "esc",
+		indent:        4,
+		subtitle:      truncateWidth(state.section.Note, dialogWidth-8),
+		list:          flattenList(sections),
+		maxVisible:    10,
+		selValueWhite: true,
+	}
+	if sel := m.selectedModuleSettingRow(); sel != nil {
+		if desc := strings.TrimSpace(sel.row.Description); desc != "" {
+			d.descLines = wrapText(desc, dialogWidth-8)
+			if len(d.descLines) > 3 {
+				d.descLines = d.descLines[:3]
+			}
+		}
+		verb := ""
+		switch sel.row.Kind {
+		case module.SettingToggle, module.SettingChoice:
+			verb = "change"
+		case module.SettingText:
+			verb = "edit"
+		case module.SettingList:
+			verb = "open"
+		case module.SettingAction:
+			verb = "run"
+		}
+		if verb != "" {
+			d.footer = &dialogFooter{
+				left: []footerPart{{text: verb}, {text: " enter", muted: true}},
+			}
+			d.footerTrail = true
+		}
+	}
+	return d
+}
+
+// rememberModuleSettingsSelection snapshots the module
+// screen's selection before a sub-dialog opens over it.
+func (m *Model) rememberModuleSettingsSelection() {
+	if m.moduleSettings != nil && m.dialog.kind == dialogModuleSettings {
+		m.moduleSettings.sel = m.dialog.sel
+		m.moduleSettings.filter = m.dialog.filter
+	}
+}
+
+// backToModuleSettings returns from a sub-dialog (or the
+// prompt) to the module screen, section refreshed and
+// selection kept.
+func (m *Model) backToModuleSettings() {
+	state := m.moduleSettings
+	if state == nil {
+		m.closeDialog()
+		return
+	}
+	state.subReturn = false
+	state.prompt = nil
+	m.moduleList = nil
+	m.moduleDialog = nil
+	m.moduleUsage = nil
+	m.refreshModuleSettingsSection()
+	m.dialog = Dialog{kind: dialogModuleSettings, sel: state.sel, filter: state.filter}
+	m.clampModuleSettingsSelection()
+}
+
+// clampModuleSettingsSelection keeps the selection inside the
+// visible rows after a refresh shrank the list (Stop removes
+// the Restart/Stop rows under the cursor).
+func (m *Model) clampModuleSettingsSelection() {
+	if m.dialog.kind != dialogModuleSettings {
+		return
+	}
+	if n := len(m.visibleModuleSettingRows()); n == 0 {
+		m.dialog.sel = 0
+	} else if m.dialog.sel >= n {
+		m.dialog.sel = n - 1
+	}
+	if m.dialog.sel < 0 {
+		m.dialog.sel = 0
+	}
+}
+
+// escFromModuleSettings is Esc on the module screen: back to
+// Advanced with the selection where the module row was.
+func (m *Model) escFromModuleSettings() {
+	state := m.moduleSettings
+	m.moduleSettings = nil
+	if state == nil {
+		m.openDialog(dialogAdvancedSettings)
+		return
+	}
+	m.dialog = Dialog{kind: dialogAdvancedSettings, sel: state.advancedSel, filter: state.advancedFilter}
+}
+
+// moduleSettingEnter is Enter (or a click) on the module
+// screen: host rows run host actions, declared rows dispatch
+// by kind — toggle flips, choice cycles, text opens the
+// generic prompt prefilled, action/list dispatch to the
+// module, info does nothing.
+func (m *Model) moduleSettingEnter() tea.Cmd {
+	sel := m.selectedModuleSettingRow()
+	if sel == nil || m.moduleSettings == nil {
+		return nil
+	}
+	id := m.moduleSettings.moduleID
+	switch sel.host {
+	case "enabled":
+		// The same setModuleDisabled as /modules: disabling a
+		// server stops it and cancels its tasks, and the
+		// choice persists in modules.disabled.
+		m.setModuleDisabled(id, sel.row.Value == "on")
+		m.refreshModuleSettingsSection()
+		m.clampModuleSettingsSelection()
+		return m.takePendingModuleCmd()
+	case "version":
+		return nil
+	case "usage":
+		m.rememberModuleSettingsSelection()
+		m.moduleSettings.subReturn = true
+		return m.runAction("module-usage:" + id)
+	case "status":
+		m.rememberModuleSettingsSelection()
+		m.moduleSettings.subReturn = true
+		m.openModuleStatusDialog(id)
+		return nil
+	}
+	switch sel.row.Kind {
+	case module.SettingInfo:
+		return nil
+	case module.SettingToggle:
+		next := "on"
+		if sel.row.Value == "on" {
+			next = "off"
+		}
+		return m.dispatchModuleSetting(sel.row.ID, next)
+	case module.SettingChoice:
+		if len(sel.row.Values) == 0 {
+			return nil
+		}
+		next := sel.row.Values[0]
+		for i, v := range sel.row.Values {
+			if v == sel.row.Value {
+				next = sel.row.Values[(i+1)%len(sel.row.Values)]
+				break
+			}
+		}
+		return m.dispatchModuleSetting(sel.row.ID, next)
+	case module.SettingText:
+		m.openModuleSettingPrompt(&module.TextPrompt{
+			Title:   sel.row.Label,
+			Initial: sel.row.Value,
+			RowID:   sel.row.ID,
+		})
+		return nil
+	default: // action, list, and anything unknown: dispatch
+		return m.dispatchModuleSetting(sel.row.ID, "")
+	}
+}
+
+// dispatchModuleSetting sends one edit/action to the module
+// and applies the result. It runs on the update loop, like a
+// module command. A disabled module still receives preference
+// edits (its screen stays editable); StartOptions carries
+// ModuleDisabled so an action that needs the module live can
+// refuse clearly.
+func (m *Model) dispatchModuleSetting(rowID, value string) tea.Cmd {
+	state := m.moduleSettings
+	if state == nil || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Module(state.moduleID)
+	if !ok {
+		return nil
+	}
+	sm, ok := mod.(module.SettingsModule)
+	if !ok {
+		return nil
+	}
+	m.rememberModuleSettingsSelection()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	host := m.taskHost().(moduleTaskHost)
+	result, err := sm.SettingAction(ctx, host, host.startOptions(mod.ID()), rowID, value)
+	if err != nil {
+		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
+		m.resize()
+		if m.dialog.kind == dialogModuleSettingPrompt && state.prompt != nil {
+			// A failed submit keeps the prompt open with the
+			// error, like a validation failure.
+			state.prompt.Error = err.Error()
+			return nil
+		}
+		m.refreshModuleSettingsSection()
+		if m.dialog.kind == dialogModuleSettings {
+			m.clampModuleSettingsSelection()
+		}
+		return nil
+	}
+	return m.applyModuleSettingsResult(result)
+}
+
+// applyModuleSettingsResult folds one edit's result into the
+// TUI: message to the transcript, status/strip to the strip
+// (a stopped status cancels the module's remote tasks), the
+// refreshed section redrawn keeping selection, and a
+// sub-list/prompt/dialog opened over the module screen with
+// Esc returning to it.
+func (m *Model) applyModuleSettingsResult(result module.SettingsResult) tea.Cmd {
+	state := m.moduleSettings
+	if state == nil {
+		return nil
+	}
+	var cmds []tea.Cmd
+	if result.Message != "" {
+		m.append(Message{Role: "system", Body: result.Message})
+	}
+	if result.Status != nil {
+		st := *result.Status
+		m.applyServerStatus(state.moduleID, st)
+		if !st.Running {
+			cmds = append(cmds, m.cancelAllModuleTasks(true))
+		}
+	}
+	if result.Strip != nil {
+		m.applyModuleStrip(state.moduleID, *result.Strip)
+	}
+	if result.Section != nil {
+		state.section = *result.Section
+		if state.section.Title == "" {
+			if mod, ok := m.modules.Module(state.moduleID); ok {
+				state.section.Title = mod.Name()
+			}
+		}
+	} else if result.Dialog == nil && result.List == nil && result.Prompt == nil {
+		m.refreshModuleSettingsSection()
+	}
+	switch {
+	case result.Prompt != nil:
+		m.openModuleSettingPrompt(result.Prompt)
+	case result.List != nil:
+		state.subReturn = true
+		state.prompt = nil
+		m.openModuleListDialog(state.moduleID, *result.List)
+	case result.Dialog != nil:
+		state.subReturn = true
+		state.prompt = nil
+		m.openModuleCommandDialog(state.moduleID, *result.Dialog)
+	default:
+		// Stay on (or return to) the module screen.
+		state.subReturn = false
+		state.prompt = nil
+		m.dialog = Dialog{kind: dialogModuleSettings, sel: state.sel, filter: state.filter}
+		m.clampModuleSettingsSelection()
+	}
+	m.resize()
+	cmds = append(cmds, m.armModuleServerTick(), m.takePendingModuleCmd())
+	return tea.Batch(cmds...)
+}
+
+// openModuleSettingPrompt opens the generic text prompt over
+// the module screen (the rename prompt's rows, plus the
+// error/note lines).
+func (m *Model) openModuleSettingPrompt(prompt *module.TextPrompt) {
+	state := m.moduleSettings
+	if state == nil {
+		return
+	}
+	m.rememberModuleSettingsSelection()
+	state.subReturn = true
+	state.prompt = prompt
+	state.promptValue = prompt.Initial
+	state.promptCursor = len([]rune(prompt.Initial))
+	m.dialog = Dialog{kind: dialogModuleSettingPrompt}
+}
+
+// handleModuleSettingPromptKey runs the prompt's keys: typing
+// edits (and disarms an armed Note / clears an Error — the
+// confirmation is submitting the same text again), Enter
+// submits the text to the module, Esc returns to the module
+// screen.
+func (m *Model) handleModuleSettingPromptKey(msg tea.KeyMsg) tea.Cmd {
+	state := m.moduleSettings
+	if state == nil || state.prompt == nil {
+		m.closeDialog()
+		return nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.backToModuleSettings()
+		return nil
+	case "enter":
+		return m.dispatchModuleSetting(state.prompt.RowID, state.promptValue)
+	}
+	before := state.promptValue
+	state.promptValue, state.promptCursor = promptEdit(state.promptValue, state.promptCursor, msg)
+	if state.promptValue != before {
+		state.prompt.Note = ""
+		state.prompt.Error = ""
+	}
+	return nil
+}
+
+// moduleSettingPromptRows builds the prompt's rows: the rename
+// prompt's layout, with the armed-confirmation Note (warning
+// colour) and/or validation Error (error colour) wrapped
+// between the input and the Submit button.
+func (m *Model) moduleSettingPromptRows() []string {
+	state := m.moduleSettings
+	if state == nil || state.prompt == nil {
+		return m.promptDialogRows("Module", "", "", 0)
+	}
+	var extra []promptExtraLine
+	if state.prompt.Note != "" {
+		for _, line := range wrapText(state.prompt.Note, dialogWidth-6) {
+			extra = append(extra, promptExtraLine{text: line, note: true})
+		}
+	}
+	if state.prompt.Error != "" {
+		for _, line := range wrapText(state.prompt.Error, dialogWidth-6) {
+			extra = append(extra, promptExtraLine{text: line})
+		}
+	}
+	return m.promptDialogRowsExtra(state.prompt.Title, "", state.promptValue, state.promptCursor, extra)
+}

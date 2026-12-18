@@ -179,10 +179,15 @@ M4, MiMo V2.6, Step 5, Crux Alpha Free and Muse Spark
 Contributor models; premium closed models (Claude, GPT,
 Gemini, Grok) are not listed. The three Go free models may keep
 prompts/outputs for training and do not run with `CMD_ZDR=1` —
-none is for sensitive/proprietary code. The module can be disabled
-at runtime in `/modules` or `settings.json`, or removed from
-source by deleting `internal/modules/commandcode/` and its import
-in `internal/modules/all.go`.
+none is for sensitive/proprietary code. Its preferences — zero
+data retention (also forced by `CMD_ZDR=1`) and reasoning effort —
+live in its own screen under `/settings` → Advanced → Modules →
+Command Code and persist in `settings.json` under `commandcode`;
+the module reads them itself when building a transport. The
+module can be disabled at runtime in `/modules` or
+`settings.json`, or removed from source by deleting
+`internal/modules/commandcode/` and its import in
+`internal/modules/all.go` — its preferences screen goes with it.
 
 Modules are not only providers: the registry (`internal/module`)
 also hosts command and server modules. A module can contribute
@@ -191,12 +196,20 @@ built-ins, and disappear when the module is disabled in
 `/modules` or deleted from source) and, through a host interface,
 drive the agent loop without importing the TUI: each connected
 client gets its own tabs, its tasks run as normal turns there
-under the `/settings` permission mode, and task execution
-serializes in a FIFO queue across clients. A running server
-module shows its state in the status strip (animated while a
-task runs or its idle countdown runs, static once idle) and in
-`/modules`, where Enter opens its status view and disabling it
-stops it.
+with full access, and task execution serializes in a FIFO queue
+across clients. A running server module shows its state in the
+status strip (animated while a task runs or its idle countdown
+runs, static once idle) and in `/modules`, where Enter opens its
+status view and disabling it stops it. A module can also declare
+preferences: `/settings` → Advanced has a Modules section (the
+base `/settings` screen stays the 1:1 ocd copy), one row per
+module, and Enter opens that module's screen — host rows
+(Enabled, Version) plus the rows the module declares (toggle,
+choice, text, action, sub-list, info), rendered generically.
+The module persists its own `settings.json` key; the TUI never
+writes a module's values. A disabled module's screen stays
+visible, muted and editable; deleting the module deletes its
+section with it.
 
 MCP server module (`internal/modules/mcpserver`): gopencode as
 an MCP server other clients (ChatGPT, Muse, Claude Code)
@@ -353,9 +366,17 @@ port 0 is ephemeral, a
 taken port falls back to ephemeral, `"tunnel": false` leaves
 the server reachable from this machine only); the token lives
 in `~/.gopencode/mcpserver.json` (mode 0600, never paste it).
-Removing the module — delete `internal/modules/mcpserver/`
-plus its line in `internal/modules/all.go` — removes
-`/start-mcp` and `/stop-mcp` with it.
+The same preferences are editable without touching JSON in
+`/settings` → Advanced → Modules → MCP server: live status,
+Connection URL (starts the server first when stopped), public
+tunnel on/off, port (validated in the prompt), idle timeout,
+and Restart/Stop while running. Port and tunnel changes apply
+on restart — the rows and the section note say so while the
+server runs with different saved values — and the idle timeout
+applies at once. Removing the module — delete
+`internal/modules/mcpserver/` plus its line in
+`internal/modules/all.go` — removes `/start-mcp`, `/stop-mcp`
+and its preferences section with it.
 
 Tunnels module (`internal/modules/tunnels`): public Gradio
 tunnels for local projects — one loopback port, one temporary

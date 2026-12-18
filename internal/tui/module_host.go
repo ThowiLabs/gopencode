@@ -404,6 +404,7 @@ func (h moduleTaskHost) startOptions(excludeID string) module.StartOptions {
 		WorkingDir:        h.cwd,
 		AppVersion:        version.Version,
 		ModuleListenPorts: h.moduleListenPorts(excludeID),
+		ModuleDisabled:    h.moduleDisabled(excludeID),
 	}
 }
 
@@ -843,6 +844,14 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	}
 	if ev.List != nil && m.moduleList != nil && m.moduleList.moduleID == ev.ModuleID && m.dialog.kind == dialogModuleList {
 		m.openModuleListDialog(ev.ModuleID, *ev.List)
+	}
+	if m.moduleSettings != nil && m.moduleSettings.moduleID == ev.ModuleID && m.dialog.kind == dialogModuleSettings {
+		// The module's preferences screen is showing: re-ask
+		// for its rows so live state (the tunnel arriving,
+		// clients connecting) lands without an edit. A prompt
+		// or sub-dialog over it is never yanked.
+		m.refreshModuleSettingsSection()
+		m.clampModuleSettingsSelection()
 	}
 	m.resize()
 	return tea.Batch(waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
@@ -1562,6 +1571,18 @@ func (m *Model) moduleCommandDialogCopy() {
 	}
 }
 
+// closeModuleCommandDialog closes the module-command dialog:
+// back to the module's preferences screen when it was opened
+// from there (module_settings.go), closed outright otherwise.
+// It never stops a server the dialog showed.
+func (m *Model) closeModuleCommandDialog() {
+	if m.moduleSettings != nil && m.moduleSettings.subReturn {
+		m.backToModuleSettings()
+		return
+	}
+	m.closeDialog()
+}
+
 // handleModuleCommandDialogKey runs the dialog's keys: Tab moves
 // between Copy link and Close, Enter activates the focused
 // button, Esc closes only the dialog (never the server).
@@ -1572,7 +1593,7 @@ func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
 	}
 	switch msg.String() {
 	case "esc":
-		m.closeDialog()
+		m.closeModuleCommandDialog()
 	case "tab", "shift+tab":
 		if m.moduleDialog.copyText != "" {
 			m.moduleDialog.copyFocus = !m.moduleDialog.copyFocus
@@ -1582,7 +1603,7 @@ func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) {
 			m.moduleCommandDialogCopy()
 			return
 		}
-		m.closeDialog()
+		m.closeModuleCommandDialog()
 	}
 }
 
@@ -1658,7 +1679,15 @@ func (m *Model) moduleListDialog() *listDialog {
 			left = []footerPart{{text: sel.EnterLabel}, {text: " enter", muted: true}}
 		}
 		if sel.DeleteLabel != "" {
-			right = []footerPart{{text: sel.DeleteLabel}, {text: " x", muted: true}}
+			// A sub-list opened from the module's settings
+			// screen names ctrl+d (the /login delete key);
+			// /tunnels keeps naming x. Both keys work in
+			// both places.
+			key := " x"
+			if m.moduleSettings != nil && m.moduleSettings.subReturn {
+				key = " ctrl+d"
+			}
+			right = []footerPart{{text: sel.DeleteLabel}, {text: key, muted: true}}
 		}
 		if left != nil || right != nil {
 			out.footer = &dialogFooter{left: left, right: right}
@@ -1685,8 +1714,12 @@ func (m *Model) selectedModuleListRow() *module.ListRow {
 // handleModuleListDialogKey runs the list dialog's keys:
 // arrows move, Enter copies the row's value (OSC52/clip.exe,
 // the module-command dialog's copy) or runs its EnterAction,
-// x/Del runs its DeleteAction, Esc closes only the dialog.
-// Typing never filters: x is an action here, not a search.
+// x/Del/ctrl+d runs its DeleteAction, Esc closes only the
+// dialog — or returns to the module's preferences screen
+// refreshed when the list was opened from there
+// (module_settings.go); without that return (e.g. /tunnels)
+// Esc closes as always. Typing never filters: x is an action
+// here, not a search.
 func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 	if m.moduleList == nil {
 		m.closeDialog()
@@ -1694,6 +1727,10 @@ func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	switch msg.String() {
 	case "esc":
+		if m.moduleSettings != nil && m.moduleSettings.subReturn {
+			m.backToModuleSettings()
+			return nil
+		}
 		m.closeDialog()
 	case "up":
 		if n := len(m.moduleList.dialog.Rows); n > 0 {
@@ -1707,7 +1744,7 @@ func (m *Model) handleModuleListDialogKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "enter":
 		return m.moduleListEnter()
-	case "x", "delete":
+	case "x", "delete", "ctrl+d":
 		if row := m.selectedModuleListRow(); row != nil && row.DeleteAction != "" {
 			return m.runModuleListAction(row.DeleteAction, row.ID)
 		}
@@ -1743,7 +1780,16 @@ func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
 		return nil
 	}
 	mod, ok := m.modules.Module(m.moduleList.moduleID)
-	if !ok || m.isModuleDisabled(mod.ID()) {
+	if !ok {
+		return nil
+	}
+	// A disabled module's commands do not dispatch, but a
+	// sub-list opened from its settings screen stays editable
+	// (the registry on disk is read/edited while disabled);
+	// StartOptions.ModuleDisabled tells the module.
+	fromSettings := m.moduleSettings != nil && m.moduleSettings.subReturn &&
+		m.moduleSettings.moduleID == mod.ID()
+	if m.isModuleDisabled(mod.ID()) && !fromSettings {
 		return nil
 	}
 	lm, ok := mod.(module.ListModule)

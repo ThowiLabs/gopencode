@@ -2,8 +2,8 @@
 
 gopencode as an MCP server: other clients (ChatGPT, Muse,
 Claude Code, ...) connect and their tasks run as ordinary turns
-in visible tabs, one at a time in FIFO order, under the
-`/settings` permission mode exactly like local turns.
+in visible tabs, one at a time in FIFO order, with full access
+(the token is the only gate; see Full access below).
 
 - `/start-mcp` starts the server and shows the URL in a dialog
   with a Copy link button. Esc closes only the dialog.
@@ -12,6 +12,22 @@ in visible tabs, one at a time in FIFO order, under the
 - `/stop-mcp` stops it. Disabling the module in `/modules` or
   quitting gopencode also stops it; queued/running remote tasks
   are cancelled then.
+- Preferences live in `/settings` → Advanced → Modules → MCP
+  server (the generic module-settings seam; the base
+  `/settings` screen stays the 1:1 ocd copy): live status,
+  Connection URL (starts the server first when stopped, then
+  opens the same dialog as `/start-mcp`), public tunnel on/off,
+  port (validated 0–65535 in the prompt; an invalid value shows
+  the error there and is not persisted), idle timeout, and
+  Restart/Stop while running. Port and tunnel are read only at
+  start: while the server runs with different saved values the
+  rows say "applies on restart" and the section note summarizes
+  it; Restart applies them without leaving settings. The idle
+  timeout applies at once. While the module is disabled the
+  screen stays visible, muted and editable, but Connection URL
+  refuses to start a disabled server. Edits persist into the
+  `mcpServer` block of `settings.json`, preserving unknown keys;
+  a damaged document is an error, never overwritten.
 - The status strip shows the server while it runs; after
   `idleSeconds` (default 60) with no task and no authenticated
   request the row goes static and no tick stays armed. The
@@ -328,7 +344,8 @@ module.
   `{"port": 8765, "idleSeconds": 60, "tunnel": true}`. Port
   `0` is ephemeral; a taken port falls back to ephemeral.
   Absent file/key loads the defaults. An old `"fullControl"`
-  key is ignored.
+  key is ignored. The preferences screen above writes this
+  block; hand-editing it still works.
 - `~/.gopencode/mcpserver.json` (mode 0600): the token and,
   later, OAuth state. Never paste this file.
 
@@ -336,4 +353,6 @@ module.
 
 Disable it in `/modules`, or delete this package plus its
 import and Register line in `internal/modules/all.go` and
-rebuild: `/start-mcp` and `/stop-mcp` disappear with it.
+rebuild: `/start-mcp`, `/stop-mcp` and its preferences section
+disappear with it. Its saved `mcpServer` values and
+`mcpserver.json` stay on disk, untouched.

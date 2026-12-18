@@ -3,227 +3,454 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gopencode — pure-Go terminal coding agent</title>
-<meta name="description" content="gopencode: a pure-Go terminal coding agent in one static binary. MCP server with per-client PINs, Gradio tunnels, no Node, no TypeScript.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23080808'/%3E%3Cpath d='M8 10h16v4H12v8h8v-3h-5v-4h9v11H8z' fill='%2339ff8e'/%3E%3C/svg%3E">
+<title>gopencode — Pure-Go Terminal Coding Agent with a Built-In MCP Server</title>
+<meta name="description" content="Terminal coding agent in pure Go: one static binary, no Node. Built-in MCP server with per-client PINs — ChatGPT and Claude web work in your terminal, live and in green.">
+<meta name="robots" content="index, follow">
+<meta name="author" content="ThowiLabs">
+<meta name="theme-color" content="#05070a">
+<link rel="canonical" href="https://thowilabs.github.io/gopencode/">
+<link rel="alternate" hreflang="en" href="https://thowilabs.github.io/gopencode/">
+<link rel="alternate" hreflang="es" href="https://thowilabs.github.io/gopencode/">
+<link rel="alternate" hreflang="x-default" href="https://thowilabs.github.io/gopencode/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="gopencode">
+<meta property="og:title" content="gopencode — Pure-Go Terminal Coding Agent with a Built-In MCP Server">
+<meta property="og:description" content="One static Go binary, no Node. ChatGPT, Claude and Muse web connect over MCP with per-client PINs and work in your terminal, live and in green.">
+<meta property="og:url" content="https://thowilabs.github.io/gopencode/">
+<meta property="og:image" content="https://thowilabs.github.io/gopencode/img/mcp-green.png">
+<meta property="og:image:alt" content="An MCP web client working live in green inside the gopencode terminal">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="gopencode — Pure-Go Terminal Coding Agent with a Built-In MCP Server">
+<meta name="twitter:description" content="One static Go binary, no Node. Web AI clients connect over MCP with per-client PINs and work in your terminal, live and in green.">
+<meta name="twitter:image" content="https://thowilabs.github.io/gopencode/img/mcp-green.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23080808'/%3E%3Crect x='6' y='6' width='4' height='20' fill='%237699fe'/%3E%3Cpath d='M14 9h12v4h-8v6h6v-2h-4v-4h8v10H14z' fill='%2339ff8e'/%3E%3C/svg%3E">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://thowilabs.github.io/gopencode/#website",
+      "url": "https://thowilabs.github.io/gopencode/",
+      "name": "gopencode",
+      "inLanguage": ["en", "es"]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://thowilabs.github.io/gopencode/#app",
+      "name": "gopencode",
+      "description": "A terminal coding agent rebuilt in pure Go in one static binary, with a built-in MCP server: ChatGPT, Claude and Muse web connect with per-client PINs and work in your terminal, live and in green.",
+      "url": "https://thowilabs.github.io/gopencode/",
+      "downloadUrl": "https://github.com/ThowiLabs/gopencode/releases/latest",
+      "softwareVersion": "0.4.1",
+      "operatingSystem": "Windows, Linux, Android (Termux)",
+      "applicationCategory": "DeveloperApplication",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "ThowiLabs", "url": "https://github.com/ThowiLabs" },
+      "sameAs": ["https://github.com/ThowiLabs/gopencode"]
+    }
+  ]
+}
+</script>
 <style>
 :root{
-  --bg:#05070a; --panel:rgba(20,26,34,.72); --panel2:rgba(13,18,25,.85);
-  --line:rgba(118,153,254,.22); --txt:#e8edf5; --mut:#93a1b5;
-  --blue:#7699fe; --green:#39ff8e; --cyan:#39d5ff;
+  --bg:#05070a; --ink:#080808; --panel:#0d1117; --panel2:#10151d;
+  --line:#1d2735; --line2:#2a3a52; --txt:#e8edf5; --mut:#9fb0c3; --dim:#71839c;
+  --blue:#7699fe; --green:#39ff8e; --cyan:#39d5ff; --red:#ff6b6b;
   --mono:ui-monospace,'Cascadia Code','JetBrains Mono',Consolas,'DejaVu Sans Mono',monospace;
   --sans:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
 body{background:var(--bg);color:var(--txt);font-family:var(--sans);line-height:1.6;overflow-x:hidden}
-body::before{content:"";position:fixed;inset:0;z-index:-2;
-  background:
-   radial-gradient(900px 500px at 15% -5%,rgba(57,255,142,.13),transparent 60%),
-   radial-gradient(900px 550px at 90% 0%,rgba(118,153,254,.16),transparent 60%),
-   radial-gradient(700px 500px at 50% 110%,rgba(57,213,255,.08),transparent 60%),var(--bg)}
+body::before{content:"";position:fixed;inset:0;z-index:-2;background:
+  radial-gradient(820px 460px at 8% -6%,rgba(57,255,142,.12),transparent 62%),
+  radial-gradient(900px 540px at 96% -4%,rgba(118,153,254,.17),transparent 62%),
+  radial-gradient(760px 520px at 50% 116%,rgba(57,213,255,.07),transparent 62%),var(--bg)}
 body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
-  background-image:linear-gradient(rgba(118,153,254,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(118,153,254,.05) 1px,transparent 1px);
-  background-size:44px 44px;
-  -webkit-mask-image:radial-gradient(ellipse 90% 60% at 50% 0%,#000 30%,transparent 75%);
-          mask-image:radial-gradient(ellipse 90% 60% at 50% 0%,#000 30%,transparent 75%)}
+  background-image:linear-gradient(rgba(118,153,254,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(118,153,254,.045) 1px,transparent 1px);
+  background-size:42px 42px;
+  -webkit-mask-image:linear-gradient(#000 0%,transparent 560px);mask-image:linear-gradient(#000 0%,transparent 560px)}
+::selection{background:rgba(57,255,142,.28)}
 a{color:var(--cyan);text-decoration:none}
 a:hover{text-decoration:underline}
-.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
-nav{position:sticky;top:0;z-index:10;backdrop-filter:blur(14px);background:rgba(5,7,10,.72);border-bottom:1px solid var(--line)}
+:focus-visible{outline:2px solid var(--green);outline-offset:3px;border-radius:4px}
+.skip{position:absolute;left:-9999px;top:0;background:var(--green);color:#04140a;padding:10px 18px;font-weight:700;z-index:50}
+.skip:focus{left:12px;top:12px}
+.wrap{max-width:1160px;margin:0 auto;padding:0 22px}
+code{font-family:var(--mono);font-size:.88em;color:var(--cyan);background:rgba(57,213,255,.08);padding:1px 6px;border-radius:5px;white-space:nowrap}
+
+/* nav */
+nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);background:rgba(5,7,10,.78);border-bottom:1px solid var(--line)}
 nav .wrap{display:flex;align-items:center;gap:26px;height:60px}
-.logo{font-family:var(--mono);font-weight:700;font-size:1.15rem;color:var(--txt)}
-.logo b{color:var(--green)}
+.logo{font-family:var(--mono);font-weight:700;font-size:1.12rem;color:var(--txt);letter-spacing:-.02em}
+.logo:hover{text-decoration:none}
+.logo .bar{color:var(--blue)} .logo b{color:var(--green);font-weight:700}
+.logo .cur{display:inline-block;width:.55em;height:1em;background:var(--green);vertical-align:-.12em;margin-left:3px;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
 nav .links{display:flex;gap:22px;margin-left:auto;font-size:.93rem}
 nav .links a{color:var(--mut)} nav .links a:hover{color:var(--txt);text-decoration:none}
-.lang{background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:999px;
-  padding:5px 14px;font-family:var(--mono);font-size:.82rem;cursor:pointer}
+.lang{background:var(--panel);border:1px solid var(--line2);color:var(--txt);border-radius:6px;
+  padding:5px 13px;font-family:var(--mono);font-size:.82rem;cursor:pointer}
 .lang:hover{border-color:var(--green);color:var(--green)}
-.hero{text-align:center;padding:84px 0 30px}
-.badge{display:inline-block;font-family:var(--mono);font-size:.8rem;color:var(--green);
-  border:1px solid rgba(57,255,142,.4);border-radius:999px;padding:4px 14px;background:rgba(57,255,142,.07)}
-h1{font-family:var(--mono);font-size:clamp(2.6rem,7vw,4.6rem);letter-spacing:-.02em;margin:22px 0 6px;
-  background:linear-gradient(92deg,#fff 20%,var(--cyan) 55%,var(--green) 90%);
-  -webkit-background-clip:text;background-clip:text;color:transparent}
-.tag{font-size:clamp(1.05rem,2.4vw,1.35rem);color:var(--mut);max-width:760px;margin:0 auto}
+
+/* hero: asymmetric, copy left, live terminal right */
+.hero{padding:72px 0 26px}
+.hero-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:48px;align-items:center}
+.eyebrow{font-family:var(--mono);font-size:.86rem;color:var(--green)}
+.eyebrow .p{color:var(--dim)}
+h1{font-family:var(--mono);font-weight:800;font-size:clamp(2.7rem,6.2vw,4.4rem);letter-spacing:-.035em;line-height:1.02;margin:14px 0 18px}
+h1 .g{color:var(--green)} h1 .b{color:var(--blue)}
+.tag{font-size:1.13rem;color:var(--mut);max-width:34em}
 .tag b{color:var(--txt)}
-.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin:34px 0 14px}
-.btn{display:inline-block;padding:13px 28px;border-radius:12px;font-weight:600;font-size:1rem;transition:.2s}
+.cta{display:flex;gap:13px;flex-wrap:wrap;margin:30px 0 16px}
+.btn{display:inline-block;padding:13px 26px;border-radius:8px;font-weight:650;font-size:1rem;transition:transform .18s,border-color .18s}
 .btn:hover{text-decoration:none;transform:translateY(-2px)}
-.btn-p{background:linear-gradient(92deg,var(--green),var(--cyan));color:#04140a;box-shadow:0 0 28px rgba(57,255,142,.35)}
-.btn-s{background:var(--panel);border:1px solid var(--line);color:var(--txt)}
+.btn-p{background:var(--green);color:#04140a;box-shadow:0 0 30px rgba(57,255,142,.32)}
+.btn-s{background:var(--panel);border:1px solid var(--line2);color:var(--txt)}
 .btn-s:hover{border-color:var(--blue)}
-.sub{font-family:var(--mono);font-size:.83rem;color:var(--mut)}
-.term{max-width:880px;margin:46px auto 10px;background:#080808;border:1px solid var(--line);border-radius:16px;
-  box-shadow:0 30px 80px rgba(0,0,0,.65),0 0 60px rgba(57,255,142,.08);overflow:hidden;text-align:left}
-.term-bar{display:flex;gap:8px;align-items:center;padding:11px 16px;background:#10141b;border-bottom:1px solid var(--line)}
-.dot{width:12px;height:12px;border-radius:50%}
-.term-bar span{font-family:var(--mono);font-size:.8rem;color:var(--mut);margin-left:8px}
-.term-body{padding:38px 30px 26px;font-family:var(--mono);font-size:.86rem;line-height:1.55}
-.wordmark{text-align:center;color:#dfe6f2;font-size:clamp(.55rem,1.7vw,.95rem);line-height:1.25;white-space:pre;overflow:hidden}
-.composer{max-width:640px;margin:30px auto 8px;background:#202020;border-radius:6px;padding:14px 18px 10px;
-  border-left:3px solid var(--blue)}
-.composer .ph{color:#9aa4b5}
-.composer .meta{margin-top:16px;color:var(--mut);font-size:.8rem}
+.plats{display:flex;gap:8px;flex-wrap:wrap;font-family:var(--mono);font-size:.8rem;color:var(--mut)}
+.plats span{border:1px solid var(--line);border-radius:999px;padding:3px 12px;background:rgba(13,17,23,.7)}
+.plats .on{color:var(--green);border-color:rgba(57,255,142,.45)}
+
+/* terminal window */
+.term{background:var(--ink);border:1px solid var(--line2);border-radius:14px;overflow:hidden;
+  box-shadow:0 34px 90px rgba(0,0,0,.68),0 0 70px rgba(57,255,142,.07)}
+.term-bar{display:flex;gap:8px;align-items:center;padding:11px 16px;background:#0e131c;border-bottom:1px solid var(--line);
+  font-family:var(--mono);font-size:.79rem;color:var(--dim)}
+.dot{width:11px;height:11px;border-radius:50%}
+.term-bar .ttl{margin-left:8px;color:var(--mut)}
+.term-bar .live{margin-left:auto;color:var(--green)}
+.term-body{padding:26px 26px 22px;font-family:var(--mono);font-size:.85rem;line-height:1.6;min-height:342px}
+.wordmark{color:#dfe6f2;font-size:clamp(.5rem,1.35vw,.82rem);line-height:1.3;white-space:pre;overflow:hidden;text-align:center}
+.composer{max-width:560px;margin:24px auto 0;background:#202020;border-radius:6px;padding:13px 17px 9px;border-left:3px solid var(--blue)}
+.composer .ph{color:#9aa4b5;min-height:1.6em}
+.composer .meta{margin-top:14px;color:var(--dim);font-size:.79rem}
 .composer .meta b{color:var(--blue);font-weight:600}
-.term-foot{display:flex;justify-content:space-between;max-width:640px;margin:6px auto 0;color:#6b7686;font-size:.78rem}
-.green-row{max-width:640px;margin:18px auto 0;background:#141414;border-left:3px solid var(--green);
-  border-radius:6px;padding:10px 16px;font-size:.82rem}
-.green-row .who{color:var(--green)}
-section{padding:64px 0 8px}
-h2{font-size:clamp(1.6rem,3.6vw,2.2rem);letter-spacing:-.01em;margin-bottom:8px}
+.term-foot{display:flex;justify-content:space-between;max-width:560px;margin:6px auto 0;color:#5f7089;font-size:.76rem}
+.feed{max-width:560px;margin:16px auto 0;display:grid;gap:9px}
+.feed .row{background:#141414;border-radius:6px;padding:9px 15px;font-size:.81rem;opacity:0;transform:translateY(5px);transition:opacity .45s,transform .45s}
+.feed .row.show{opacity:1;transform:none}
+.feed .who{color:var(--green)} .feed .dim{color:var(--dim)}
+.feed .row.grn{border-left:3px solid var(--green)}
+.feed .row.blu{border-left:3px solid var(--blue)}
+
+/* ticker */
+.ticker{margin:56px 0 0;border-block:1px solid var(--line);background:rgba(8,11,16,.72);overflow:hidden;
+  font-family:var(--mono);font-size:.82rem;color:var(--mut);white-space:nowrap}
+.ticker .track{display:inline-block;padding:10px 0;animation:tick 38s linear infinite}
+.ticker b{color:var(--green);font-weight:600}
+.ticker .sep{color:var(--blue);padding:0 14px}
+@keyframes tick{to{transform:translateX(-50%)}}
+
+/* sections: prompt markers */
+section{padding:78px 0 6px}
+.sec-head{margin-bottom:34px}
+.prompt{font-family:var(--mono);font-size:.88rem;color:var(--dim);margin-bottom:10px}
+.prompt .u{color:var(--green)} .prompt .d{color:var(--blue)}
+h2{font-size:clamp(1.65rem,3.6vw,2.3rem);letter-spacing:-.015em;line-height:1.18}
 h2 .acc{color:var(--green)}
-.lead{color:var(--mut);max-width:780px;margin-bottom:30px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;backdrop-filter:blur(8px);transition:.2s}
-.card:hover{border-color:rgba(57,255,142,.45);transform:translateY(-3px)}
-.card h3{font-size:1.08rem;margin-bottom:8px}
-.card h3 .ic{color:var(--green);font-family:var(--mono);margin-right:8px}
+.lead{color:var(--mut);max-width:46em;margin-top:10px}
+
+/* comparison strip */
+.vs{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:rgba(10,14,20,.82)}
+.vs .row{display:grid;grid-template-columns:1.05fr 1.25fr 1.45fr;gap:0;border-top:1px solid var(--line)}
+.vs .row:first-child{border-top:0;background:#0e131c;font-family:var(--mono);font-size:.82rem}
+.vs .c{padding:15px 20px}
+.vs .c+.c{border-left:1px solid var(--line)}
+.vs .k{font-family:var(--mono);font-size:.88rem;color:var(--txt)}
+.vs .them{color:var(--dim)}
+.vs .us{color:var(--mut)} .vs .us b{color:var(--green);font-weight:650}
+.vs .hd .them,.vs .hd .us{color:var(--mut)} .vs .hd .us{color:var(--green)}
+
+/* feature cards */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:linear-gradient(165deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:24px;transition:border-color .2s,transform .2s}
+.card:hover{border-color:rgba(57,255,142,.42);transform:translateY(-3px)}
+.card h3{font-size:1.06rem;margin-bottom:8px}
+.card h3 .ic{color:var(--green);font-family:var(--mono);margin-right:9px}
 .card p{color:var(--mut);font-size:.95rem}
-.card code,code.inl{font-family:var(--mono);font-size:.86em;color:var(--cyan);background:rgba(57,213,255,.08);
-  padding:1px 6px;border-radius:5px}
-.shots{display:grid;grid-template-columns:1fr 1fr;gap:22px}
-.shot{background:var(--panel2);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-.shot.wide{grid-column:1/-1}
-.shot img{width:100%;display:block}
-.shot figcaption{padding:16px 20px 18px}
-.shot figcaption b{display:block;margin-bottom:4px}
-.shot figcaption span{color:var(--mut);font-size:.93rem}
-@media(max-width:820px){.shots{grid-template-columns:1fr}nav .links{display:none}}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;counter-reset:s}
-.step{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px}
-.step::before{counter-increment:s;content:counter(s);display:inline-flex;width:34px;height:34px;border-radius:50%;
-  align-items:center;justify-content:center;font-family:var(--mono);font-weight:700;color:#04140a;
-  background:linear-gradient(135deg,var(--green),var(--cyan));margin-bottom:12px}
+
+/* screenshot feature rows, alternating */
+.feat{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:40px;align-items:center;margin-bottom:56px}
+.feat.rev{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.feat.rev figure{order:2}
+.feat figure{border:1px solid var(--line2);border-radius:14px;overflow:hidden;background:var(--ink);
+  box-shadow:0 24px 60px rgba(0,0,0,.55)}
+.feat figure .bar{display:flex;gap:7px;align-items:center;padding:9px 14px;background:#0e131c;border-bottom:1px solid var(--line);
+  font-family:var(--mono);font-size:.76rem;color:var(--dim)}
+.feat img{width:100%;height:auto;display:block;aspect-ratio:1554/938;object-fit:cover;object-position:top}
+.feat .txt .k{font-family:var(--mono);font-size:.82rem;color:var(--green);margin-bottom:8px}
+.feat h3{font-size:1.45rem;letter-spacing:-.01em;line-height:1.25;margin-bottom:10px}
+.feat p{color:var(--mut)}
+.feat ul{list-style:none;margin-top:14px;display:grid;gap:7px;color:var(--mut);font-size:.95rem}
+.feat li::before{content:"▸ ";color:var(--green);font-family:var(--mono)}
+
+/* steps + install */
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;counter-reset:s}
+.step{background:linear-gradient(165deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:24px}
+.step::before{counter-increment:s;content:"0" counter(s);display:block;font-family:var(--mono);font-weight:700;
+  font-size:1.5rem;color:transparent;-webkit-text-stroke:1.2px var(--green);margin-bottom:12px}
 .step h3{margin-bottom:6px;font-size:1.05rem}
 .step p{color:var(--mut);font-size:.95rem}
-pre{background:#070b10;border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow-x:auto;
-  font-family:var(--mono);font-size:.86rem;line-height:1.6;color:#c9f7dd}
-pre .c{color:#5f7089}
-.install{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
-.install .card p{margin-bottom:12px}
-footer{margin-top:80px;border-top:1px solid var(--line);padding:34px 0 46px;color:var(--mut);font-size:.92rem}
+.install{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.win{background:var(--ink);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.win .bar{display:flex;gap:7px;align-items:center;padding:10px 15px;background:#0e131c;border-bottom:1px solid var(--line);
+  font-family:var(--mono);font-size:.8rem;color:var(--mut)}
+.win .body{padding:18px}
+.win p{color:var(--mut);font-size:.94rem;margin-bottom:14px}
+pre{background:#060a0f;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;
+  font-family:var(--mono);font-size:.85rem;line-height:1.65;color:#c9f7dd}
+pre .c{color:#5f7089} pre .g{color:var(--green)}
+.first{margin-top:24px;color:var(--mut)}
+footer{margin-top:86px;border-top:1px solid var(--line);padding:36px 0 48px;color:var(--mut);font-size:.92rem}
 footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
+footer .mono{font-family:var(--mono);font-size:.84rem}
+
+@media(max-width:940px){
+  .hero-grid{grid-template-columns:1fr;gap:38px}
+  .feat,.feat.rev{grid-template-columns:1fr;gap:22px}
+  .feat.rev figure{order:0}
+  .vs .row{grid-template-columns:1fr}
+  .vs .c+.c{border-left:0;border-top:1px dashed var(--line)}
+  .vs .hd{display:none}
+  .vs .them::before{content:"typical agent — ";color:var(--dim);font-family:var(--mono);font-size:.8rem}
+  .vs .us::before{content:"gopencode — ";color:var(--green);font-family:var(--mono);font-size:.8rem}
+}
+@media(max-width:820px){nav .links{display:none}}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .ticker .track,.logo .cur{animation:none}
+  .feed .row{transition:none;opacity:1;transform:none}
+  .btn,.card{transition:none}
+}
 </style>
 </head>
 <body>
-<nav><div class="wrap">
-  <a class="logo" href="#">go<b>pen</b>code</a>
+<a class="skip" href="#main" data-en="Skip to content" data-es="Saltar al contenido">Skip to content</a>
+<nav aria-label="Main"><div class="wrap">
+  <a class="logo" href="#" aria-label="gopencode home"><span class="bar">┃</span>go<b>pen</b>code<span class="cur" aria-hidden="true"></span></a>
   <div class="links">
+    <a href="#different" data-en="Why different" data-es="Por qué distinto">Why different</a>
     <a href="#features" data-en="Features" data-es="Funciones">Features</a>
     <a href="#shots" data-en="Screenshots" data-es="Capturas">Screenshots</a>
     <a href="#mcp" data-en="MCP clients" data-es="Clientes MCP">MCP clients</a>
     <a href="#install" data-en="Install" data-es="Instalar">Install</a>
     <a href="https://github.com/ThowiLabs/gopencode">GitHub</a>
   </div>
-  <button class="lang" id="langBtn" type="button">ES</button>
+  <button class="lang" id="langBtn" type="button" aria-label="Switch language / Cambiar idioma">ES</button>
 </div></nav>
 
-<header class="hero"><div class="wrap">
-  <span class="badge" data-en="pure Go · one static binary · zero runtime deps" data-es="Go puro · un binario estático · cero dependencias">pure Go · one static binary · zero runtime deps</span>
-  <h1>gopencode</h1>
-  <p class="tag" data-en="A terminal coding agent with the opencode TUI, rebuilt in <b>pure Go</b> — no Node, no TypeScript, no Bun, no C compiler. And it doubles as an <b>MCP server</b> your web clients can drive, live and in green."
-     data-es="Un agente de código para la terminal con la TUI de opencode, reconstruido en <b>Go puro</b> — sin Node, sin TypeScript, sin Bun, sin compilador de C. Y además es un <b>servidor MCP</b> que tus clientes web pueden manejar, en vivo y en verde.">A terminal coding agent with the opencode TUI, rebuilt in <b>pure Go</b> — no Node, no TypeScript, no Bun, no C compiler. And it doubles as an <b>MCP server</b> your web clients can drive, live and in green.</p>
-  <div class="cta">
-    <a class="btn btn-p" href="https://github.com/ThowiLabs/gopencode/releases/latest" data-en="Download latest release" data-es="Descargar última versión">Download latest release</a>
-    <a class="btn btn-s" href="https://github.com/ThowiLabs/gopencode" data-en="View on GitHub" data-es="Ver en GitHub">View on GitHub</a>
+<header class="hero"><div class="wrap hero-grid">
+  <div>
+    <p class="eyebrow"><span class="p">~/your-project $</span> gopencode</p>
+    <h1>go<span class="g">pen</span><span class="b">code</span></h1>
+    <p class="tag" data-en="The opencode terminal, rebuilt in <b>pure Go</b> — one static binary, no Node, no TypeScript, no Bun. And it is also an <b>MCP server</b>: ChatGPT, Claude and Muse web connect with their own PIN and work in your terminal, <b>live and in green</b>."
+       data-es="La terminal de opencode, reconstruida en <b>Go puro</b> — un binario estático, sin Node, sin TypeScript, sin Bun. Y además es un <b>servidor MCP</b>: ChatGPT, Claude y Muse web se conectan con su PIN propio y trabajan en tu terminal, <b>en vivo y en verde</b>.">The opencode terminal, rebuilt in <b>pure Go</b> — one static binary, no Node, no TypeScript, no Bun. And it is also an <b>MCP server</b>: ChatGPT, Claude and Muse web connect with their own PIN and work in your terminal, <b>live and in green</b>.</p>
+    <div class="cta">
+      <a class="btn btn-p" href="https://github.com/ThowiLabs/gopencode/releases/latest" data-en="Download latest release" data-es="Descargar última versión">Download latest release</a>
+      <a class="btn btn-s" href="https://github.com/ThowiLabs/gopencode" data-en="View on GitHub" data-es="Ver en GitHub">View on GitHub</a>
+    </div>
+    <p class="plats" aria-label="Platforms">
+      <span class="on">Windows</span><span class="on">Linux</span><span class="on">Termux · Android arm64</span><span>CGO_ENABLED=0</span><span>v0.4.1</span>
+    </p>
   </div>
-  <p class="sub">Windows · Linux · Termux (Android arm64)</p>
 
-  <div class="term" aria-hidden="true">
-    <div class="term-bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode</span></div>
-    <div class="term-body">
+  <div class="term" role="img" aria-label="gopencode terminal: block wordmark, composer, and a green MCP client row"
+       data-alt-en="gopencode terminal: block wordmark, composer, and a green MCP client row"
+       data-alt-es="Terminal de gopencode: wordmark en bloques, compositor y una fila verde de cliente MCP">
+    <div class="term-bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="ttl">gopencode — ~/your-project</span><span class="live">● MCP</span></div>
+    <div class="term-body" aria-hidden="true">
       <div class="wordmark">█▀▀█ █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
 █  █ █  █ █  █ █▀▀▀ █  █ █    █  █ █  █ █▀▀▀
 ▀▀▀█ ▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀</div>
       <div class="composer">
-        <div class="ph">Ask anything… "Fix a TODO in the codebase"</div>
+        <div class="ph" id="typed">Ask anything… "Fix a TODO in the codebase"</div>
         <div class="meta"><b>Build</b> · your-model your-provider</div>
       </div>
       <div class="term-foot"><span>~/your-project</span><span>shift+tab agents&nbsp;&nbsp;ctrl+p commands</span></div>
-      <div class="green-row"><span class="who">ChatGPT · MCP</span><br>$ ls -la &amp;&amp; cat README.md</div>
+      <div class="feed" id="feed">
+        <div class="row grn"><span class="who">ChatGPT · MCP</span> <span class="dim">connected · own PIN</span></div>
+        <div class="row grn"><span class="who">ChatGPT · MCP</span><br>$ ls -la &amp;&amp; cat README.md</div>
+        <div class="row blu"><span class="dim">✱ Grep "TODO" (3 matches) · → Read main.go</span></div>
+      </div>
     </div>
   </div>
-</div></header>
+</div>
+<div class="ticker" aria-hidden="true"><div class="track" id="ticker"></div></div>
+</header>
 
-<main class="wrap">
+<main class="wrap" id="main">
+<section id="different">
+  <div class="sec-head">
+    <p class="prompt"><span class="u">you@gopencode</span>:<span class="d">~</span>$ diff --side-by-side typical-agent gopencode</p>
+    <h2 data-en="Not another wrapper. <span class='acc'>A different machine.</span>"
+        data-es="No es otro wrapper. <span class='acc'>Es otra máquina.</span>">Not another wrapper. <span class="acc">A different machine.</span></h2>
+  </div>
+  <div class="vs" role="table" aria-label="Comparison with a typical terminal agent">
+    <div class="row hd" role="row"><div class="c" role="columnheader"></div>
+      <div class="c them" role="columnheader" data-en="typical terminal agent" data-es="agente de terminal típico">typical terminal agent</div>
+      <div class="c us" role="columnheader">gopencode</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="runtime" data-es="runtime">runtime</div>
+      <div class="c them" role="cell" data-en="Node + TypeScript + a package manager, maybe a background server" data-es="Node + TypeScript + un gestor de paquetes, quizá un servidor en segundo plano">Node + TypeScript + a package manager, maybe a background server</div>
+      <div class="c us" role="cell" data-en="<b>One static Go binary.</b> Copy it anywhere and run it — Windows, Linux, Termux on your phone." data-es="<b>Un binario estático en Go.</b> Cópialo donde sea y córrelo — Windows, Linux, Termux en tu teléfono."><b>One static Go binary.</b> Copy it anywhere and run it — Windows, Linux, Termux on your phone.</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="web AI clients" data-es="clientes IA web">web AI clients</div>
+      <div class="c them" role="cell" data-en="ChatGPT and Claude web can't reach your terminal" data-es="ChatGPT y Claude web no pueden llegar a tu terminal">ChatGPT and Claude web can't reach your terminal</div>
+      <div class="c us" role="cell" data-en="<b>Built-in MCP server.</b> They connect with a public URL and work with full access." data-es="<b>Servidor MCP integrado.</b> Se conectan con una URL pública y trabajan con acceso total."><b>Built-in MCP server.</b> They connect with a public URL and work with full access.</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="credentials" data-es="credenciales">credentials</div>
+      <div class="c them" role="cell" data-en="One shared token; revoke it and everyone is out" data-es="Un token compartido; lo revocas y todos quedan fuera">One shared token; revoke it and everyone is out</div>
+      <div class="c us" role="cell" data-en="<b>A PIN per client</b> in <code>/login-mcp</code>. Delete one client, only its PIN dies." data-es="<b>Un PIN por cliente</b> en <code>/login-mcp</code>. Eliminas un cliente y solo muere su PIN."><b>A PIN per client</b> in <code>/login-mcp</code>. Delete one client, only its PIN dies.</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="remote work" data-es="trabajo remoto">remote work</div>
+      <div class="c them" role="cell" data-en="Hidden behind a generic “task running”" data-es="Escondido tras un genérico «task running»">Hidden behind a generic “task running”</div>
+      <div class="c us" role="cell" data-en="<b>Live and in green, named</b> — every shell call and edit, in your own window." data-es="<b>En vivo y en verde, con nombre</b> — cada shell y cada edición, en tu propia ventana."><b>Live and in green, named</b> — every shell call and edit, in your own window.</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="extensions" data-es="extensiones">extensions</div>
+      <div class="c them" role="cell" data-en="Plugins in another language, tangled into the core" data-es="Plugins en otro lenguaje, enredados en el núcleo">Plugins in another language, tangled into the core</div>
+      <div class="c us" role="cell" data-en="<b>Modules you can delete</b> — folder plus one import line, and the CLI still compiles." data-es="<b>Módulos que puedes borrar</b> — la carpeta y una línea de import, y el CLI sigue compilando."><b>Modules you can delete</b> — folder plus one import line, and the CLI still compiles.</div></div>
+    <div class="row" role="row"><div class="c k" role="cell" data-en="configuration" data-es="configuración">configuration</div>
+      <div class="c them" data-en="Flags and config files to memorize" data-es="Flags y archivos de config que memorizar" role="cell">Flags and config files to memorize</div>
+      <div class="c us" role="cell" data-en="<b>Preferences, not parameters</b> — every module declares its own settings screen." data-es="<b>Preferencias, no parámetros</b> — cada módulo declara su pantalla de ajustes."><b>Preferences, not parameters</b> — every module declares its own settings screen.</div></div>
+  </div>
+</section>
+
 <section id="features">
-  <h2 data-en="Built different <span class='acc'>on purpose</span>" data-es="Hecho distinto <span class='acc'>a propósito</span>">Built different <span class="acc">on purpose</span></h2>
-  <p class="lead" data-en="The opencode interface you know — same layout, dialogs and keymap — with an engine that is only Go, and modules other agents don't have."
-     data-es="La interfaz de opencode que ya conoces — mismo diseño, diálogos y teclas — con un motor que es solo Go, y módulos que otros agentes no tienen.">The opencode interface you know — same layout, dialogs and keymap — with an engine that is only Go, and modules other agents don't have.</p>
+  <div class="sec-head">
+    <p class="prompt"><span class="u">you@gopencode</span>:<span class="d">~</span>$ ls features/</p>
+    <h2 data-en="The opencode interface, <span class='acc'>a Go engine</span>"
+        data-es="La interfaz de opencode, <span class='acc'>un motor en Go</span>">The opencode interface, <span class="acc">a Go engine</span></h2>
+    <p class="lead" data-en="Same layout, dialogs and keymap — verified cell by cell against the real thing — with modules other agents don't have."
+       data-es="Mismo diseño, diálogos y teclas — verificado celda por celda contra el original — con módulos que otros agentes no tienen.">Same layout, dialogs and keymap — verified cell by cell against the real thing — with modules other agents don't have.</p>
+  </div>
   <div class="grid">
-    <div class="card"><h3><span class="ic">◆</span><span data-en="One static binary" data-es="Un binario estático">One static binary</span></h3>
-      <p data-en="Pure Go, <code>CGO_ENABLED=0</code>. No Node, no Bun, no MSVC, no background server, no extra console windows on Windows. Copy it anywhere and run it — even Termux on your phone."
-         data-es="Go puro, <code>CGO_ENABLED=0</code>. Sin Node, sin Bun, sin MSVC, sin servidor en segundo plano, sin ventanas de consola extra en Windows. Cópialo donde sea y córrelo — incluso en Termux en tu teléfono.">Pure Go, <code>CGO_ENABLED=0</code>. No Node, no Bun, no MSVC, no background server, no extra console windows on Windows. Copy it anywhere and run it — even Termux on your phone.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Your providers, via /login" data-es="Tus providers, con /login">Your providers, via /login</span></h3>
-      <p data-en="Clean install selects no model and asks for <code>/login</code>. Connect any OpenAI-compatible provider, llama.cpp included, or the CommandCode module. Nothing is the silent default."
-         data-es="La instalación limpia no selecciona ningún modelo y pide <code>/login</code>. Conecta cualquier provider compatible con OpenAI, llama.cpp incluido, o el módulo CommandCode. Nada es el default silencioso.">Clean install selects no model and asks for <code>/login</code>. Connect any OpenAI-compatible provider, llama.cpp included, or the CommandCode module. Nothing is the silent default.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="An MCP server, built in" data-es="Un servidor MCP integrado">An MCP server, built in</span></h3>
-      <p data-en="ChatGPT, Claude or Muse on the web connect to your terminal and work with full access — every action visible live, in green, named. Not a plugin: a module you can delete from source."
-         data-es="ChatGPT, Claude o Muse en la web se conectan a tu terminal y trabajan con acceso total — cada acción visible en vivo, en verde, con su nombre. No es un plugin: es un módulo que puedes borrar del código.">ChatGPT, Claude or Muse on the web connect to your terminal and work with full access — every action visible live, in green, named. Not a plugin: a module you can delete from source.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Per-client PINs" data-es="PIN propio por cliente">Per-client PINs</span></h3>
-      <p data-en="<code>/login-mcp</code> manages clients like <code>/login</code> manages providers: add one under your name, it gets its own PIN and URL. Delete it and only its PIN dies."
-         data-es="<code>/login-mcp</code> gestiona clientes como <code>/login</code> gestiona providers: agregas uno con tu nombre y recibe su PIN y su URL. Lo eliminas y solo muere su PIN."><code>/login-mcp</code> manages clients like <code>/login</code> manages providers: add one under your name, it gets its own PIN and URL. Delete it and only its PIN dies.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Public tunnels, pure Go" data-es="Túneles públicos en Go puro">Public tunnels, pure Go</span></h3>
-      <p data-en="A temporary public HTTPS URL for the MCP server — and for any local project port with <code>/tunnel-start</code> — spoken in pure Go. No downloaded tunnel binary."
-         data-es="Una URL pública HTTPS temporal para el servidor MCP — y para cualquier puerto local de tus proyectos con <code>/tunnel-start</code> — hablada en Go puro. Sin descargar binarios de túnel.">A temporary public HTTPS URL for the MCP server — and for any local project port with <code>/tunnel-start</code> — spoken in pure Go. No downloaded tunnel binary.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Files both ways" data-es="Archivos en ambos sentidos">Files both ways</span></h3>
-      <p data-en="Clients share files out through temporary per-file-token links, and upload files in with no size limit — streamed straight to disk, every step traced in green."
-         data-es="Los clientes comparten archivos con enlaces temporales con token propio, y suben archivos sin límite de tamaño — directo a disco, cada paso con rastro verde.">Clients share files out through temporary per-file-token links, and upload files in with no size limit — streamed straight to disk, every step traced in green.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Sessions that survive" data-es="Sesiones que sobreviven">Sessions that survive</span></h3>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Your providers, via /login" data-es="Tus providers, con /login">Your providers, via /login</span></h3>
+      <p data-en="A clean install selects no model and asks for <code>/login</code>. Any OpenAI-compatible provider, llama.cpp included, or the CommandCode module. Nothing is the silent default."
+         data-es="La instalación limpia no selecciona ningún modelo y pide <code>/login</code>. Cualquier provider compatible con OpenAI, llama.cpp incluido, o el módulo CommandCode. Nada es el default silencioso.">A clean install selects no model and asks for <code>/login</code>. Any OpenAI-compatible provider, llama.cpp included, or the CommandCode module. Nothing is the silent default.</p></div>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Public tunnels, pure Go" data-es="Túneles públicos en Go puro">Public tunnels, pure Go</span></h3>
+      <p data-en="A temporary public HTTPS URL for the MCP server — and for any local project port with <code>/tunnel-start</code>. No downloaded tunnel binary, no account."
+         data-es="Una URL pública HTTPS temporal para el servidor MCP — y para cualquier puerto local con <code>/tunnel-start</code>. Sin descargar binarios de túnel, sin cuenta.">A temporary public HTTPS URL for the MCP server — and for any local project port with <code>/tunnel-start</code>. No downloaded tunnel binary, no account.</p></div>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Files both ways" data-es="Archivos en ambos sentidos">Files both ways</span></h3>
+      <p data-en="Clients share files out through temporary per-file-token links, and upload files in with <b>no size limit</b> — streamed straight to disk, traced in green."
+         data-es="Los clientes comparten archivos con enlaces temporales con token propio, y suben archivos <b>sin límite de tamaño</b> — directo a disco, con rastro verde.">Clients share files out through temporary per-file-token links, and upload files in with <b>no size limit</b> — streamed straight to disk, traced in green.</p></div>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Sessions that survive" data-es="Sesiones que sobreviven">Sessions that survive</span></h3>
       <p data-en="Tabs per project, persisted at every turn, short model-generated titles, <code>/rewind</code> checkpoints, export to Markdown/JSON. An abrupt close loses nothing."
          data-es="Pestañas por proyecto, guardadas en cada turno, títulos cortos generados por el modelo, checkpoints con <code>/rewind</code>, exportar a Markdown/JSON. Un cierre abrupto no pierde nada.">Tabs per project, persisted at every turn, short model-generated titles, <code>/rewind</code> checkpoints, export to Markdown/JSON. An abrupt close loses nothing.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Skills &amp; subagents" data-es="Skills y subagentes">Skills &amp; subagents</span></h3>
-      <p data-en="Claude Code-style skills from <code>~/.gopencode/skills</code>, a seeded set on first run, subagents via the task tool, todos and multi-select questions in the transcript."
-         data-es="Skills estilo Claude Code desde <code>~/.gopencode/skills</code>, un set inicial en el primer arranque, subagentes con la herramienta task, todos y preguntas de selección múltiple en la transcripción.">Claude Code-style skills from <code>~/.gopencode/skills</code>, a seeded set on first run, subagents via the task tool, todos and multi-select questions in the transcript.</p></div>
-    <div class="card"><h3><span class="ic">◆</span><span data-en="Modules you can delete" data-es="Módulos que puedes borrar">Modules you can delete</span></h3>
-      <p data-en="The golden rule: remove a module's folder and its one import line and the CLI still compiles and works. Preferences live in <code>/settings</code> → Advanced → Modules. No command-line parameters to memorize."
-         data-es="La regla de oro: borra la carpeta de un módulo y su única línea de import y el CLI sigue compilando y funcionando. Las preferencias viven en <code>/settings</code> → Advanced → Modules. Sin parámetros que memorizar.">The golden rule: remove a module's folder and its one import line and the CLI still compiles and works. Preferences live in <code>/settings</code> → Advanced → Modules. No command-line parameters to memorize.</p></div>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Skills &amp; subagents" data-es="Skills y subagentes">Skills &amp; subagents</span></h3>
+      <p data-en="Claude Code-style skills from <code>~/.gopencode/skills</code>, seeded on first run, subagents via the task tool, todos and multi-select questions in the transcript."
+         data-es="Skills estilo Claude Code desde <code>~/.gopencode/skills</code>, sembradas en el primer arranque, subagentes con la herramienta task, todos y preguntas de selección múltiple.">Claude Code-style skills from <code>~/.gopencode/skills</code>, seeded on first run, subagents via the task tool, todos and multi-select questions in the transcript.</p></div>
+    <div class="card"><h3><span class="ic">┃</span><span data-en="Headless when you want it" data-es="Headless cuando lo necesitas">Headless when you want it</span></h3>
+      <p data-en="<code>gopencode run \"summarize README.md\"</code> for scripts and CI, text or JSONL out, honest exit codes. The TUI is the product; the CLI is free."
+         data-es="<code>gopencode run \"summarize README.md\"</code> para scripts y CI, salida en texto o JSONL, códigos de salida honestos. La TUI es el producto; el CLI viene gratis."><code>gopencode run "summarize README.md"</code> for scripts and CI, text or JSONL out, honest exit codes. The TUI is the product; the CLI is free.</p></div>
   </div>
 </section>
 
 <section id="shots">
-  <h2 data-en="What makes it <span class='acc'>different</span>, on screen" data-es="Lo que lo hace <span class='acc'>distinto</span>, en pantalla">What makes it <span class="acc">different</span>, on screen</h2>
-  <p class="lead" data-en="Real captures from the current build — the parts other terminal agents don't have."
-     data-es="Capturas reales del build actual — las partes que otros agentes de terminal no tienen.">Real captures from the current build — the parts other terminal agents don't have.</p>
-  <div class="shots">
-    <figure class="shot wide">
-      <img src="img/mcp-green.png" alt="An MCP client working live in green inside the user's window" loading="lazy">
-      <figcaption><b data-en="Web clients work in your window, in green" data-es="Los clientes web trabajan en tu ventana, en verde">Web clients work in your window, in green</b>
-      <span data-en="ChatGPT connected over MCP runs shell and writes files right in your session — every action named, green, and live. Full access, total visibility, no hidden 'task running'."
-            data-es="ChatGPT conectado por MCP corre shell y escribe archivos en tu propia sesión — cada acción con nombre, en verde y en vivo. Acceso total, visibilidad total, sin un genérico 'task running' escondido.">ChatGPT connected over MCP runs shell and writes files right in your session — every action named, green, and live. Full access, total visibility, no hidden 'task running'.</span></figcaption>
+  <div class="sec-head">
+    <p class="prompt"><span class="u">you@gopencode</span>:<span class="d">~</span>$ open screenshots/ <span style="color:var(--dim)"># real captures, current build</span></p>
+    <h2 data-en="What makes it different, <span class='acc'>on screen</span>"
+        data-es="Lo que lo hace distinto, <span class='acc'>en pantalla</span>">What makes it different, <span class="acc">on screen</span></h2>
+  </div>
+
+  <div class="feat">
+    <figure>
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode — New session</span></div>
+      <img src="img/mcp-green.png" width="1554" height="960" loading="lazy" decoding="async"
+           alt="ChatGPT connected over MCP running shell commands and writing files, shown live in green inside the user's gopencode window"
+           data-alt-en="ChatGPT connected over MCP running shell commands and writing files, shown live in green inside the user's gopencode window"
+           data-alt-es="ChatGPT conectado por MCP corriendo comandos de shell y escribiendo archivos, en vivo y en verde dentro de la ventana de gopencode del usuario">
     </figure>
-    <figure class="shot">
-      <img src="img/login-mcp.png" alt="/login-mcp client list with per-client PINs" loading="lazy">
-      <figcaption><b data-en="/login-mcp: clients like providers" data-es="/login-mcp: clientes como providers">/login-mcp: clients like providers</b>
-      <span data-en="Add a client under your name; it gets its own PIN. Edit, delete, revoke — one client at a time, not everyone at once."
-            data-es="Agrega un cliente con tu nombre; recibe su PIN propio. Editar, eliminar, revocar — un cliente a la vez, no a todos de golpe.">Add a client under your name; it gets its own PIN. Edit, delete, revoke — one client at a time, not everyone at once.</span></figcaption>
+    <div class="txt">
+      <p class="k">01 · MCP SERVER</p>
+      <h3 data-en="Web clients work in your window, in green" data-es="Los clientes web trabajan en tu ventana, en verde">Web clients work in your window, in green</h3>
+      <p data-en="ChatGPT, Claude or Muse on the web connect to the built-in MCP server and get the full harness: shell, read, write, edit, grep, web. Nothing hides behind a generic “task running” — you watch every action land, named and green, in the window you already have open."
+         data-es="ChatGPT, Claude o Muse en la web se conectan al servidor MCP integrado y reciben el harness completo: shell, read, write, edit, grep, web. Nada se esconde tras un genérico «task running» — ves cada acción aterrizar, con nombre y en verde, en la ventana que ya tienes abierta.">ChatGPT, Claude or Muse on the web connect to the built-in MCP server and get the full harness: shell, read, write, edit, grep, web. Nothing hides behind a generic “task running” — you watch every action land, named and green, in the window you already have open.</p>
+      <ul>
+        <li data-en="Full access, total visibility — the credential is the only gate" data-es="Acceso total, visibilidad total — la credencial es la única puerta">Full access, total visibility — the credential is the only gate</li>
+        <li data-en="Sessions re-link themselves after a restart or tunnel drop" data-es="Las sesiones se re-vinculan solas tras un reinicio o caída del túnel">Sessions re-link themselves after a restart or tunnel drop</li>
+        <li data-en="Clients can act in your window — no extra session needed" data-es="Los clientes pueden actuar en tu ventana — sin abrir otra sesión">Clients can act in your window — no extra session needed</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feat rev">
+    <figure>
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode — /login-mcp</span></div>
+      <img src="img/login-mcp.png" width="1554" height="938" loading="lazy" decoding="async"
+           alt="The /login-mcp client list: created clients with their own PIN, one connected"
+           data-alt-en="The /login-mcp client list: created clients with their own PIN, one connected"
+           data-alt-es="La lista de clientes de /login-mcp: clientes creados con su PIN propio, uno conectado">
     </figure>
-    <figure class="shot">
-      <img src="img/connection-dialog.png" alt="Short connection dialog with public tunnel URL" loading="lazy">
-      <figcaption><b data-en="One short dialog, public URL" data-es="Un diálogo corto, URL pública">One short dialog, public URL</b>
-      <span data-en="The public tunnel URL with that client's PIN lands in the dialog by itself. Copy, paste into ChatGPT or Claude web, done. Ctrl+R rotates the global token."
-            data-es="La URL pública del túnel con el PIN de ese cliente llega sola al diálogo. Copias, pegas en ChatGPT o Claude web y listo. Ctrl+R rota el token global.">The public tunnel URL with that client's PIN lands in the dialog by itself. Copy, paste into ChatGPT or Claude web, done. Ctrl+R rotates the global token.</span></figcaption>
+    <div class="txt">
+      <p class="k">02 · /login-mcp</p>
+      <h3 data-en="Clients managed like providers" data-es="Clientes gestionados como providers">Clients managed like providers</h3>
+      <p data-en="<code>/login</code> manages the models you connect to. <code>/login-mcp</code> manages the clients that connect to you: add one under your name and it gets its own PIN and URL; rename it; delete it and only its PIN dies. The quick global token still exists for one-off connections — rotating it revokes everyone on it, nobody else."
+         data-es="<code>/login</code> gestiona los modelos a los que te conectas. <code>/login-mcp</code> gestiona los clientes que se conectan a ti: agregas uno con tu nombre y recibe su PIN y su URL; lo renombras; lo eliminas y solo muere su PIN. El token global rápido sigue existiendo para conexiones sueltas — rotarlo revoca a los que entraron con él, a nadie más."><code>/login</code> manages the models you connect to. <code>/login-mcp</code> manages the clients that connect to you: add one under your name and it gets its own PIN and URL; rename it; delete it and only its PIN dies. The quick global token still exists for one-off connections — rotating it revokes everyone on it, nobody else.</p>
+      <ul>
+        <li data-en="Duplicate name? First Enter warns, second confirms the replace" data-es="¿Nombre duplicado? El primer Enter avisa, el segundo confirma el reemplazo">Duplicate name? First Enter warns, second confirms the replace</li>
+        <li data-en="Press <code>c</code> to see and copy a client's URL again" data-es="Pulsa <code>c</code> para ver y copiar la URL de un cliente otra vez">Press <code>c</code> to see and copy a client's URL again</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feat">
+    <figure>
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode — connection</span></div>
+      <img src="img/connection-dialog.png" width="1554" height="938" loading="lazy" decoding="async"
+           alt="The short connection dialog showing the public tunnel URL with the client's PIN masked"
+           data-alt-en="The short connection dialog showing the public tunnel URL with the client's PIN masked"
+           data-alt-es="El diálogo corto de conexión mostrando la URL pública del túnel con el PIN del cliente enmascarado">
     </figure>
-    <figure class="shot">
-      <img src="img/tunnels.png" alt="/tunnels dialog with an active public tunnel" loading="lazy">
-      <figcaption><b data-en="Tunnels for your projects" data-es="Túneles para tus proyectos">Tunnels for your projects</b>
-      <span data-en="<code>/tunnel-start 5173 my-site</code> gives any local dev server a temporary public URL — for you, the model, and MCP clients alike."
-            data-es="<code>/tunnel-start 5173 my-site</code> le da a cualquier servidor local una URL pública temporal — para ti, para el modelo y para los clientes MCP."><code>/tunnel-start 5173 my-site</code> gives any local dev server a temporary public URL — for you, the model, and MCP clients alike.</span></figcaption>
+    <div class="txt">
+      <p class="k">03 · CONNECTION</p>
+      <h3 data-en="One short dialog. The URL lands by itself." data-es="Un diálogo corto. La URL llega sola.">One short dialog. The URL lands by itself.</h3>
+      <p data-en="Create a client and the dialog fills in with the public tunnel URL carrying its PIN — no closing, no re-opening, no hunting through settings. If a tunnel is already up, the same URL is reused. <code>Ctrl+R</code> rotates the global token right there, press again to confirm."
+         data-es="Creas un cliente y el diálogo se llena solo con la URL pública del túnel llevando su PIN — sin cerrar, sin reabrir, sin buscar en ajustes. Si ya hay un túnel arriba, se reutiliza la misma URL. <code>Ctrl+R</code> rota el token global ahí mismo, otra vez para confirmar.">Create a client and the dialog fills in with the public tunnel URL carrying its PIN — no closing, no re-opening, no hunting through settings. If a tunnel is already up, the same URL is reused. <code>Ctrl+R</code> rotates the global token right there, press again to confirm.</p>
+      <ul>
+        <li data-en="Tunnel off? Local only, any Host accepted — point your own Cloudflare tunnel at it" data-es="¿Túnel apagado? Solo local, cualquier Host aceptado — apunta tu propio túnel de Cloudflare">Tunnel off? Local only, any Host accepted — point your own Cloudflare tunnel at it</li>
+        <li data-en="No command-line arguments, anywhere" data-es="Sin argumentos de línea de comandos, en ningún lado">No command-line arguments, anywhere</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feat rev">
+    <figure>
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode — /tunnels</span></div>
+      <img src="img/tunnels.png" width="1554" height="938" loading="lazy" decoding="async"
+           alt="The /tunnels dialog with an active public tunnel to a local project"
+           data-alt-en="The /tunnels dialog with an active public tunnel to a local project"
+           data-alt-es="El diálogo /tunnels con un túnel público activo hacia un proyecto local">
     </figure>
-    <figure class="shot">
-      <img src="img/settings-mcp.png" alt="MCP server preferences in settings" loading="lazy">
-      <figcaption><b data-en="Preferences, not parameters" data-es="Preferencias, no parámetros">Preferences, not parameters</b>
-      <span data-en="Every module declares its own settings screen. Tunnel on/off, port, linked agents, regenerate PIN — all in <code>/settings</code>, nothing to memorize."
-            data-es="Cada módulo declara su pantalla de ajustes. Túnel sí/no, puerto, agentes vinculados, regenerar PIN — todo en <code>/settings</code>, nada que memorizar.">Every module declares its own settings screen. Tunnel on/off, port, linked agents, regenerate PIN — all in <code>/settings</code>, nothing to memorize.</span></figcaption>
+    <div class="txt">
+      <p class="k">04 · TUNNELS MODULE</p>
+      <h3 data-en="Public URLs for your local projects" data-es="URLs públicas para tus proyectos locales">Public URLs for your local projects</h3>
+      <p data-en="<code>/tunnel-start 5173 my-site</code> gives any local dev server a temporary public HTTPS URL — for you in the browser, for the model, and for MCP clients, who can raise and list tunnels with tools of their own. Pure Go, no tunnel binary to download."
+         data-es="<code>/tunnel-start 5173 my-site</code> le da a cualquier servidor local una URL pública HTTPS temporal — para ti en el navegador, para el modelo y para los clientes MCP, que pueden levantar y listar túneles con sus propias herramientas. Go puro, sin binarios de túnel que descargar."><code>/tunnel-start 5173 my-site</code> gives any local dev server a temporary public HTTPS URL — for you in the browser, for the model, and for MCP clients, who can raise and list tunnels with tools of their own. Pure Go, no tunnel binary to download.</p>
+    </div>
+  </div>
+
+  <div class="feat">
+    <figure>
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>gopencode — /settings</span></div>
+      <img src="img/settings-mcp.png" width="1554" height="938" loading="lazy" decoding="async"
+           alt="MCP server preferences under Settings, Advanced, Modules"
+           data-alt-en="MCP server preferences under Settings, Advanced, Modules"
+           data-alt-es="Preferencias del servidor MCP en Ajustes, Avanzado, Módulos">
     </figure>
+    <div class="txt">
+      <p class="k">05 · MODULES</p>
+      <h3 data-en="Preferences, not parameters" data-es="Preferencias, no parámetros">Preferences, not parameters</h3>
+      <p data-en="Every module declares its own settings screen under <code>/settings</code> → Advanced → Modules: tunnel on/off, port, linked agents, regenerate PIN. And the golden rule holds — delete a module's folder and its one import line and the CLI still compiles and works, its settings section gone with it."
+         data-es="Cada módulo declara su pantalla de ajustes en <code>/settings</code> → Advanced → Modules: túnel sí/no, puerto, agentes vinculados, regenerar PIN. Y la regla de oro se cumple — borra la carpeta de un módulo y su única línea de import y el CLI sigue compilando y funcionando, su sección de ajustes desaparece con él.">Every module declares its own settings screen under <code>/settings</code> → Advanced → Modules: tunnel on/off, port, linked agents, regenerate PIN. And the golden rule holds — delete a module's folder and its one import line and the CLI still compiles and works, its settings section gone with it.</p>
+    </div>
   </div>
 </section>
 
 <section id="mcp">
-  <h2 data-en="Connect a web client in <span class='acc'>three steps</span>" data-es="Conecta un cliente web en <span class='acc'>tres pasos</span>">Connect a web client in <span class="acc">three steps</span></h2>
-  <p class="lead" data-en="No OAuth dance, no config files. The credential is the only gate — treat the URL like a password."
-     data-es="Sin baile de OAuth, sin archivos de configuración. La credencial es la única puerta — trata la URL como una contraseña.">No OAuth dance, no config files. The credential is the only gate — treat the URL like a password.</p>
+  <div class="sec-head">
+    <p class="prompt"><span class="u">you@gopencode</span>:<span class="d">~</span>$ /login-mcp</p>
+    <h2 data-en="Connect a web client in <span class='acc'>three steps</span>"
+        data-es="Conecta un cliente web en <span class='acc'>tres pasos</span>">Connect a web client in <span class="acc">three steps</span></h2>
+    <p class="lead" data-en="No OAuth dance, no config files. The credential is the only gate — treat the URL like a password."
+       data-es="Sin baile de OAuth, sin archivos de configuración. La credencial es la única puerta — trata la URL como una contraseña.">No OAuth dance, no config files. The credential is the only gate — treat the URL like a password.</p>
+  </div>
   <div class="steps">
     <div class="step"><h3 data-en="Create the client" data-es="Crea el cliente">Create the client</h3>
       <p data-en="Run <code>/login-mcp</code>, choose <b>Add MCP client</b>, give it your name. gopencode generates its PIN and starts the server."
@@ -238,50 +465,70 @@ footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
 </section>
 
 <section id="install">
-  <h2 data-en="Install" data-es="Instalar">Install</h2>
-  <p class="lead" data-en="Download from the <a href='https://github.com/ThowiLabs/gopencode/releases/latest'>latest release</a>, then let the binary install itself. Config lives in <code>~/.gopencode</code>."
-     data-es="Descarga desde la <a href='https://github.com/ThowiLabs/gopencode/releases/latest'>última release</a> y deja que el binario se instale solo. La config vive en <code>~/.gopencode</code>.">Download from the <a href="https://github.com/ThowiLabs/gopencode/releases/latest">latest release</a>, then let the binary install itself. Config lives in <code>~/.gopencode</code>.</p>
-  <div class="install">
-    <div class="card"><h3>Windows</h3>
-      <p data-en="No admin, no extra console windows. Installs to <code>%LOCALAPPDATA%\Programs\gopencode</code> and joins your user Path."
-         data-es="Sin admin, sin ventanas de consola extra. Se instala en <code>%LOCALAPPDATA%\Programs\gopencode</code> y entra a tu Path de usuario.">No admin, no extra console windows. Installs to <code>%LOCALAPPDATA%\Programs\gopencode</code> and joins your user Path.</p>
-      <pre>gopencode.exe --install
-gopencode</pre></div>
-    <div class="card"><h3>Linux</h3>
-      <p data-en="Installs to <code>~/.local/bin</code>. If that is not on your PATH, it prints the exact line to add — it never edits your profile."
-         data-es="Se instala en <code>~/.local/bin</code>. Si no está en tu PATH, imprime la línea exacta a agregar — nunca edita tu perfil.">Installs to <code>~/.local/bin</code>. If that is not on your PATH, it prints the exact line to add — it never edits your profile.</p>
-      <pre>chmod +x gopencode
-./gopencode --install
-gopencode</pre></div>
-    <div class="card"><h3>Termux</h3>
-      <p data-en="Android arm64 build. <code>--install</code> detects Termux and lands in <code>$PREFIX/bin</code>, already on PATH. Config under your Termux <code>$HOME</code>."
-         data-es="Build Android arm64. <code>--install</code> detecta Termux y cae en <code>$PREFIX/bin</code>, ya en el PATH. La config bajo tu <code>$HOME</code> de Termux.">Android arm64 build. <code>--install</code> detects Termux and lands in <code>$PREFIX/bin</code>, already on PATH. Config under your Termux <code>$HOME</code>.</p>
-      <pre><span class="c"># build it yourself:</span>
-CGO_ENABLED=0 GOOS=android \
-  GOARCH=arm64 go build \
-  -o gopencode ./cmd/gopencode
-./gopencode --install</pre></div>
+  <div class="sec-head">
+    <p class="prompt"><span class="u">you@gopencode</span>:<span class="d">~</span>$ ./gopencode --install</p>
+    <h2 data-en="Install" data-es="Instalar">Install</h2>
+    <p class="lead" data-en="Download from the <a href='https://github.com/ThowiLabs/gopencode/releases/latest'>latest release</a>, then let the binary install itself. Config lives in <code>~/.gopencode</code>."
+       data-es="Descarga desde la <a href='https://github.com/ThowiLabs/gopencode/releases/latest'>última release</a> y deja que el binario se instale solo. La config vive en <code>~/.gopencode</code>.">Download from the <a href="https://github.com/ThowiLabs/gopencode/releases/latest">latest release</a>, then let the binary install itself. Config lives in <code>~/.gopencode</code>.</p>
   </div>
-  <p style="margin-top:22px;color:var(--mut)" data-en="First run: no model is selected. Run <code class='inl'>/login</code>, connect a provider, and go. Headless too: <code class='inl'>gopencode run \"summarize README.md\"</code>."
-     data-es="Primer arranque: ningún modelo seleccionado. Corre <code class='inl'>/login</code>, conecta un provider y listo. También headless: <code class='inl'>gopencode run \"summarize README.md\"</code>.">First run: no model is selected. Run <code class="inl">/login</code>, connect a provider, and go. Headless too: <code class="inl">gopencode run "summarize README.md"</code>.</p>
+  <div class="install">
+    <div class="win">
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>powershell — windows</span></div>
+      <div class="body">
+        <p data-en="No admin, no extra console windows. Installs to <code>%LOCALAPPDATA%\Programs\gopencode</code> and joins your user Path."
+           data-es="Sin admin, sin ventanas de consola extra. Se instala en <code>%LOCALAPPDATA%\Programs\gopencode</code> y entra a tu Path de usuario.">No admin, no extra console windows. Installs to <code>%LOCALAPPDATA%\Programs\gopencode</code> and joins your user Path.</p>
+        <pre><span class="g">PS&gt;</span> .\gopencode.exe --install
+<span class="g">PS&gt;</span> gopencode</pre>
+      </div>
+    </div>
+    <div class="win">
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>bash — linux</span></div>
+      <div class="body">
+        <p data-en="Installs to <code>~/.local/bin</code>. If that is not on your PATH, it prints the exact line to add — it never edits your profile."
+           data-es="Se instala en <code>~/.local/bin</code>. Si no está en tu PATH, imprime la línea exacta a agregar — nunca edita tu perfil.">Installs to <code>~/.local/bin</code>. If that is not on your PATH, it prints the exact line to add — it never edits your profile.</p>
+        <pre><span class="g">$</span> chmod +x gopencode
+<span class="g">$</span> ./gopencode --install
+<span class="g">$</span> gopencode</pre>
+      </div>
+    </div>
+    <div class="win">
+      <div class="bar" aria-hidden="true"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span>bash — termux</span></div>
+      <div class="body">
+        <p data-en="Android arm64 build. <code>--install</code> detects Termux and lands in <code>$PREFIX/bin</code>, already on PATH. Config under your Termux <code>$HOME</code>."
+           data-es="Build Android arm64. <code>--install</code> detecta Termux y cae en <code>$PREFIX/bin</code>, ya en el PATH. La config bajo tu <code>$HOME</code> de Termux.">Android arm64 build. <code>--install</code> detects Termux and lands in <code>$PREFIX/bin</code>, already on PATH. Config under your Termux <code>$HOME</code>.</p>
+        <pre><span class="c"># build it yourself:</span>
+<span class="g">$</span> CGO_ENABLED=0 GOOS=android \
+    GOARCH=arm64 go build \
+    -o gopencode ./cmd/gopencode
+<span class="g">$</span> ./gopencode --install</pre>
+      </div>
+    </div>
+  </div>
+  <p class="first" data-en="First run: no model is selected. Run <code>/login</code>, connect a provider, and go."
+     data-es="Primer arranque: ningún modelo seleccionado. Corre <code>/login</code>, conecta un provider y listo.">First run: no model is selected. Run <code>/login</code>, connect a provider, and go.</p>
 </section>
 </main>
 
 <footer><div class="wrap">
-  <span data-en="gopencode — independent project, not associated with opencode. MIT license."
-        data-es="gopencode — proyecto independiente, no asociado con opencode. Licencia MIT.">gopencode — independent project, not associated with opencode. MIT license.</span>
-  <span><a href="https://github.com/ThowiLabs/gopencode">github.com/ThowiLabs/gopencode</a> ·
+  <span data-en="gopencode — independent project, not associated with opencode."
+        data-es="gopencode — proyecto independiente, no asociado con opencode.">gopencode — independent project, not associated with opencode.</span>
+  <span class="mono"><a href="https://github.com/ThowiLabs/gopencode">github.com/ThowiLabs/gopencode</a> ·
   <a href="https://github.com/ThowiLabs/gopencode/releases/latest" data-en="Releases" data-es="Releases">Releases</a></span>
 </div></footer>
 
 <script>
 (function(){
+  "use strict";
   var btn=document.getElementById('langBtn');
   function set(lang){
     document.documentElement.lang=lang;
     document.querySelectorAll('[data-en]').forEach(function(el){
       var v=el.getAttribute('data-'+lang);
       if(v!==null) el.innerHTML=v;
+    });
+    document.querySelectorAll('[data-alt-en]').forEach(function(el){
+      var v=el.getAttribute('data-alt-'+lang);
+      if(v!==null) el.setAttribute(el.tagName==='IMG'?'alt':'aria-label',v);
     });
     btn.textContent = lang==='en' ? 'ES' : 'EN';
     try{localStorage.setItem('gopencode-lang',lang);}catch(e){}
@@ -293,6 +540,28 @@ CGO_ENABLED=0 GOOS=android \
   btn.addEventListener('click',function(){
     set(document.documentElement.lang==='es'?'en':'es');
   });
+
+  /* ticker */
+  var items=['PURE GO','CGO_ENABLED=0','ONE STATIC BINARY','MCP SERVER BUILT IN','PER-CLIENT PINs','LIVE IN GREEN','GRADIO TUNNELS','NO SIZE LIMIT UPLOADS','DELETABLE MODULES','TERMUX READY','NO NODE','NO TYPESCRIPT'];
+  var half=items.map(function(t){return '<b>'+t+'</b><span class="sep">◆</span>';}).join('');
+  document.getElementById('ticker').innerHTML=half+half;
+
+  /* hero feed + typing, respecting reduced motion */
+  var rows=document.querySelectorAll('#feed .row');
+  var reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(reduced){ rows.forEach(function(r){r.classList.add('show');}); return; }
+  rows.forEach(function(r,i){ setTimeout(function(){r.classList.add('show');},700+i*900); });
+  var phrases=['Ask anything… "Fix a TODO in the codebase"','/login-mcp','ChatGPT, review this diff with me','/tunnel-start 5173 my-site'];
+  var el=document.getElementById('typed'),pi=0;
+  function type(){
+    var text=phrases[pi%phrases.length],i=0;
+    el.textContent='';
+    var t=setInterval(function(){
+      i++; el.textContent=text.slice(0,i);
+      if(i>=text.length){ clearInterval(t); pi++; setTimeout(type,2600); }
+    },42);
+  }
+  setTimeout(type,900);
 })();
 </script>
 </body>

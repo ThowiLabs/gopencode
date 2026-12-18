@@ -350,6 +350,7 @@ func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts m
 		m.mu.Unlock()
 		var dialog *module.CommandDialog
 		if srv != nil {
+			srv.noteShownDialog("")
 			dialog = srv.startDialog()
 		} else {
 			dialog = &module.CommandDialog{

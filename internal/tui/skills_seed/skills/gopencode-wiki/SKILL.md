@@ -138,7 +138,15 @@ Muse, Claude Code) le encarguen tareas:
   que Linked agents en settings, con el mismo
   editar/borrar. Escribir `/login-mcp` completo, o elegirlo
   en el popup tras escribir `/login`, abre MCP clients —
-  nunca la lista de proveedores.
+  nunca la lista de proveedores. Si el diálogo de un
+  cliente se abre con el túnel aún levantando, lo dice y
+  etiqueta la URL loopback como local; la URL pública con
+  su PIN aterriza sola en el mismo diálogo abierto (y un
+  fallo del túnel también), sin cerrar ni volver a pulsar
+  `c`. Crear un cliente o pulsar `c` con el servidor ya
+  corriendo reutiliza la URL pública existente. La URL de
+  `/start-mcp` lleva el token global; cada cliente creado
+  tiene su PIN y su URL.
 - `/start-mcp` arranca el servidor y muestra un diálogo con la
   URL y la URL con token (botón Copy link, que copia por OSC52
   y funciona también en servidores sin escritorio). Esc solo
@@ -274,7 +282,11 @@ Muse, Claude Code) le encarguen tareas:
   tarea ni petición tras el cual la fila de estado pasa a idle
   estática; el servidor sigue escuchando hasta `/stop-mcp`.
   `"tunnel": false` desactiva el túnel público (solo
-  loopback). Una clave vieja `"fullControl"` se ignora. Todo
+  loopback, p. ej. con tu propio túnel de Cloudflare
+  delante: en ese modo no hay guardia de Host, se acepta
+  cualquier Host y la credencial es la única puerta, sin
+  allowlist; con el túnel encendido el Host debe ser
+  loopback o el host del túnel). Una clave vieja `"fullControl"` se ignora. Todo
   eso se edita sin tocar JSON en `/settings` → Advanced →
   Modules → MCP server: estado en vivo, Connection URL
   (arranca el servidor si está parado y abre el diálogo con la

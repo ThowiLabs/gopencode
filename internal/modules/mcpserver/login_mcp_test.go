@@ -11,12 +11,17 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/gradio"
+	"github.com/ThowiLabs/gopencode/internal/gradio/fakefrp"
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
@@ -309,5 +314,235 @@ func TestLoginMCPStoppedAndDisabled(t *testing.T) {
 		if err != nil || result.List == nil {
 			t.Fatalf("%s = %+v, %v; want the rebuilt list", action, result, err)
 		}
+	}
+}
+
+// waitTunnelDialog polls the host activities for a tunnel
+// refresh dialog with the wanted ID and copy text.
+func waitTunnelDialog(t *testing.T, host *fakeHost, wantID, wantCopy string) *module.CommandDialog {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, ev := range host.activities() {
+			if ev.Kind == module.ActivityTunnel && ev.Dialog != nil &&
+				ev.Dialog.ID == wantID && ev.Dialog.CopyText == wantCopy {
+				return ev.Dialog
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no tunnel refresh dialog id=%q copy=%q; events: %+v", wantID, wantCopy, host.activities())
+	return nil
+}
+
+// TestLoginMCPClientDialogRefreshesWhenTunnelLands is the
+// user's bug: creating a client with the Gradio tunnel on
+// showed only the local URL (tunnel still starting) and the
+// open dialog never updated when the public URL landed — the
+// tunnel refresh carried the global-token server dialog,
+// whose ID never matches the client dialog. The open client
+// dialog must switch to the public URL with the client's PIN
+// by itself; a tunnel failure must land in it too.
+func TestLoginMCPClientDialogRefreshesWhenTunnelLands(t *testing.T) {
+	fake := fakefrp.New(t)
+	defer fake.Close()
+	release := make(chan struct{})
+	prevReq, prevDial := tunnelRequestImpl, tunnelDialImpl
+	tunnelRequestImpl = func(ctx context.Context) (gradio.Server, error) {
+		select {
+		case <-release:
+			return gradio.Server{Host: "127.0.0.1", Port: fake.Port()}, nil
+		case <-ctx.Done():
+			return gradio.Server{}, ctx.Err()
+		}
+	}
+	tunnelDialImpl = func(ctx context.Context, srv gradio.Server) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Addr())
+	}
+	t.Cleanup(func() { tunnelRequestImpl, tunnelDialImpl = prevReq, prevDial })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, secretsFile),
+		[]byte(`{"token":"`+agentsTestToken+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mod := &Module{}
+	host := newFakeHost()
+	opts := loginMCPOpts(dir)
+	defer func() { _ = mod.Stop(context.Background()) }()
+
+	// Create with the tunnel on but still starting: the dialog
+	// says so plainly, labels the local URL local, and never
+	// tells the user to close it and press c again.
+	result := addClientViaPrompt(t, mod, host, opts, "Trabajo", false)
+	if result.Dialog == nil {
+		t.Fatalf("add result = %+v, want the client dialog", result)
+	}
+	entries := registryEntries(t, dir)
+	pin := entries[0]["pin"].(string)
+	joined := strings.Join(result.Dialog.Lines, "\n")
+	if !strings.Contains(joined, "Public tunnel starting") ||
+		!strings.Contains(joined, "Local URL") ||
+		strings.Contains(joined, "press c") {
+		t.Fatalf("starting dialog lines:\n%s", joined)
+	}
+	if !strings.Contains(result.Dialog.CopyText, "127.0.0.1") ||
+		!strings.Contains(result.Dialog.CopyText, "?token="+pin) {
+		t.Fatalf("starting copy text = %q, want the local PIN URL", result.Dialog.CopyText)
+	}
+	clientDialogID := result.Dialog.ID
+
+	// The tunnel lands: the refresh targets the OPEN client
+	// dialog (same ID) with the public URL carrying the PIN.
+	close(release)
+	wantPublic := fake.URL + "/mcp?token=" + pin
+	refreshed := waitTunnelDialog(t, host, clientDialogID, wantPublic)
+	if !strings.Contains(strings.Join(refreshed.Lines, "\n"), wantPublic) {
+		t.Fatalf("refreshed lines do not show the public PIN URL:\n%s", strings.Join(refreshed.Lines, "\n"))
+	}
+
+	// c shows the same public dialog.
+	rowID := result.List.Rows[0].ID
+	result, err := mod.ListAction(context.Background(), host, opts, "client-url:login-mcp", rowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Dialog == nil || result.Dialog.CopyText != wantPublic {
+		t.Fatalf("c dialog = %+v, want copy %q", result.Dialog, wantPublic)
+	}
+
+	// Creating another client against the running server
+	// reuses the SAME public host immediately — no restart,
+	// no re-raised tunnel, no "starting" state.
+	result = addClientViaPrompt(t, mod, host, opts, "Casa", false)
+	entries = registryEntries(t, dir)
+	var casaPIN string
+	for _, e := range entries {
+		if e["custom_name"] == "Casa" {
+			casaPIN = e["pin"].(string)
+		}
+	}
+	if result.Dialog == nil || result.Dialog.CopyText != fake.URL+"/mcp?token="+casaPIN ||
+		strings.Contains(strings.Join(result.Dialog.Lines, "\n"), "starting") {
+		t.Fatalf("second client dialog = %+v, want the existing public host at once", result.Dialog)
+	}
+
+	// /start-mcp names its URL as the global token's and
+	// points created clients at /login-mcp; showing it makes
+	// IT the dialog tunnel refreshes target again.
+	result, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(result.Dialog.Lines, "\n")
+	if !strings.Contains(joined, "global token") || !strings.Contains(joined, "/login-mcp") {
+		t.Fatalf("start dialog does not name the global token:\n%s", joined)
+	}
+	mod.mu.Lock()
+	srv := mod.server
+	mod.mu.Unlock()
+	srv.onTunnelState(gradio.State{URL: fake.URL})
+	waitTunnelDialog(t, host, "mcp-server", fake.URL+"/mcp?token="+agentsTestToken)
+}
+
+// TestLoginMCPClientDialogShowsTunnelFailure: when the tunnel
+// fails after the client dialog is open, the refresh lands in
+// that dialog with the failure and the local fallback.
+func TestLoginMCPClientDialogShowsTunnelFailure(t *testing.T) {
+	release := make(chan struct{})
+	prevReq := tunnelRequestImpl
+	tunnelRequestImpl = func(ctx context.Context) (gradio.Server, error) {
+		select {
+		case <-release:
+			return gradio.Server{}, fmt.Errorf("no network")
+		case <-ctx.Done():
+			return gradio.Server{}, ctx.Err()
+		}
+	}
+	t.Cleanup(func() { tunnelRequestImpl = prevReq })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, secretsFile),
+		[]byte(`{"token":"`+agentsTestToken+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mod := &Module{}
+	host := newFakeHost()
+	opts := loginMCPOpts(dir)
+	defer func() { _ = mod.Stop(context.Background()) }()
+
+	result := addClientViaPrompt(t, mod, host, opts, "Trabajo", false)
+	if result.Dialog == nil {
+		t.Fatalf("add result = %+v, want the client dialog", result)
+	}
+	localCopy := result.Dialog.CopyText
+	close(release)
+	refreshed := waitTunnelDialog(t, host, result.Dialog.ID, localCopy)
+	joined := strings.Join(refreshed.Lines, "\n")
+	if !strings.Contains(joined, "Public tunnel failed") ||
+		!strings.Contains(joined, "Local URL") ||
+		strings.Contains(joined, "press c") {
+		t.Fatalf("failure dialog lines:\n%s", joined)
+	}
+}
+
+// TestMCPServerTunnelOffAcceptsAnyHost: local-only mode (the
+// user's own Cloudflare tunnel in front) has no Host guard —
+// a Cloudflare-style hostname with a valid client PIN works
+// on /mcp, and /files/ + /files/upload/ answer their bare 404
+// instead of 403. The credential is the only gate.
+func TestMCPServerTunnelOffAcceptsAnyHost(t *testing.T) {
+	dir := t.TempDir()
+	writeTunnelOffSettings(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, secretsFile),
+		[]byte(`{"token":"`+agentsTestToken+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mod := &Module{}
+	host := newFakeHost()
+	opts := loginMCPOpts(dir)
+	defer func() { _ = mod.Stop(context.Background()) }()
+	result := addClientViaPrompt(t, mod, host, opts, "Trabajo", false)
+	if result.Dialog == nil {
+		t.Fatalf("add result = %+v, want the client dialog", result)
+	}
+	pin := registryEntries(t, dir)[0]["pin"].(string)
+	base := mod.Status().URL
+
+	post := func(path, method, hostHeader, credential string) int {
+		req, _ := http.NewRequest(method, strings.TrimSuffix(base, "/mcp")+path,
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Host = hostHeader
+		req.Header.Set("Content-Type", "application/json")
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := post("/mcp", "POST", "mcp.midominio.com", pin); got != http.StatusOK {
+		t.Errorf("cloudflare host + PIN: HTTP %d, want 200", got)
+	}
+	if got := post("/mcp", "POST", "mcp.midominio.com", "wrong-pin"); got != http.StatusUnauthorized {
+		t.Errorf("cloudflare host + wrong PIN: HTTP %d, want 401 (auth unchanged)", got)
+	}
+	if got := post("/files/nope?token=x", "GET", "mcp.midominio.com", ""); got != http.StatusNotFound {
+		t.Errorf("files foreign host: HTTP %d, want bare 404, not 403", got)
+	}
+	if got := post("/files/upload/nope?token=x", "PUT", "mcp.midominio.com", ""); got != http.StatusNotFound {
+		t.Errorf("upload foreign host: HTTP %d, want bare 404, not 403", got)
 	}
 }

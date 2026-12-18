@@ -227,7 +227,12 @@ Copy link — or clicking the URL itself — copies it (OSC52, so
 it works on headless servers too, with a clip.exe fallback on
 Windows). The URL changes on every reconnect and expires (72 h–7
 d); if the tunnel fails, the server keeps working on loopback
-and says so, retrying in the background. Auth is a persistent
+and says so, retrying in the background. With the tunnel on,
+requests must carry a loopback Host or the current tunnel
+host (DNS-rebinding guard); with it off (local-only, your own
+Cloudflare tunnel in front) there is no Host guard — any Host
+is accepted and the credential is the only gate, so no
+allowlist is needed for your hostname. Auth is a persistent
 static token — or a created client's own PIN (below) — sent
 as an `Authorization: Bearer` header or as
 `?token=` in the URL — treat the token URL like a password;
@@ -274,7 +279,15 @@ steps. Opening the list starts nothing; the same list, with
 the same edit/delete behavior, lives in settings as Linked
 agents. Typing `/login-mcp` in full, or picking it from the
 slash popup after typing `/login`, opens MCP clients —
-never the provider list.
+never the provider list. A client dialog shown while the
+tunnel is still starting says so and labels the loopback URL
+local; the public URL with that client's PIN then lands in
+the same open dialog by itself (a tunnel failure lands there
+too) — no closing and pressing `c` again. Creating a client
+or pressing `c` against a running server reuses the public
+URL it already has; nothing restarts or re-raises the tunnel
+for a client dialog. The `/start-mcp` URL carries the global
+token; created clients have their own PIN and URL.
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,

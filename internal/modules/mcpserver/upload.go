@@ -426,8 +426,7 @@ func (s *server) uploadFlightEnd(id string) {
 }
 
 // handleUpload serves PUT /files/upload/{id}?token=…: the
-// same Host guard as /mcp (loopback or the current tunnel
-// host), then the registry. Every miss is the same bare 404
+// same Host guard as /mcp (allowedHost), then the registry. Every miss is the same bare 404
 // as a download miss — no body, no hint which part was
 // wrong. A validated PUT streams its body to a temp file in
 // the destination directory (no size limit, never buffered
@@ -437,7 +436,7 @@ func (s *server) uploadFlightEnd(id string) {
 // file and keeps the token, so the client may retry the
 // same URL until it expires.
 func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackHost(r.Host) && r.Host != s.tunnelHost() {
+	if !s.allowedHost(r) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}

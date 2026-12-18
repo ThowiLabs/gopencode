@@ -175,11 +175,11 @@ func (r *fileRegistry) take(id, token string) (*sharedFile, bool) {
 }
 
 // handleFile serves GET /files/{id}?token=…: the same Host
-// guard as /mcp (loopback or the current tunnel host), then
+// guard as /mcp (allowedHost), then
 // the registry. Every miss is the same bare 404 — no body, no
 // hint which part was wrong.
 func (s *server) handleFile(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackHost(r.Host) && r.Host != s.tunnelHost() {
+	if !s.allowedHost(r) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}

@@ -24,7 +24,16 @@ in visible tabs, one at a time in FIFO order, with full access
   settings Linked agents sub-list, so edit/delete behave
   identically in both. Typing `/login-mcp` in full, or
   picking it from the slash popup after typing `/login`,
-  opens MCP clients — never the provider list.
+  opens MCP clients — never the provider list. A client
+  dialog shown while the tunnel is still starting says so
+  and labels the loopback URL local; the public URL with
+  that client's PIN lands in the same open dialog by itself
+  when the tunnel comes up (a failure lands there too).
+  Creating a client or pressing `c` against a running
+  server reuses the public URL it already has — nothing
+  restarts or re-raises the tunnel for a client dialog. The
+  `/start-mcp` URL carries the global token; created clients
+  have their own PIN and URL.
 - `/stop-mcp` stops it. Disabling the module in `/modules` or
   quitting gopencode also stops it; queued/running remote tasks
   are cancelled then.
@@ -283,8 +292,7 @@ is `unknown session`. The agent does not see shares in its
 history.
 
 The link is `GET /files/{id}?token=…` on the same server and
-mux, under the same Host guard (loopback or the tunnel
-host), so it works through the public tunnel URL and on
+mux, under the same Host guard as `/mcp`, so it works through the public tunnel URL and on
 localhost; the answer carries both URLs when the tunnel is
 up. The token is per file (32 random bytes), never the
 server token: leaking a file URL gives that one snapshot,
@@ -352,8 +360,8 @@ in 15m).`). Only the client's own session is accepted (omit
 its history.
 
 The link is `PUT /files/upload/{id}?token=<redacted> on the same
-server and mux, under the same Host guard (loopback or the
-tunnel host), so it works through the public tunnel URL and
+server and mux, under the same Host guard as `/mcp`, so
+it works through the public tunnel URL and
 on localhost; the answer carries both URLs when the tunnel
 is up. The token is per upload (32 random bytes), never the
 server token: leaking an upload URL gives that one
@@ -406,10 +414,17 @@ remote clients the same. Turn it off with
 `"tunnel": false` in `mcpServer`. The tunnel honours
 `$HTTPS_PROXY` (HTTP CONNECT) when one is set.
 
-Requests must carry a loopback Host or the current tunnel
-host; any other Host is refused (DNS-rebinding guard).
-Origin is not gated — connector traffic carries a foreign
-Origin, and the token is the credential.
+With the tunnel on, requests must carry a loopback Host or
+the current tunnel host; any other Host is refused
+(DNS-rebinding guard). With the tunnel off (local-only, your
+own Cloudflare tunnel in front) there is no Host guard at
+all, on `/mcp`, `/files/` and `/files/upload/` alike: any
+Host is accepted and the credential — global token or
+client PIN, rate-limited as always — is the only gate, so
+your Cloudflare hostname works with no allowlist to
+maintain. Origin is not gated either way — connector
+traffic carries a foreign Origin, and the credential is
+the gate.
 
 The tunnel client is `internal/gradio`, a shared internal
 package (the FRP wire protocol, the tunnel client, and

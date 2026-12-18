@@ -702,8 +702,10 @@ func TestMCPServerAuthAndHandshake(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("foreign origin: HTTP %d, want 200", resp.StatusCode)
 	}
-	// Foreign Host: 403 (DNS-rebinding guard), even with the
-	// token.
+	// Foreign Host with the tunnel OFF: accepted — local-only
+	// mode has no Host guard (the user's own Cloudflare
+	// tunnel carries its hostname); the token is the gate.
+	// With the tunnel ON the guard stays (tunnel test).
 	hostReq, _ := http.NewRequest("POST", info.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	hostReq.Host = "evil.example"
 	hostReq.Header.Set("Content-Type", "application/json")
@@ -713,8 +715,8 @@ func TestMCPServerAuthAndHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostResp.Body.Close()
-	if hostResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("foreign host: HTTP %d, want 403", hostResp.StatusCode)
+	if hostResp.StatusCode != http.StatusOK {
+		t.Fatalf("foreign host, tunnel off: HTTP %d, want 200", hostResp.StatusCode)
 	}
 
 	// Header token + initialize negotiates the requested legacy
@@ -1138,6 +1140,20 @@ func TestMCPServerTunnelPublicURL(t *testing.T) {
 	}
 	if challenge := resp.Header.Get("WWW-Authenticate"); !strings.Contains(challenge, "https://"+publicHost+"/.well-known/oauth-protected-resource/mcp") {
 		t.Fatalf("challenge = %q, want https metadata on the tunnel host", challenge)
+	}
+	// Tunnel ON keeps the Host guard: a foreign Host is 403
+	// even with the token.
+	req, _ = http.NewRequest("POST", st.URL, strings.NewReader(initBody))
+	req.Host = "evil.example"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign host, tunnel on: HTTP %d, want 403", resp.StatusCode)
 	}
 }
 

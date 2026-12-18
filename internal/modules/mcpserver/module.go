@@ -185,6 +185,7 @@ func (m *Module) runStart(ctx context.Context, host module.TaskHost, opts module
 	m.mu.Unlock()
 	var dialog *module.CommandDialog
 	if srv != nil {
+		srv.noteShownDialog("")
 		dialog = srv.startDialog()
 	} else {
 		// Stopped between Start and here: fall back to the

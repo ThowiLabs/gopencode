@@ -149,6 +149,9 @@ func (m *Module) clientDialogResult(host module.TaskHost, opts module.StartOptio
 	if current, found := srv.store.Agent(rec.ID); found {
 		rec = current
 	}
+	// This client's dialog is the one a tunnel-state refresh
+	// must rebuild (the public URL lands in it live).
+	srv.noteShownDialog(rec.ID)
 	st := m.Status()
 	result := module.CommandResult{
 		Dialog:  srv.clientDialog(rec),

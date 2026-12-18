@@ -96,7 +96,7 @@ var skillsSeedFS embed.FS
 // — same caveat. Version 20 teaches it /login-mcp (Add with
 // its own PIN, c shows the URL again, exact dispatch) —
 // same caveat.
-const skillsSeedVersion = 20
+const skillsSeedVersion = 21
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

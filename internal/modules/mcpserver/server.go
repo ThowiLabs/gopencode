@@ -102,6 +102,13 @@ type server struct {
 	tunnel       *gradio.Client
 	tunnelURL    string
 	tunnelErr    string
+	// shownClientID is the created client whose connection
+	// dialog was last shown ("" when the server dialog was):
+	// a tunnel-state refresh rebuilds THAT dialog, so the
+	// public URL lands in the dialog the user is looking at
+	// instead of a global-token dialog whose ID never
+	// matches it.
+	shownClientID string
 	auth         *authLimiter
 	// files is the share_file link registry (files.go): it
 	// lives and dies with this server run.
@@ -316,9 +323,13 @@ func (s *server) startTunnel() {
 }
 
 // onTunnelState records a tunnel change and wakes the TUI with
-// a fresh status — and a fresh dialog when one is open, so the
-// public URL lands in the /start-mcp dialog that is already
-// showing "starting…".
+// a fresh status — and a fresh copy of whichever connection
+// dialog was last shown, so the public URL lands in the dialog
+// already open: the /start-mcp dialog, or a created client's
+// dialog with that client's PIN (the Add flow shows it while
+// the tunnel is still starting). The TUI replaces the open
+// dialog only when the IDs match, so a refresh never pops a
+// dialog open when none is showing.
 func (s *server) onTunnelState(st gradio.State) {
 	s.mu.Lock()
 	s.tunnelURL = st.URL
@@ -328,8 +339,34 @@ func (s *server) onTunnelState(st gradio.State) {
 		ModuleID: ModuleID,
 		Kind:     module.ActivityTunnel,
 		Status:   s.status(),
-		Dialog:   s.startDialog(),
+		Dialog:   s.refreshDialog(),
 	})
+}
+
+// noteShownDialog records which connection dialog was just
+// shown: a created client's (its registry ID), or "" for the
+// server dialog. Display call sites only — refreshes read it,
+// never write it.
+func (s *server) noteShownDialog(clientID string) {
+	s.mu.Lock()
+	s.shownClientID = clientID
+	s.mu.Unlock()
+}
+
+// refreshDialog rebuilds the last shown connection dialog from
+// current state: the client's, from its current registry entry
+// (renamed since, or gone — then the server dialog), or the
+// server dialog.
+func (s *server) refreshDialog() *module.CommandDialog {
+	s.mu.Lock()
+	clientID := s.shownClientID
+	s.mu.Unlock()
+	if clientID != "" {
+		if rec, found := s.store.Agent(clientID); found && rec.created() {
+			return s.clientDialog(rec)
+		}
+	}
+	return s.startDialog()
 }
 
 func (s *server) info() module.ServerInfo {
@@ -368,6 +405,26 @@ func (s *server) credentialURLs(credential string) (local, public string) {
 		public = tunnel + "/mcp?token=" + url.QueryEscape(credential)
 	}
 	return local, public
+}
+
+// allowedHost is the Host guard shared by /mcp, /files/ and
+// /files/upload/. With the public tunnel ON, the Host must be
+// loopback (direct access) or the current tunnel host (web
+// clients arrive with the gradio.live Host); anything else is
+// a DNS-rebinding or vhost-confusion attempt. With the tunnel
+// OFF (local-only mode, the user's own Cloudflare tunnel in
+// front) there is no Host guard at all: requests arrive with
+// whatever hostname his tunnel carries, and the credential —
+// global token or client PIN, rate-limited as always — is
+// the only gate. No allowlist to maintain.
+func (s *server) allowedHost(r *http.Request) bool {
+	s.mu.Lock()
+	tunnelOn := s.cfg.Tunnel
+	s.mu.Unlock()
+	if !tunnelOn {
+		return true
+	}
+	return isLoopbackHost(r.Host) || r.Host == s.tunnelHost()
 }
 
 // tunnelHost is the current public tunnel host
@@ -432,7 +489,9 @@ func (s *server) startDialog() *module.CommandDialog {
 			"Bearer header or the ?token= above. Each client "+
 			"gets its own tabs — reconnecting reuses them, and "+
 			"connecting alone opens none; tasks run one at a "+
-			"time, in order. Clients with their own name and PIN: /login-mcp.",
+			"time, in order. This URL carries the global token; "+
+			"created clients have their own PIN and their own "+
+			"URL in /login-mcp.",
 	)
 	lines = append(lines,
 		"",
@@ -470,10 +529,14 @@ func (s *server) startDialog() *module.CommandDialog {
 // clientDialog builds a created client's connection dialog
 // (/login-mcp Add, and c on its row to see/copy it again):
 // the public URL with the client's PIN first when the tunnel
-// is up, the loopback one otherwise with the tunnel state
-// said honestly. Its dialog ID is the client's, so a tunnel
-// Activity refresh of the server dialog never replaces it
-// with the global-token URL.
+// is up — the same public host the server already has, never
+// a re-raised tunnel. While the tunnel is still starting the
+// dialog says so and labels the loopback URL local; the
+// tunnel-state refresh (refreshDialog) then swaps the public
+// URL into this same open dialog when it lands, or the
+// failure when it does not. Its dialog ID is the client's, so
+// a refresh of the server dialog never replaces it with the
+// global-token URL, and vice versa.
 func (s *server) clientDialog(rec agentRecord) *module.CommandDialog {
 	st := s.status()
 	local, public := s.credentialURLs(rec.PIN)
@@ -493,21 +556,32 @@ func (s *server) clientDialog(rec agentRecord) *module.CommandDialog {
 				"It connects as "+rec.displayName()+" whatever name the client reports.",
 		)
 	} else {
-		lines = append(lines,
-			"URL with this client's PIN (treat it like a password):",
-			local,
-			"",
-			"This URL only works from this machine.",
-		)
-		if st.Message != "" {
-			lines = append(lines, st.Message)
-			s.mu.Lock()
-			tunnelOn := s.cfg.Tunnel
-			s.mu.Unlock()
-			if tunnelOn {
-				lines = append(lines,
-					"Close this dialog and press c on the client again for the public URL once the tunnel is up.")
-			}
+		s.mu.Lock()
+		tunnelOn, tunnelErr := s.cfg.Tunnel, s.tunnelErr
+		s.mu.Unlock()
+		switch {
+		case tunnelOn && tunnelErr == "":
+			lines = append(lines,
+				"Public tunnel starting…",
+				"The public URL with this client's PIN appears here as soon as the tunnel is up.",
+				"",
+				"Local URL with this client's PIN (this machine only; treat it like a password):",
+				local,
+			)
+		case tunnelOn:
+			lines = append(lines,
+				st.Message,
+				"",
+				"Local URL with this client's PIN (this machine only; treat it like a password):",
+				local,
+			)
+		default:
+			lines = append(lines,
+				"Local URL with this client's PIN (treat it like a password):",
+				local,
+				"",
+				"Public tunnel is off: this URL only works from this machine, or through your own tunnel pointed at the local port.",
+			)
 		}
 	}
 	lines = append(lines,
@@ -685,14 +759,11 @@ func stableClientID(normalizedName, credential string) string {
 }
 
 func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	// The Host must be loopback (direct access) or the current
-	// tunnel host (web clients arrive with the gradio.live
-	// Host). Anything else is a DNS-rebinding or vhost-confusion
-	// attempt. Origin is deliberately not gated: connector
-	// traffic legitimately carries a foreign Origin, and the
-	// token is the credential — a rebound browser request does
-	// not know it.
-	if !isLoopbackHost(r.Host) && r.Host != s.tunnelHost() {
+	// Host guard: allowedHost. Origin is deliberately not
+	// gated: connector traffic legitimately carries a foreign
+	// Origin, and the credential is the gate — a rebound
+	// browser request does not know it.
+	if !s.allowedHost(r) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}

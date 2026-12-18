@@ -571,19 +571,42 @@ func TestModuleHostMultiClientFIFO(t *testing.T) {
 		t.Fatalf("task ids %q / %q, want distinct high-entropy ids", handleA.ID, handleB.ID)
 	}
 
-	// A foreign session id is refused: B cannot run in A's tab.
-	foreignCh := make(chan error, 1)
+	// No ownership restriction: B may run a task in A's tab; it
+	// queues FIFO behind A and B like any remote action.
+	// Cancel it so the FIFO expectations below stay two tasks.
+	foreignCh := make(chan startResult, 1)
 	go func() {
-		_, err := host.StartTask(context.Background(), module.TaskRequest{
-			Client: clientB, Prompt: "hijack", SessionID: ensured["client-a"].ID,
+		h, err := host.StartTask(context.Background(), module.TaskRequest{
+			Client: clientB, Prompt: "in A's tab", SessionID: ensured["client-a"].ID,
 		})
-		foreignCh <- err
+		foreignCh <- startResult{h, err}
 	}()
-	m = pump.pumpUntil(t, m, "foreign session refused", func(m Model) bool {
+	var handleForeign module.TaskHandle
+	m = pump.pumpUntil(t, m, "foreign session accepted", func(m Model) bool {
 		select {
-		case err := <-foreignCh:
-			if err == nil {
-				t.Fatal("StartTask into another client's session succeeded, want refusal")
+		case res := <-foreignCh:
+			if res.err != nil {
+				t.Fatalf("StartTask into another client's session: %v", res.err)
+			}
+			handleForeign = res.handle
+			return true
+		default:
+			return false
+		}
+	})
+	if handleForeign.SessionID != ensured["client-a"].ID || handleForeign.State != module.TaskQueued {
+		t.Fatalf("foreign task = %+v, want queued in A's tab", handleForeign)
+	}
+	cancelCh := make(chan error, 1)
+	go func() {
+		_, _, err := host.CancelTask(context.Background(), handleForeign.ID)
+		cancelCh <- err
+	}()
+	m = pump.pumpUntil(t, m, "foreign task cancelled", func(m Model) bool {
+		select {
+		case err := <-cancelCh:
+			if err != nil {
+				t.Fatalf("CancelTask foreign: %v", err)
 			}
 			return true
 		default:

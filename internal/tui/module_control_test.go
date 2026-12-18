@@ -1,11 +1,13 @@
 package tui
 
 // Tests for external-client session controls (module_host.go):
-// multi-tab ownership, open/close/rename/set-model/list-models
+// multi-tab clients, open/close/rename/set-model/list-models
 // through the TaskHost, green traces, the strip naming the
-// action, model preferences untouched, and foreign/local/
-// unknown sessions refused indistinguishably. Fake model server
-// only; no real model, key or account.
+// acting client, model preferences untouched, and full access
+// to every open session — a client acts in another client's
+// tab and in the user's own window; only an invented id is
+// unknown. Fake model server only; no real model, key or
+// account.
 
 import (
 	"context"
@@ -41,6 +43,15 @@ func hostCall[T any](t *testing.T, pump *cmdPump, m *Model, what string, fn func
 		return done
 	})
 	return out.value, out.err
+}
+
+// hostCallErr is hostCall for calls that only answer an error.
+func hostCallErr(t *testing.T, pump *cmdPump, m *Model, what string, fn func() error) error {
+	t.Helper()
+	_, err := hostCall(t, pump, m, what, func() (struct{}, error) {
+		return struct{}{}, fn()
+	})
+	return err
 }
 
 func testModelWithTwoModels(t *testing.T, srvURL string) Model {
@@ -85,6 +96,10 @@ func TestModuleClientSessionControls(t *testing.T) {
 	ctx := context.Background()
 	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
 	clientB := module.ClientInfo{ID: "client-b", Name: "Claude Code", AuthMethod: "token-header", Kind: "mcp"}
+	// The initial tab's legacy "s1" id migrates to a durable id
+	// at its first save; pin a durable one so localID stays the
+	// id list_sessions would report.
+	m.sessions[0].id = NewDurableSessionID()
 	localID := m.sessions[0].id
 
 	aDefault, err := hostCall(t, pump, &m, "ensure A", func() (module.SessionInfo, error) {
@@ -93,10 +108,9 @@ func TestModuleClientSessionControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bDefault, err := hostCall(t, pump, &m, "ensure B", func() (module.SessionInfo, error) {
+	if _, err := hostCall(t, pump, &m, "ensure B", func() (module.SessionInfo, error) {
 		return host.EnsureClient(ctx, clientB)
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if m.active != 0 {
@@ -133,7 +147,7 @@ func TestModuleClientSessionControls(t *testing.T) {
 		t.Fatalf("strip does not name the open action: %q", strip)
 	}
 
-	// list_models: catalog + only A's sessions with their models.
+	// list_models: catalog + every open session with its model.
 	catalog, err := hostCall(t, pump, &m, "list models", func() (module.ModelCatalog, error) {
 		return host.ListModels(ctx, clientA)
 	})
@@ -144,15 +158,12 @@ func TestModuleClientSessionControls(t *testing.T) {
 		catalog.Models[1].ID != "acme/acme-2" || catalog.Models[1].Provider != "acme" {
 		t.Fatalf("catalog models = %+v", catalog.Models)
 	}
-	if len(catalog.Sessions) != 2 {
-		t.Fatalf("catalog sessions = %+v, want A's two tabs only", catalog.Sessions)
+	if len(catalog.Sessions) != 4 {
+		t.Fatalf("catalog sessions = %+v, want local + A default + A second + B default", catalog.Sessions)
 	}
 	for _, info := range catalog.Sessions {
-		if info.ClientID != "client-a" || info.Model != "acme/acme-1" {
-			t.Fatalf("catalog session = %+v, want A's tab on acme-1", info)
-		}
-		if info.ID == bDefault.ID || info.ID == localID {
-			t.Fatalf("catalog leaked a foreign/local session: %+v", info)
+		if info.Model != "acme/acme-1" {
+			t.Fatalf("catalog session = %+v, want acme-1 everywhere yet", info)
 		}
 	}
 
@@ -200,46 +211,72 @@ func TestModuleClientSessionControls(t *testing.T) {
 		t.Fatal("invalid set_model changed the session model")
 	}
 
-	// Ownership: foreign, local and invented sessions are the
-	// same "unknown session" on every control and on an
-	// explicit-session task.
-	attempts := []struct {
-		what   string
-		client module.ClientInfo
-		target string
+	// No ownership restriction: B changes the model and renames
+	// in A's tab and in the user's own window, traces naming B
+	// as the actor; the foreign tabs keep their owner and
+	// origin. Only an invented id is "unknown session", on
+	// every control and on an explicit-session task.
+	if _, err := hostCall(t, pump, &m, "B set model in local", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientB, localID, "acme/acme-2")
+	}); err != nil {
+		t.Fatalf("B set_model in the user's window: %v", err)
+	}
+	if m.sessionByID(localID).model != "acme/acme-2" {
+		t.Fatal("B set_model did not land in the user's window")
+	}
+	if trace := lastTrace(m.sessionByID(localID)); trace.OriginClient != "Claude Code" ||
+		!strings.Contains(trace.Body, "changed the model to acme/acme-2") {
+		t.Fatalf("cross-session set_model trace = %+v, want it naming Claude Code", trace)
+	}
+	if _, err := hostCall(t, pump, &m, "B set model back in local", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientB, localID, "acme/acme-1")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostCall(t, pump, &m, "B rename A's second", func() (module.SessionInfo, error) {
+		return host.RenameSession(ctx, clientB, opened.ID, "By B")
+	}); err != nil {
+		t.Fatalf("B rename in A's tab: %v", err)
+	}
+	if trace := lastTrace(m.sessionByID(opened.ID)); trace.OriginClient != "Claude Code" ||
+		!strings.Contains(trace.Body, "renamed this tab to “By B”") {
+		t.Fatalf("cross-session rename trace = %+v, want it naming Claude Code", trace)
+	}
+	if m.sessionByID(opened.ID).OriginClient != "ChatGPT" {
+		t.Fatal("acting in A's tab re-stamped its origin to the actor")
+	}
+	if _, err := hostCall(t, pump, &m, "A rename second back", func() (module.SessionInfo, error) {
+		return host.RenameSession(ctx, clientA, opened.ID, "Second")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []struct {
+		what string
+		fn   func() error
 	}{
-		{"B on A's second", clientB, opened.ID},
-		{"B on A's default", clientB, aDefault.ID},
-		{"A on local", clientA, localID},
-		{"A on invented", clientA, "ses_invented"},
-	}
-	for _, attempt := range attempts {
-		if _, err := hostCall(t, pump, &m, attempt.what+" set", func() (module.SessionInfo, error) {
-			return host.SetModel(ctx, attempt.client, attempt.target, "acme/acme-2")
-		}); err == nil || err.Error() != "unknown session" {
-			t.Fatalf("%s set_model err = %v, want unknown session", attempt.what, err)
+		{"set", func() error {
+			_, err := host.SetModel(ctx, clientA, "ses_invented", "acme/acme-2")
+			return err
+		}},
+		{"rename", func() error {
+			_, err := host.RenameSession(ctx, clientA, "ses_invented", "Hijacked")
+			return err
+		}},
+		{"close", func() error {
+			_, err := host.CloseSession(ctx, clientA, "ses_invented")
+			return err
+		}},
+		{"task", func() error {
+			_, err := host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "hijack", SessionID: "ses_invented"})
+			return err
+		}},
+	} {
+		if err := hostCallErr(t, pump, &m, "invented "+attempt.what, attempt.fn); err == nil || err.Error() != "unknown session" {
+			t.Fatalf("invented %s err = %v, want unknown session", attempt.what, err)
 		}
-		if _, err := hostCall(t, pump, &m, attempt.what+" rename", func() (module.SessionInfo, error) {
-			return host.RenameSession(ctx, attempt.client, attempt.target, "Hijacked")
-		}); err == nil || err.Error() != "unknown session" {
-			t.Fatalf("%s rename err = %v, want unknown session", attempt.what, err)
-		}
-		if _, err := hostCall(t, pump, &m, attempt.what+" close", func() (module.SessionInfo, error) {
-			return host.CloseSession(ctx, attempt.client, attempt.target)
-		}); err == nil || err.Error() != "unknown session" {
-			t.Fatalf("%s close err = %v, want unknown session", attempt.what, err)
-		}
-		if _, err := hostCall(t, pump, &m, attempt.what+" task", func() (module.TaskHandle, error) {
-			return host.StartTask(ctx, module.TaskRequest{Client: attempt.client, Prompt: "hijack", SessionID: attempt.target})
-		}); err == nil || err.Error() != "unknown session" {
-			t.Fatalf("%s start_task err = %v, want unknown session", attempt.what, err)
-		}
-	}
-	if m.sessionByID(opened.ID) == nil || m.sessionByID(opened.ID).title != "Second" {
-		t.Fatal("foreign attempts disturbed A's second tab")
 	}
 	if m.active != 0 {
-		t.Fatal("foreign attempts stole focus")
+		t.Fatal("cross-session actions stole focus")
 	}
 
 	// rename own tab, traced.
@@ -427,7 +464,8 @@ func TestModuleSetModelRunningAndQueued(t *testing.T) {
 // name, whatever connection id the module minted this run)
 // rebinds them instead of spawning a fresh tab per message:
 // the first restored tab in tab order becomes the default, the
-// rest stay owned extras, a different client cannot claim them,
+// rest stay owned extras, a different client cannot claim them
+// as its own (acting in them is full access, claiming is not),
 // and listing alone creates nothing.
 func TestModuleRestoredClientTabsRebind(t *testing.T) {
 	fake := newBlockingChatServer(t)
@@ -461,16 +499,16 @@ func TestModuleRestoredClientTabsRebind(t *testing.T) {
 	gpt := module.ClientInfo{ID: "stable-gpt", Name: "chatgpt", AuthMethod: "token-query", Kind: "mcp"}
 	claude := module.ClientInfo{ID: "stable-claude", Name: "Claude", AuthMethod: "token-query", Kind: "mcp"}
 
-	// Listing models first (a read): restored tabs are already
-	// reported as the client's own, and nothing is created.
+	// Listing models first (a read): every open session is
+	// reported with its model, and nothing is created.
 	catalog, err := hostCall(t, pump, &m, "list models after relaunch", func() (module.ModelCatalog, error) {
 		return host.ListModels(ctx, gpt)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Sessions) != 2 {
-		t.Fatalf("catalog sessions = %+v, want the 2 restored ChatGPT tabs", catalog.Sessions)
+	if len(catalog.Sessions) != 4 {
+		t.Fatalf("catalog sessions = %+v, want local + 3 restored tabs", catalog.Sessions)
 	}
 	if len(m.sessions) != 4 {
 		t.Fatalf("sessions = %d after list, want 4 (nothing created)", len(m.sessions))
@@ -507,9 +545,9 @@ func TestModuleRestoredClientTabsRebind(t *testing.T) {
 	}
 
 	// The extra restored tab is owned: an explicit-session task
-	// and controls accept it; Claude's restored tab and the
-	// local tab stay unknown to ChatGPT, and Claude cannot
-	// claim ChatGPT's tabs.
+	// and controls accept it. Claude's restored tab and the
+	// local tab are equally open to ChatGPT (full access), and
+	// Claude acting in ChatGPT's tabs does not claim them.
 	extra, err := hostCall(t, pump, &m, "task in restored extra", func() (module.TaskHandle, error) {
 		return host.StartTask(ctx, module.TaskRequest{Client: gpt, Prompt: "in extra", SessionID: "ses_restored_gpt_2"})
 	})
@@ -527,20 +565,26 @@ func TestModuleRestoredClientTabsRebind(t *testing.T) {
 		what   string
 		client module.ClientInfo
 		target string
+		title  string
 	}{
-		{"gpt on claude restored", gpt, "ses_restored_claude"},
-		{"gpt on local", gpt, localID},
-		{"claude on gpt restored", claude, "ses_restored_gpt_1"},
-		{"claude on gpt extra", claude, "ses_restored_gpt_2"},
+		{"gpt on claude restored", gpt, "ses_restored_claude", "Claude"},
+		{"gpt on local", gpt, localID, m.sessionByID(localID).title},
+		{"claude on gpt restored", claude, "ses_restored_gpt_1", "ChatGPT"},
+		{"claude on gpt extra", claude, "ses_restored_gpt_2", "ChatGPT extra"},
 	} {
 		if _, err := hostCall(t, pump, &m, attempt.what, func() (module.SessionInfo, error) {
-			return host.RenameSession(ctx, attempt.client, attempt.target, "Hijacked")
-		}); err == nil || err.Error() != "unknown session" {
-			t.Fatalf("%s err = %v, want unknown session", attempt.what, err)
+			return host.RenameSession(ctx, attempt.client, attempt.target, attempt.title)
+		}); err != nil {
+			t.Fatalf("%s rename err = %v, want full access to any open tab", attempt.what, err)
 		}
 	}
 	if len(m.sessions) != 4 {
-		t.Fatalf("sessions = %d after foreign attempts, want 4", len(m.sessions))
+		t.Fatalf("sessions = %d after cross-session renames, want 4", len(m.sessions))
+	}
+	// Acting never claims: ChatGPT's restored tabs still belong
+	// to ChatGPT after Claude renamed in them.
+	if owner, ok := m.moduleHost.sessionClients["ses_restored_gpt_1"]; !ok || owner.ID != gpt.ID {
+		t.Fatalf("gpt tab owner after claude acted = %+v, want still gpt", owner)
 	}
 
 	// Claude reconnecting rebinds its own restored tab as its
@@ -583,4 +627,166 @@ func TestModuleRestoredClientTabsRebind(t *testing.T) {
 		st, ok := host.TaskStatus(recreated.ID)
 		return ok && st.Terminal()
 	})
+}
+
+// TestModuleClientActsInUserWindow is the reported failure: the
+// user's own "New session" window showed yours:false and the
+// client self-refused to work there. Full access means the
+// client runs its task explicitly in that window — no new tab
+// opened, the prompt green and named as the client, the strip
+// naming it while it runs — and direct calls, set_model,
+// rename and close accept the window too.
+func TestModuleClientActsInUserWindow(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithTwoModels(t, fake.URL)
+	m.sessionStore = openTestPersistStore(t)
+	m.serverStatuses = map[string]module.ServerStatus{
+		"testserver": {
+			Running: true, Address: "127.0.0.1:9999", Clients: 1,
+			IdleAfter: time.Minute, LastActivity: time.Now(),
+		},
+	}
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	ctx := context.Background()
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+	m.sessions[0].id = NewDurableSessionID()
+	localID := m.sessions[0].id
+	m.sessions[0].title = "New session"
+	tabsBefore := len(m.sessions)
+
+	handle, err := hostCall(t, pump, &m, "task in user window", func() (module.TaskHandle, error) {
+		return host.StartTask(ctx, module.TaskRequest{Client: clientA, Prompt: "first list downloads", SessionID: localID})
+	})
+	if err != nil {
+		t.Fatalf("start_task in the user's window: %v", err)
+	}
+	if handle.SessionID != localID {
+		t.Fatalf("task session = %q, want the user's window %q", handle.SessionID, localID)
+	}
+	if len(m.sessions) != tabsBefore {
+		t.Fatalf("sessions = %d, want %d (no new tab opened)", len(m.sessions), tabsBefore)
+	}
+	// While it runs, the strip names the acting client, and the
+	// prompt in the user's window is green, named ChatGPT.
+	m = pump.pumpUntil(t, m, "user-window task in flight", func(Model) bool {
+		return len(fake.recordedModels()) == 1
+	})
+	if strip := stripANSI(strings.Join(m.serverStatusRows(), "\n")); !strings.Contains(strip, "ChatGPT") {
+		t.Fatalf("strip does not name the acting client: %q", strip)
+	}
+	local := m.sessionByID(localID)
+	found := false
+	for _, msg := range local.messages {
+		if msg.Role == "user" && msg.Body == "first list downloads" && msg.OriginClient == "ChatGPT" && msg.OriginKind == "mcp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("user window messages = %+v, want the green ChatGPT prompt", local.messages)
+	}
+	if local.OriginClient != "" {
+		t.Fatalf("user window origin re-stamped to %q, want untouched", local.OriginClient)
+	}
+	fake.releaseFirst()
+	m = pump.pumpUntil(t, m, "user-window task done", func(Model) bool {
+		st, ok := host.TaskStatus(handle.ID)
+		return ok && st.Terminal()
+	})
+	if st, _ := host.TaskStatus(handle.ID); st.State != module.TaskDone {
+		t.Fatalf("user-window task = %+v, want done", st)
+	}
+
+	// Direct shell in the user's window: green row naming the
+	// client, no new tab.
+	shelled, err := hostCall(t, pump, &m, "direct shell in user window", func() (module.DirectToolResult, error) {
+		return host.DirectTool(ctx, module.DirectToolRequest{
+			Client: clientA, SessionID: localID, Name: "shell",
+			Args: directArgs(t, map[string]any{"command": "echo in-user-window"}),
+		})
+	})
+	if err != nil || shelled.IsError || shelled.SessionID != localID ||
+		!strings.Contains(shelled.Text, "in-user-window") {
+		t.Fatalf("direct shell in user window = %+v, %v", shelled, err)
+	}
+	if row := lastTrace(m.sessionByID(localID)); row.Title != "shell" || row.OriginClient != "ChatGPT" {
+		t.Fatalf("direct row in user window = %+v, want green shell row naming ChatGPT", row)
+	}
+	if len(m.sessions) != tabsBefore {
+		t.Fatalf("sessions = %d after direct call, want %d", len(m.sessions), tabsBefore)
+	}
+
+	// set_model, rename and close accept the user's window too.
+	if _, err := hostCall(t, pump, &m, "set model in user window", func() (module.SessionInfo, error) {
+		return host.SetModel(ctx, clientA, localID, "acme/acme-2")
+	}); err != nil {
+		t.Fatalf("set_model in the user's window: %v", err)
+	}
+	if _, err := hostCall(t, pump, &m, "rename user window", func() (module.SessionInfo, error) {
+		return host.RenameSession(ctx, clientA, localID, "Downloads")
+	}); err != nil {
+		t.Fatalf("rename the user's window: %v", err)
+	}
+	if trace := lastTrace(m.sessionByID(localID)); trace.OriginClient != "ChatGPT" ||
+		!strings.Contains(trace.Body, "renamed this tab to “Downloads”") {
+		t.Fatalf("rename trace in user window = %+v", trace)
+	}
+	if _, err := hostCall(t, pump, &m, "close user window", func() (module.SessionInfo, error) {
+		return host.CloseSession(ctx, clientA, localID)
+	}); err != nil {
+		t.Fatalf("close the user's window: %v", err)
+	}
+	if m.sessionByID(localID) != nil {
+		t.Fatal("user window still open after client closed it")
+	}
+}
+
+// TestModuleListSessionsReportsDurableID: a fresh local tab
+// carries the legacy in-memory id "s1", which the first save
+// migrates. list_sessions must report the durable id, so the
+// session_id a client was told stays valid for later calls.
+func TestModuleListSessionsReportsDurableID(t *testing.T) {
+	fake := newBlockingChatServer(t)
+	m := testModelWithFakeProvider(t, fake.URL)
+	m.sessionStore = openTestPersistStore(t)
+	host := m.taskHost()
+	pump := newCmdPump()
+	pump.run(waitModuleHostCmd(m.moduleHost))
+	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
+	if m.sessions[0].id != "s1" {
+		t.Fatalf("initial tab id = %q, want legacy s1", m.sessions[0].id)
+	}
+	listed, err := hostCall(t, pump, &m, "list sessions", func() ([]module.SessionInfo, error) {
+		return host.ListSessions(clientA), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || !isDurableSessionID(listed[0].ID) {
+		t.Fatalf("listed = %+v, want one session with a durable id", listed)
+	}
+	if listed[0].ID != m.sessions[0].id {
+		t.Fatalf("listed id %q != tab id %q", listed[0].ID, m.sessions[0].id)
+	}
+	// The reported id targets the window and stays the same
+	// after the task's first save.
+	handle, err := hostCall(t, pump, &m, "task in listed window", func() (module.TaskHandle, error) {
+		return host.StartTask(context.Background(), module.TaskRequest{
+			Client: clientA, Prompt: "hello", SessionID: listed[0].ID,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.SessionID != listed[0].ID {
+		t.Fatalf("task session = %q, want listed %q", handle.SessionID, listed[0].ID)
+	}
+	m = pump.pumpUntil(t, m, "listed-window task done", func(Model) bool {
+		st, ok := host.TaskStatus(handle.ID)
+		return ok && st.Terminal()
+	})
+	if m.sessions[0].id != listed[0].ID {
+		t.Fatalf("tab id migrated to %q after save, want stable %q", m.sessions[0].id, listed[0].ID)
+	}
 }

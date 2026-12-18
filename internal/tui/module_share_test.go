@@ -99,6 +99,8 @@ func TestModuleShareFileRefusals(t *testing.T) {
 	m, pump, host, clientA, aDefault := shareTestModel(t, permFull)
 	ctx := context.Background()
 	clientB := module.ClientInfo{ID: "client-b", Name: "Claude", Kind: "mcp"}
+	// Pin a durable id: the legacy "s1" migrates at first save.
+	m.sessions[0].id = NewDurableSessionID()
 	localID := m.sessions[0].id
 
 	write := func(name, body string) {
@@ -158,17 +160,25 @@ func TestModuleShareFileRefusals(t *testing.T) {
 			t.Fatalf("share %q err = %v, want containing %q", tc.path, err, tc.want)
 		}
 	}
-	// Ownership: another client's tab, the local tab and an
-	// invented id are the same unknown session.
-	for _, session := range []string{aDefault.ID, localID, "ses_invented"} {
+	// No ownership restriction: another client's tab and the
+	// local tab accept the share; only an invented id is
+	// unknown session.
+	for _, session := range []string{aDefault.ID, localID} {
 		req := shareReq(clientB, "ok.txt")
 		req.SessionID = session
-		_, err := hostCall(t, pump, &m, "share foreign", func() (module.ShareFileResult, error) {
+		result, err := hostCall(t, pump, &m, "share cross-session", func() (module.ShareFileResult, error) {
 			return host.ShareFile(ctx, req)
 		})
-		if err == nil || err.Error() != "unknown session" {
-			t.Fatalf("share on %q err = %v, want unknown session", session, err)
+		if err != nil || result.SessionID != session {
+			t.Fatalf("share on %q = %+v, %v, want it to land there", session, result, err)
 		}
+	}
+	req := shareReq(clientB, "ok.txt")
+	req.SessionID = "ses_invented"
+	if _, err := hostCall(t, pump, &m, "share invented", func() (module.ShareFileResult, error) {
+		return host.ShareFile(ctx, req)
+	}); err == nil || err.Error() != "unknown session" {
+		t.Fatalf("share on invented err = %v, want unknown session", err)
 	}
 	// A symlink that stays inside shares its target's bytes
 	// under the target's name.

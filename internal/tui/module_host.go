@@ -33,11 +33,15 @@ import (
 //
 // Clients are first-class and plural: each connected client gets
 // its own default tab (created without stealing focus), may open
-// more tabs of its own, and owns its tasks. A client controls
-// only its own tabs — open, close, rename, change model, run a
-// task in a named one; the local user's tabs and other clients'
-// tabs are refused as unknown, indistinguishable from tabs that
-// do not exist, and there is no focus or delete-row control.
+// more tabs of its own, and owns its tasks. Full access means
+// full access: a client may also act in any other open tab —
+// the local user's window, another client's tab — by naming its
+// session id (start a task, direct call, share, upload, change
+// model, rename, close); only a session that is not open is
+// refused as unknown. There is no focus or delete-row control.
+// Acting in a foreign tab never rebinds or re-stamps it: the
+// tab keeps its owner and origin, and the acting client is
+// named on every row, trace and strip phrase it leaves there.
 // Execution serializes FIFO across clients —
 // the permission/question panels are singleton, so two remote
 // turns at once could steal each other's prompt — but start_task
@@ -149,8 +153,13 @@ type moduleListDialogState struct {
 // module goroutines (TaskStatus/WaitTask) and written only on the
 // update loop; done closes exactly once at the terminal state.
 type moduleTaskRecord struct {
-	mu         sync.Mutex
-	status     module.TaskStatus
+	mu     sync.Mutex
+	status module.TaskStatus
+	// client is the acting client, named on the prompt's green
+	// origin, the cancel trace and the strip — the task may run
+	// in a tab the client does not own (the user's window,
+	// another client's tab), so the tab's owner is not who acted.
+	client     module.ClientInfo
 	startIndex int // transcript index the turn's messages start at
 	done       chan struct{}
 	// seq is the remote-action arrival order, shared with
@@ -671,8 +680,8 @@ func (h moduleTaskHost) DirectTool(ctx context.Context, req module.DirectToolReq
 }
 
 // ShareFile accepts one share on the update loop (which
-// validates the session ownership and queues it FIFO with
-// tasks and direct calls) and waits for the snapshot off the
+// resolves the target session and queues it FIFO with tasks
+// and direct calls) and waits for the snapshot off the
 // loop, exactly like DirectTool: cancelling ctx drops a
 // queued share and interrupts a running one.
 func (h moduleTaskHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (module.ShareFileResult, error) {
@@ -696,8 +705,8 @@ func (h moduleTaskHost) ShareFile(ctx context.Context, req module.ShareFileReque
 }
 
 // RequestUpload accepts one upload reservation on the update
-// loop (which validates the session ownership and queues it
-// FIFO with tasks and direct calls) and waits for the
+// loop (which resolves the target session and queues it FIFO
+// with tasks and direct calls) and waits for the
 // reservation off the loop, exactly like ShareFile:
 // cancelling ctx drops a queued request.
 func (h moduleTaskHost) RequestUpload(ctx context.Context, req module.RequestUploadRequest) (module.RequestUploadResult, error) {
@@ -816,8 +825,15 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 		reply.ok = true
 	case "list-sessions":
 		// Rebind restored tabs so they report as the caller's
-		// own after a relaunch; listing creates nothing.
+		// own after a relaunch; listing creates nothing. A
+		// fresh local tab still carries its legacy in-memory
+		// id ("s1"), which the first save would migrate —
+		// migrate it now so the id reported here is the id
+		// later calls can keep using.
 		m.rebindClientSessions(req.client)
+		for i := range m.sessions {
+			m.migrateLegacySessionID(&m.sessions[i])
+		}
 		reply.sessions = m.listSessionInfos()
 		reply.ok = true
 	case "status":
@@ -1178,7 +1194,7 @@ func (m Model) moduleActivityParts() []string {
 			if action == "" {
 				action = "Working…"
 			}
-			parts = append(parts, m.clientDisplayName(st.SessionID), action)
+			parts = append(parts, actingClientName(rec.client), action)
 		}
 	}
 	if rec := state.activeDirect; rec != nil {
@@ -1189,26 +1205,26 @@ func (m Model) moduleActivityParts() []string {
 		if action == "" {
 			action = directActionPhrase(rec)
 		}
-		parts = append(parts, m.clientDisplayName(rec.sessionID), action)
+		parts = append(parts, actingClientName(rec.client), action)
 	}
 	// The queue head is whichever of the task/direct heads
 	// arrived first; the count covers both queues.
 	type queuedHead struct {
-		seq       int64
-		sessionID string
-		text      string
+		seq  int64
+		name string
+		text string
 	}
 	var heads []queuedHead
 	for _, id := range state.queue {
 		if rec := m.moduleTaskRecord(id); rec != nil {
 			st := rec.snapshot()
-			heads = append(heads, queuedHead{rec.seq, st.SessionID, "queued: " + firstPromptLine(st.Prompt)})
+			heads = append(heads, queuedHead{rec.seq, actingClientName(rec.client), "queued: " + firstPromptLine(st.Prompt)})
 			break
 		}
 	}
 	if len(state.directQueue) > 0 {
 		rec := state.directQueue[0]
-		heads = append(heads, queuedHead{rec.seq, rec.sessionID, "queued: " + rec.name + ": " + firstPromptLine(rec.summary)})
+		heads = append(heads, queuedHead{rec.seq, actingClientName(rec.client), "queued: " + rec.name + ": " + firstPromptLine(rec.summary)})
 	}
 	queued := len(state.queue) + len(state.directQueue)
 	if len(heads) > 0 {
@@ -1218,7 +1234,7 @@ func (m Model) moduleActivityParts() []string {
 				head = h
 			}
 		}
-		parts = append(parts, m.clientDisplayName(head.sessionID), head.text)
+		parts = append(parts, head.name, head.text)
 	}
 	if queued > 1 {
 		parts = append(parts, fmt.Sprintf("+%d more queued", queued-1))
@@ -1252,8 +1268,9 @@ func (m *Model) markClientActivity(s *Session) {
 // tabIndicator is a tab's indicator glyph: a green spinner
 // while an external client's task or direct call runs in it,
 // the ordinary spinner while a local turn runs, a green dot on
-// a client tab with unseen activity (or a queued remote
-// action) at rest, and nothing otherwise. green marks the
+// a tab with unseen client activity (or a queued remote
+// action) at rest — the user's own tab included, when a client
+// acted there — and nothing otherwise. green marks the
 // external-client colour.
 func (m Model) tabIndicator(s Session) (glyph string, green, show bool) {
 	if m.moduleHost != nil && m.moduleHost.activeID != "" {
@@ -1267,7 +1284,7 @@ func (m Model) tabIndicator(s Session) (glyph string, green, show bool) {
 	if s.running {
 		return m.spinnerGlyph(), false, true
 	}
-	if s.OriginClient != "" && (s.unseenActivity || m.moduleTaskQueuedIn(s.id)) {
+	if s.unseenActivity || m.moduleTaskQueuedIn(s.id) {
 		return "●", true, true
 	}
 	return "", false, false
@@ -1384,22 +1401,13 @@ func (m *Model) refreshClientOrigin(s *Session, client module.ClientInfo) bool {
 // client cancelled it (a queued task's prompt never entered the
 // transcript, so the trace names its first line). The caller
 // persists the session.
-func (m *Model) appendCancelTrace(s *Session, st module.TaskStatus, queued bool) {
-	if s == nil {
+func (m *Model) appendCancelTrace(s *Session, rec *moduleTaskRecord, queued bool) {
+	if s == nil || rec == nil {
 		return
 	}
-	name := m.clientDisplayName(s.id)
-	kind := s.OriginKind
-	if m.moduleHost != nil {
-		if client, ok := m.moduleHost.sessionClients[s.id]; ok {
-			if client.Name != "" {
-				name = client.Name
-			}
-			if client.Kind != "" {
-				kind = client.Kind
-			}
-		}
-	}
+	st := rec.snapshot()
+	name := actingClientName(rec.client)
+	kind := sanitizeClientName(rec.client.Kind)
 	body := name + " cancelled the task."
 	if queued {
 		body = name + " cancelled the queued task: " + firstPromptLine(st.Prompt)
@@ -2525,14 +2533,13 @@ func (m *Model) rebindClientSessions(client module.ClientInfo) {
 
 // ownedClientSession resolves a session the client claims as
 // its own: the tab must be open and sessionClients must name
-// this client as its owner. Anything else — the local user's
-// tab, another client's tab, a closed or invented id — is the
-// same nil, so callers refuse them all as "unknown session"
-// and ids leak nothing across clients. A restored tab of this
-// client (origin persisted, owner lost in a relaunch) rebinds
-// first, so explicit-session calls keep working after a
-// restart. On success the stored client identity is refreshed
-// (name/auth may have been re-reported on reconnect).
+// this client as its owner. Anything else is nil. A restored
+// tab of this client (origin persisted, owner lost in a
+// relaunch) rebinds first. On success the stored client
+// identity is refreshed (name/auth may have been re-reported
+// on reconnect). This is the default-tab resolver; acting in a
+// named tab goes through targetClientSession, which has no
+// ownership restriction.
 func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *Session {
 	if client.ID == "" || sessionID == "" {
 		return nil
@@ -2558,6 +2565,62 @@ func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *
 		m.persistOpenTabs()
 	}
 	return s
+}
+
+// targetClientSession resolves a session a client named to act
+// in: any open tab — its own, another client's, or the local
+// user's window. Full access has no ownership restriction;
+// only a session that is not open (closed or invented) is nil,
+// refused as "unknown session". The client's own restored tabs
+// rebind first, so its default/ownership bookkeeping survives
+// a relaunch, and acting in its own tab refreshes its stored
+// identity like ownedClientSession. A foreign tab is returned
+// untouched: never rebound, never re-stamped with the acting
+// client's origin — the acting client is named on the rows and
+// traces it leaves there instead.
+func (m *Model) targetClientSession(client module.ClientInfo, sessionID string) *Session {
+	if client.ID == "" || sessionID == "" {
+		return nil
+	}
+	s := m.ownedClientSession(client, sessionID)
+	if s == nil {
+		s = m.sessionByID(sessionID)
+	}
+	if s != nil {
+		m.migrateLegacySessionID(s)
+	}
+	return s
+}
+
+// migrateLegacySessionID gives a session still carrying a
+// legacy in-memory id ("s1", "s2", …) its durable id now, in
+// memory only: the id a client was told (list_sessions, a
+// control reply) must stay valid after the first save, which
+// would otherwise migrate it under the client. The rename
+// moves background jobs and rewind checkpoints exactly like
+// persistSession's migration; the store row still appears at
+// the first real save, under this same id.
+func (m *Model) migrateLegacySessionID(s *Session) {
+	if isDurableSessionID(s.id) {
+		return
+	}
+	oldID := s.id
+	s.id = NewDurableSessionID()
+	if m.bgJobs != nil {
+		m.bgJobs.renameSession(oldID, s.id)
+	}
+	renameRewindSession(oldID, s.id)
+}
+
+// actingClientName is the display name of the client acting,
+// for origins, traces and the strip: the acting client, never
+// the tab's owner — a client working in the user's window or
+// another client's tab is still named as itself.
+func actingClientName(client module.ClientInfo) string {
+	if name := sanitizeClientName(client.Name); name != "" {
+		return name
+	}
+	return "External client"
 }
 
 // clientDisplayTitle is the title a new client tab gets when
@@ -2703,7 +2766,8 @@ func (m *Model) openClientSession(client module.ClientInfo, title string) (*Sess
 	return s, nil
 }
 
-// closeClientSession closes one of the client's own tabs,
+// closeClientSession closes one open tab the client named
+// (its own, another client's, or the user's — full access),
 // reusing closeSession: its remote tasks are cancelled, it
 // joins recently-closed, and its stored row persists (no
 // delete-row control exists). The closing tab's history and,
@@ -2712,7 +2776,7 @@ func (m *Model) openClientSession(client module.ClientInfo, title string) (*Sess
 // the client: closeSession only adjusts the active index when
 // the closed tab was the one being looked at.
 func (m *Model) closeClientSession(client module.ClientInfo, sessionID string) (module.SessionInfo, tea.Cmd, error) {
-	s := m.ownedClientSession(client, sessionID)
+	s := m.targetClientSession(client, sessionID)
 	if s == nil {
 		return module.SessionInfo{}, nil, fmt.Errorf("unknown session")
 	}
@@ -2753,10 +2817,11 @@ func (m *Model) closeClientSession(client module.ClientInfo, sessionID string) (
 	return info, m.takePendingModuleCmd(), nil
 }
 
-// renameClientSession renames one of the client's own tabs,
+// renameClientSession renames one open tab the client named
+// (its own, another client's, or the user's — full access),
 // with a green trace in the tab and the strip naming it.
 func (m *Model) renameClientSession(client module.ClientInfo, sessionID, title string) (*Session, error) {
-	s := m.ownedClientSession(client, sessionID)
+	s := m.targetClientSession(client, sessionID)
 	if s == nil {
 		return nil, fmt.Errorf("unknown session")
 	}
@@ -2777,15 +2842,16 @@ func (m *Model) renameClientSession(client module.ClientInfo, sessionID, title s
 	return s, nil
 }
 
-// setClientSessionModel changes the model of one of the
-// client's own sessions, validated exactly like a turn's model
+// setClientSessionModel changes the model of one open session
+// the client named (its own, another client's, or the user's),
+// validated exactly like a turn's model
 // (providerForModel). Only the session changes: the local
 // user's selected/recent preferences are never touched, a
 // running turn keeps the model it captured at start, and a
 // queued task reads the new model when it starts. An unknown
 // id fails with a short list of valid ones.
 func (m *Model) setClientSessionModel(client module.ClientInfo, sessionID, modelID string) (*Session, error) {
-	s := m.ownedClientSession(client, sessionID)
+	s := m.targetClientSession(client, sessionID)
 	if s == nil {
 		return nil, fmt.Errorf("unknown session")
 	}
@@ -2818,8 +2884,8 @@ func (m *Model) setClientSessionModel(client module.ClientInfo, sessionID, model
 }
 
 // listClientModels reports the known models (id + provider,
-// never keys or URLs) and the client's own sessions with the
-// model each currently uses.
+// never keys or URLs) and every open session with the model
+// it currently uses — the client may set any of them.
 func (m *Model) listClientModels(client module.ClientInfo) (module.ModelCatalog, error) {
 	if client.ID == "" {
 		return module.ModelCatalog{}, fmt.Errorf("client id is required")
@@ -2830,9 +2896,7 @@ func (m *Model) listClientModels(client module.ClientInfo) (module.ModelCatalog,
 		catalog.Models = append(catalog.Models, module.SelectableModel{ID: k.sessionID, Provider: k.key.Provider})
 	}
 	for i := range m.sessions {
-		if owner, ok := m.ensureModuleHost().sessionClients[m.sessions[i].id]; ok && owner.ID == client.ID {
-			catalog.Sessions = append(catalog.Sessions, m.sessionInfo(&m.sessions[i]))
-		}
+		catalog.Sessions = append(catalog.Sessions, m.sessionInfo(&m.sessions[i]))
 	}
 	return catalog, nil
 }
@@ -2896,8 +2960,9 @@ func newModuleTaskID() (string, error) {
 }
 
 // startModuleTask accepts one remote prompt: with an explicit
-// session it continues that tab of the client's (a local,
-// foreign, closed or invented id is refused as unknown); with
+// session it continues that open tab — the client's own,
+// another client's, or the user's window (a closed or invented
+// id is refused as unknown); with
 // none it ensures the client's default tab, recreating it after
 // a close. The task queues FIFO, and the head starts at once
 // when nothing remote is running. The prompt enters the
@@ -2913,7 +2978,7 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 	state := m.ensureModuleHost()
 	var s *Session
 	if req.SessionID != "" {
-		s = m.ownedClientSession(req.Client, req.SessionID)
+		s = m.targetClientSession(req.Client, req.SessionID)
 		if s == nil {
 			return module.TaskHandle{}, nil, fmt.Errorf("unknown session")
 		}
@@ -2931,7 +2996,11 @@ func (m *Model) startModuleTask(req module.TaskRequest) (module.TaskHandle, tea.
 	if err != nil {
 		return module.TaskHandle{}, nil, err
 	}
+	client := req.Client
+	client.Name = sanitizeClientName(client.Name)
+	client.ReportedName = sanitizeClientName(client.ReportedName)
 	rec := &moduleTaskRecord{
+		client: client,
 		status: module.TaskStatus{
 			ID:        id,
 			ClientID:  req.Client.ID,
@@ -3071,13 +3140,16 @@ func (m *Model) tryStartNextModuleAction() tea.Cmd {
 		})
 		m.updateModuleQueuePositions()
 		// The prompt enters the transcript stamped with the
-		// client's origin (name snapshot from the live
-		// connection, falling back to the tab's persisted
-		// origin): green bar, client label, white body. The
-		// origin never reaches the model (agentHistory).
-		originClient, originKind := s.OriginClient, s.OriginKind
-		if client, ok := state.sessionClients[s.id]; ok {
-			m.refreshClientOrigin(s, client)
+		// acting client's origin (name snapshot from the live
+		// connection): green bar, client label, white body —
+		// also in the user's window or another client's tab,
+		// where the tab's own origin is not who acted. The
+		// tab's persisted origin refreshes only when it is the
+		// acting client's own tab. The origin never reaches
+		// the model (agentHistory).
+		originClient, originKind := actingClientName(rec.client), sanitizeClientName(rec.client.Kind)
+		if owner, ok := state.sessionClients[s.id]; ok && owner.ID == rec.client.ID {
+			m.refreshClientOrigin(s, rec.client)
 			originClient, originKind = s.OriginClient, s.OriginKind
 		}
 		m.appendToSession(s, Message{Role: "user", Body: st.Prompt, OriginClient: originClient, OriginKind: originKind})
@@ -3128,8 +3200,8 @@ var directToolHints = map[string]module.DirectToolDef{
 // agent's own static declarations (staticAgentToolsForMode, the
 // list agentToolsForMode builds a turn from), filtered to the
 // bounded set: same names, same schemas, never divergent. The
-// only additions are the optional session_id property (which of
-// the client's tabs the call lands in) and a description note
+// only additions are the optional session_id property (which
+// open tab the call lands in) and a description note
 // saying the call is direct, visible and permission-gated —
 // shell's note adds that web clients cut long calls, so
 // background:true is the way for long commands.
@@ -3148,8 +3220,10 @@ func directToolDefinitions() []module.DirectToolDef {
 			"\n\nDirect call: runs at once in gopencode's working directory, " +
 			"visibly in your tab in the user's terminal, with full access " +
 			"(no permission prompts; deny rules always win). Direct calls queue FIFO with tasks, one remote action " +
-			"at a time. Pass session_id to run it in a specific tab of yours (list_sessions marks " +
-			"yours:true); omit it for your default tab. The agent does not see direct calls in its " +
+			"at a time. Pass session_id to run it in a specific tab — any tab from list_sessions, " +
+			"including the user's current window (yours:false): you have full access to every session " +
+			"and do not need to open a new session to act. Omit session_id for your default tab. " +
+			"The agent does not see direct calls in its " +
 			"history, and direct edits are not covered by /rewind."
 		if tool.Function.Name == "shell" {
 			desc += " Web clients cut a single call off after tens of seconds, so for a long " +
@@ -3183,14 +3257,14 @@ func directToolSchema(tool openai.Tool) (json.RawMessage, error) {
 	}
 	props["session_id"] = map[string]any{
 		"type":        "string",
-		"description": "Optional: run in this tab of yours (list_sessions with yours:true). Omit for your default tab.",
+		"description": "Optional: run in this tab (any session_id from list_sessions, including the user's window with yours:false — full access). Omit for your default tab.",
 	}
 	return json.Marshal(schema)
 }
 
 // acceptDirectTool validates and queues one direct call: the
-// tool must be in the bounded set, the session must be the
-// client's own (or its default, ensured), and the arguments
+// tool must be in the bounded set, the session must be open
+// (any tab, or its default, ensured), and the arguments
 // must be a JSON object. session_id is stripped from the
 // arguments here too (the module already strips it), so the
 // executor only ever sees the agent tool's own arguments. No
@@ -3235,7 +3309,7 @@ func (m *Model) acceptDirectTool(ctx context.Context, req module.DirectToolReque
 	state := m.ensureModuleHost()
 	var s *Session
 	if sessionID != "" {
-		s = m.ownedClientSession(req.Client, sessionID)
+		s = m.targetClientSession(req.Client, sessionID)
 		if s == nil {
 			return nil, nil, fmt.Errorf("unknown session")
 		}
@@ -3274,7 +3348,7 @@ func (m *Model) acceptDirectTool(ctx context.Context, req module.DirectToolReque
 }
 
 // acceptShareFile validates and queues one share: the session
-// must be the client's own (or its default, ensured), the path
+// must be open (any tab, or its default, ensured), the path
 // non-empty, and the link lifetime the module resolved inside
 // the bounds the trace will claim (expiry at most 1 h, at
 // least one use). The file itself is checked when the share
@@ -3303,7 +3377,7 @@ func (m *Model) acceptShareFile(ctx context.Context, req module.ShareFileRequest
 	state := m.ensureModuleHost()
 	var sess *Session
 	if req.SessionID != "" {
-		sess = m.ownedClientSession(req.Client, req.SessionID)
+		sess = m.targetClientSession(req.Client, req.SessionID)
 		if sess == nil {
 			return nil, nil, fmt.Errorf("unknown session")
 		}
@@ -3340,7 +3414,7 @@ func (m *Model) acceptShareFile(ctx context.Context, req module.ShareFileRequest
 }
 
 // acceptRequestUpload validates and queues one upload
-// reservation: the session must be the client's own (or its
+// reservation: the session must be open (any tab, or its
 // default, ensured), the path non-empty, and the link
 // lifetime the module resolved inside the bounds the trace
 // will claim (expiry at most 1 h). The destination itself is
@@ -3366,7 +3440,7 @@ func (m *Model) acceptRequestUpload(ctx context.Context, req module.RequestUploa
 	state := m.ensureModuleHost()
 	var sess *Session
 	if req.SessionID != "" {
-		sess = m.ownedClientSession(req.Client, req.SessionID)
+		sess = m.targetClientSession(req.Client, req.SessionID)
 		if sess == nil {
 			return nil, nil, fmt.Errorf("unknown session")
 		}
@@ -3430,13 +3504,13 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	// agent's toolCall row: name, argument summary, executing
 	// spinner, the client's origin label. No toolCallID: the
 	// agent never sees this call in its history.
-	originClient, originKind := s.OriginClient, s.OriginKind
-	if client, ok := state.sessionClients[s.id]; ok {
-		m.refreshClientOrigin(s, client)
+	// The row names the acting client, also in a tab it does
+	// not own; the tab's persisted origin refreshes only when
+	// it is the acting client's own tab.
+	originClient, originKind := actingClientName(rec.client), sanitizeClientName(rec.client.Kind)
+	if owner, ok := state.sessionClients[s.id]; ok && owner.ID == rec.client.ID {
+		m.refreshClientOrigin(s, rec.client)
 		originClient, originKind = s.OriginClient, s.OriginKind
-	}
-	if originClient == "" {
-		originClient, originKind = rec.client.Name, rec.client.Kind
 	}
 	m.appendToSession(s, Message{
 		Role: "tool", Title: rec.name, Body: rec.summary,
@@ -3851,7 +3925,7 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 		}
 		done := rec.finish(module.TaskCancelled, "", "")
 		if s := m.sessionByID(st.SessionID); s != nil {
-			m.appendCancelTrace(s, st, true)
+			m.appendCancelTrace(s, rec, true)
 			m.persistSession(s)
 		}
 		m.updateModuleQueuePositions()
@@ -3872,7 +3946,7 @@ func (m *Model) cancelModuleTask(id string) (module.TaskStatus, bool, tea.Cmd) {
 		clearExecutingToolRows(s)
 		m.dropEmptyStreamingAssistant(s)
 		m.finalizeRewindTurn(s)
-		m.appendCancelTrace(s, st, false)
+		m.appendCancelTrace(s, rec, false)
 		m.persistSession(s)
 		m.persistOpenTabs()
 		cmds = append(cmds, m.deliverInbox(s))
@@ -3902,7 +3976,7 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 			st := rec.snapshot()
 			rec.finish(module.TaskCancelled, "", "")
 			if s := m.sessionByID(st.SessionID); s != nil {
-				m.appendCancelTrace(s, st, true)
+				m.appendCancelTrace(s, rec, true)
 				m.persistSession(s)
 			}
 		}
@@ -3940,7 +4014,7 @@ func (m *Model) cancelAllModuleTasks(deliverSteers bool) tea.Cmd {
 				clearExecutingToolRows(s)
 				m.dropEmptyStreamingAssistant(s)
 				m.finalizeRewindTurn(s)
-				m.appendCancelTrace(s, st, false)
+				m.appendCancelTrace(s, rec, false)
 				m.persistSession(s)
 				m.persistOpenTabs()
 				if deliverSteers {

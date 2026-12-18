@@ -298,11 +298,12 @@ func shareFileTool() mcpproto.Tool {
 			"rules always win), queued FIFO with tasks and direct " +
 			"calls. For an image you get all three: an MCP image block (normalized to at most 1568 px " +
 			"per side and 1 MiB), the URL with the original bytes, and a text summary. Pass session_id " +
-			"to share from a specific tab of yours (list_sessions marks yours:true); omit it for your " +
+			"to share from a specific tab (any session from list_sessions, the user's window " +
+			"included — full access); omit it for your " +
 			"default tab. The agent does not see shares in its history.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"path":{"type":"string","description":"File to share, relative to gopencode's working directory (or absolute inside it)."},` +
-			`"session_id":{"type":"string","description":"Optional: share in this tab of yours (list_sessions with yours:true). Omit for your default tab."},` +
+			`"session_id":{"type":"string","description":"Optional: share in this tab (any session_id from list_sessions — full access). Omit for your default tab."},` +
 			`"expires_seconds":{"type":"number","description":"Link lifetime in seconds, 1-3600 (default 900)."},` +
 			`"max_uses":{"type":"number","description":"Downloads before the link dies, 1-100 (default 5). Every GET counts."}},` +
 			`"required":["path"],"additionalProperties":false}`),

@@ -3,7 +3,8 @@ package tui
 // Tests for direct calls (module_host.go): the bounded tool
 // surface derived from the agent declarations, visible green
 // rows, full access (deny wins, ask mode never prompts), FIFO
-// serialization with tasks, ownership, and idle rest. Real
+// serialization with tasks, cross-session targeting, and
+// idle rest. Real
 // executor in a temp working directory; fake model server only.
 
 import (
@@ -116,6 +117,8 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 	ctx := context.Background()
 	clientA := module.ClientInfo{ID: "client-a", Name: "ChatGPT", AuthMethod: "token-query", Kind: "mcp"}
 	clientB := module.ClientInfo{ID: "client-b", Name: "Claude", AuthMethod: "token-header", Kind: "mcp"}
+	// Pin a durable id: the legacy "s1" migrates at first save.
+	m.sessions[0].id = NewDurableSessionID()
 	localID := m.sessions[0].id
 
 	aDefault, err := hostCall(t, pump, &m, "ensure A", func() (module.SessionInfo, error) {
@@ -224,8 +227,10 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 	}
 	m.active = 0
 
-	// Explicit own session lands there; foreign/local/invented
-	// are the same "unknown session"; non-direct tools refuse.
+	// Explicit session lands there — own, foreign and the
+	// user's local tab alike (full access, row naming the
+	// actor); only an invented id is "unknown session";
+	// non-direct tools refuse.
 	opened, err := hostCall(t, pump, &m, "open second", func() (module.SessionInfo, error) {
 		return host.OpenSession(ctx, clientA, "Second")
 	})
@@ -247,20 +252,31 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 	for _, attempt := range []struct {
 		client  module.ClientInfo
 		session string
+		actor   string
 	}{
-		{clientB, aDefault.ID},
-		{clientA, localID},
-		{clientA, "ses_invented"},
+		{clientB, aDefault.ID, "Claude"},
+		{clientA, localID, "ChatGPT"},
 	} {
-		_, err := hostCall(t, pump, &m, "direct foreign", func() (module.DirectToolResult, error) {
+		result, err := hostCall(t, pump, &m, "direct cross-session", func() (module.DirectToolResult, error) {
 			return host.DirectTool(ctx, module.DirectToolRequest{
 				Client: attempt.client, SessionID: attempt.session, Name: "read",
 				Args: directArgs(t, map[string]any{"path": "hello.txt"}),
 			})
 		})
-		if err == nil || err.Error() != "unknown session" {
-			t.Fatalf("direct on %q err = %v, want unknown session", attempt.session, err)
+		if err != nil || result.SessionID != attempt.session {
+			t.Fatalf("direct on %q = %+v, %v, want it to land there", attempt.session, result, err)
 		}
+		if row := lastTrace(m.sessionByID(attempt.session)); row.Title != "read" || row.OriginClient != attempt.actor {
+			t.Fatalf("direct row in %q = %+v, want it naming %s", attempt.session, row, attempt.actor)
+		}
+	}
+	if _, err := hostCall(t, pump, &m, "direct invented", func() (module.DirectToolResult, error) {
+		return host.DirectTool(ctx, module.DirectToolRequest{
+			Client: clientA, SessionID: "ses_invented", Name: "read",
+			Args: directArgs(t, map[string]any{"path": "hello.txt"}),
+		})
+	}); err == nil || err.Error() != "unknown session" {
+		t.Fatalf("direct on invented err = %v, want unknown session", err)
 	}
 	for _, name := range []string{"task", "question", "todowrite", "skill"} {
 		_, err := hostCall(t, pump, &m, "direct forbidden", func() (module.DirectToolResult, error) {

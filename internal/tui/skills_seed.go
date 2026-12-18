@@ -99,8 +99,11 @@ var skillsSeedFS embed.FS
 // dialogs and the client-dialog tunnel refresh — same caveat.
 // Version 22 teaches it Regenerate PIN (settings row and
 // Ctrl+R in the dialog, /start-mcp without arguments) — same
-// caveat.
-const skillsSeedVersion = 22
+// caveat. Version 23 teaches it that full access covers every
+// session (no own-tab restriction: a client may act in the
+// user's own window; yours is information, not a boundary) —
+// same caveat.
+const skillsSeedVersion = 23
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

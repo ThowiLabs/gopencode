@@ -197,8 +197,8 @@ new token only ever appears in the connection dialog). OAuth is a later phase on
 
 Tools: `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
-`list_sessions`, and session controls for the client's own
-tabs: `list_models`, `set_model`, `open_session`,
+`list_sessions`, and session controls: `list_models`,
+`set_model`, `open_session`,
 `close_session`, `rename_session`. A client only ever sees
 its own tasks. `get_status` also reports the tunnel
 (`public_url`, `tunnel: up|starting|failed|disabled`); it
@@ -218,27 +218,32 @@ README). Disabling or deleting the provider removes its
 tools from `tools/list` and dispatch alike; a module-tool
 call creates no tab and does not queue FIFO with tasks.
 
-## Session controls (own tabs only)
+## Session controls (full access to every session)
 
 Each client holds a default tab (created by the first action
 that needs one, reused across reconnects, recreated by the
 next task after it closes) and may open more with
 `open_session {title?}`. `start_task` takes an explicit
-`session_id` to continue a specific tab of its own; omit it
-for the default. `list_sessions` marks the caller's tabs
-`yours: true`. `list_models` reports the selectable models
+`session_id` to continue a specific tab; omit it for the
+default. `list_sessions` marks the caller's tabs
+`yours: true` — information, not a permission boundary:
+full access covers every session, so a client may run tasks
+and controls in any tab, including the local user's own
+window and other clients' tabs, without opening a new
+session first. `list_models` reports the selectable models
 (`provider/model` + provider, no keys/URLs) and which model
-each of the caller's sessions uses; `set_model` changes one
-own session's model, validated against that catalog (unknown
-id = error with the valid list), never touching the user's
+each open session uses; `set_model` changes one session's
+model, validated against that catalog (unknown id = error
+with the valid list), never touching the user's
 selected/recent preferences — a running turn keeps its model,
 a queued task applies the new one at start. `close_session`
-closes an own tab (its tasks are cancelled, the stored row
+closes a tab (its tasks are cancelled, the stored row
 persists); `rename_session` renames one. There is no focus
-tool and no delete tool. Every control on the local user's
-tab, another client's tab, or an invented id is refused as
-`unknown session`, indistinguishable from a tab that does not
-exist.
+tool and no delete tool. Only a session that does not exist
+is refused as `unknown session`. Acting in a foreign tab
+never claims it: the tab keeps its owner and origin, and the
+client's prompts, rows and traces there are green and name
+the acting client.
 
 ## Full access (direct harness tools)
 
@@ -251,8 +256,8 @@ permanently, also in idle, and `get_status` reports
 `shell`, `read`, `write`, `edit`, `apply_patch`, `glob`,
 `grep`, `list`, `webfetch`, `websearch` — derived from the
 agent's own declarations (same names and schemas, plus an
-optional `session_id` naming one of the client's own tabs;
-omit it for the default tab). No `task`/`question`/`todowrite`/
+optional `session_id` naming any open tab, the user's own
+window included; omit it for the default tab). No `task`/`question`/`todowrite`/
 `skill`, no LSP, no dynamic MCP tools.
 
 A direct call is synchronous and runs in gopencode's working
@@ -298,9 +303,9 @@ share queues FIFO with tasks and direct calls, is visible
 live as a green tool row in the client's tab (the strip names
 `ChatGPT · Sharing shot.png…`, queued shares included), and
 leaves a persisted green trace (`ChatGPT shared shot.png (link
-expires in 15m).`). Only the client's own session is accepted
-(omit `session_id` for its default tab); foreign/local/unknown
-is `unknown session`. The agent does not see shares in its
+expires in 15m).`). Any open session is accepted (omit
+`session_id` for the default tab); only an unknown id is
+`unknown session`. The agent does not see shares in its
 history.
 
 The link is `GET /files/{id}?token=…` on the same server and
@@ -366,8 +371,8 @@ shares, is visible live as a green tool row in the client's
 tab (the strip names `ChatGPT · Requesting upload foo.png…`,
 queued requests included), and leaves a persisted green
 trace (`ChatGPT requested an upload to foo.png (link expires
-in 15m).`). Only the client's own session is accepted (omit
-`session_id` for its default tab); foreign/local/unknown is
+in 15m).`). Any open session is accepted (omit
+`session_id` for the default tab); only an unknown id is
 `unknown session`. The agent does not see upload requests in
 its history.
 

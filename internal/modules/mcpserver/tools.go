@@ -21,14 +21,15 @@ import (
 // ownership is checked on every poll and cancel.
 //
 // Session controls (list_models, set_model, open_session,
-// close_session, rename_session) act only on the calling
-// client's own tabs: the local user's tabs and other clients'
-// tabs are refused as "unknown session", indistinguishable from
-// tabs that do not exist. There is no focus tool (a client
-// never steals the user's view) and no delete tool (closing a
-// tab keeps its stored session). Every control is visible live
-// in the TUI: a green trace row in the affected tab and the
-// strip naming the client and the action.
+// close_session, rename_session) act on any open tab — the
+// calling client's own, another client's, or the local user's
+// window: full access has no session-ownership restriction,
+// and only a session that is not open is refused as "unknown
+// session". There is no focus tool (a client never steals the
+// user's view) and no delete tool (closing a tab keeps its
+// stored session). Every control is visible live in the TUI:
+// a green trace row in the affected tab naming the acting
+// client, and the strip naming the client and the action.
 //
 // Full access is not a setting: anyone with the URL and token
 // has it. tools/list always carries the direct harness tools —
@@ -59,16 +60,17 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Title: "Start a coding task",
 			Description: "Queue a coding task for the gopencode agent in the user's project. " +
 				"Returns a task_id immediately; poll get_task for progress and the result. " +
-				"The task runs visibly in one of your own tabs in the user's terminal, with full " +
+				"The task runs visibly in a tab in the user's terminal, with full " +
 				"access (no permission prompts; deny rules still apply). Tasks from several clients " +
 				"run one at a time in FIFO order, so a queued state is normal. " +
-				"Pass session_id to continue a specific tab of yours (from open_session, an earlier " +
-				"task, or list_sessions where yours is true); omit it to use your default tab, which " +
-				"is created on first use and recreated if you closed it. You cannot run tasks in the " +
-				"user's own tabs or another client's tabs.",
+				"Pass session_id to run in a specific tab — any tab from list_sessions, including " +
+				"the user's current window (yours:false) or another client's tab: you have full " +
+				"access to every session and do not need to open a new session to act. Omit " +
+				"session_id to use your default tab, which is created on first use and recreated " +
+				"if you closed it.",
 			InputSchema: schema(`{"type":"object","properties":{` +
 				`"prompt":{"type":"string","description":"The task for the agent, in full."},` +
-				`"session_id":{"type":"string","description":"Optional: continue this tab of yours (open_session, an earlier task, or list_sessions with yours:true). Omit for your default tab."}},` +
+				`"session_id":{"type":"string","description":"Optional: run in this tab (any session_id from list_sessions, including the user's window with yours:false — full access). Omit for your default tab."}},` +
 				`"required":["prompt"],"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "Start a coding task", DestructiveHint: true, OpenWorldHint: true,
@@ -114,8 +116,10 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Name:  "list_sessions",
 			Title: "List sessions",
 			Description: "Every open session/tab in gopencode, local and per-client, with model, mode and " +
-				"running state. yours:true marks your own tabs — the only ones start_task, set_model, " +
-				"close_session and rename_session accept.",
+				"running state. yours:true marks tabs bound to you; yours:false tabs — the user's own " +
+				"window, other clients' tabs — are equally available to you: full access, no " +
+				"restriction. start_task, set_model, close_session and rename_session accept any " +
+				"session_id listed here.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "List sessions", ReadOnlyHint: true, IdempotentHint: true,
@@ -124,8 +128,8 @@ func baseToolDefinitions() []mcpproto.Tool {
 		{
 			Name:  "list_models",
 			Title: "List models",
-			Description: "The models you may select for your own sessions (id provider/model, with its " +
-				"provider), and which model each of your sessions currently uses. Read-only.",
+			Description: "The models you may select for any session (id provider/model, with its " +
+				"provider), and which model each open session currently uses. Read-only.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "List models", ReadOnlyHint: true, IdempotentHint: true,
@@ -134,13 +138,13 @@ func baseToolDefinitions() []mcpproto.Tool {
 		{
 			Name:  "set_model",
 			Title: "Set a session's model",
-			Description: "Change the model of one of your own sessions (session_id from open_session, an " +
-				"earlier task, or list_sessions with yours:true; model from list_models). Only that " +
-				"session changes — the user's own model preferences are never touched. A task already " +
+			Description: "Change the model of any open session (session_id from list_sessions — your " +
+				"own tab, another client's, or the user's window; model from list_models). Only that " +
+				"session changes — the user's saved model preferences are never touched. A task already " +
 				"running keeps its model; a queued task uses the new one when it starts. The change is " +
 				"visible in the user's terminal.",
 			InputSchema: schema(`{"type":"object","properties":{` +
-				`"session_id":{"type":"string","description":"Your session to change (yours:true in list_sessions)."},` +
+				`"session_id":{"type":"string","description":"The session to change (any session_id from list_sessions — full access)."},` +
 				`"model":{"type":"string","description":"Model id provider/model, from list_models."}},` +
 				`"required":["session_id","model"],"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
@@ -163,12 +167,13 @@ func baseToolDefinitions() []mcpproto.Tool {
 		{
 			Name:  "close_session",
 			Title: "Close a session tab",
-			Description: "Close one of your own tabs (yours:true in list_sessions): its queued/running tasks " +
+			Description: "Close any open tab (session_id from list_sessions — your own, another " +
+				"client's, or the user's window; full access): its queued/running tasks " +
 				"are cancelled and the tab leaves the strip, but its stored session is kept — this never " +
 				"deletes history. Closing your default tab is fine; your next task without session_id " +
-				"recreates it. You cannot close the user's tabs or another client's.",
+				"recreates it.",
 			InputSchema: schema(`{"type":"object","properties":{` +
-				`"session_id":{"type":"string","description":"Your session to close (yours:true in list_sessions)."}},` +
+				`"session_id":{"type":"string","description":"The session to close (any session_id from list_sessions — full access)."}},` +
 				`"required":["session_id"],"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "Close a session tab", DestructiveHint: true,
@@ -177,9 +182,9 @@ func baseToolDefinitions() []mcpproto.Tool {
 		{
 			Name:        "rename_session",
 			Title:       "Rename a session tab",
-			Description: "Rename one of your own tabs (yours:true in list_sessions). The rename is visible in the user's terminal.",
+			Description: "Rename any open tab (session_id from list_sessions — your own, another client's, or the user's window; full access). The rename is visible in the user's terminal.",
 			InputSchema: schema(`{"type":"object","properties":{` +
-				`"session_id":{"type":"string","description":"Your session to rename (yours:true in list_sessions)."},` +
+				`"session_id":{"type":"string","description":"The session to rename (any session_id from list_sessions — full access)."},` +
 				`"title":{"type":"string","description":"The new tab title."}},` +
 				`"required":["session_id","title"],"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
@@ -729,9 +734,10 @@ func (s *server) toolListSessions(cl *client) mcpproto.ToolResult {
 			"running":     info.Running,
 			"active":      info.Active,
 			"client_name": clientName,
-			// yours marks the caller's own tabs: the only
-			// ones its controls and explicit-session tasks
-			// accept. The owner's client id itself is never
+			// yours marks tabs bound to the caller — pure
+			// information, not a permission boundary: every
+			// listed session accepts the caller's tasks and
+			// controls. The owner's client id itself is never
 			// reported (it is a credential of a sort).
 			"yours": info.ClientID != "" && info.ClientID == cl.info.ID,
 		})
@@ -784,8 +790,8 @@ func (s *server) toolListModels(cl *client, raw json.RawMessage) mcpproto.ToolRe
 		})
 	}
 	return mcpproto.TextResult(map[string]any{
-		"models":        models,
-		"your_sessions": yours,
+		"models":   models,
+		"sessions": yours,
 	})
 }
 

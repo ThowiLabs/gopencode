@@ -82,6 +82,8 @@ func TestModuleRequestUploadRefusals(t *testing.T) {
 	m, pump, host, clientA, aDefault := shareTestModel(t, permFull)
 	ctx := context.Background()
 	clientB := module.ClientInfo{ID: "client-b", Name: "Claude", Kind: "mcp"}
+	// Pin a durable id: the legacy "s1" migrates at first save.
+	m.sessions[0].id = NewDurableSessionID()
 	localID := m.sessions[0].id
 
 	write := func(name, body string) {
@@ -139,17 +141,25 @@ func TestModuleRequestUploadRefusals(t *testing.T) {
 			t.Fatalf("upload %q err = %v, want containing %q", tc.path, err, tc.want)
 		}
 	}
-	// Ownership: another client's tab, the local tab and an
-	// invented id are the same unknown session.
-	for _, session := range []string{aDefault.ID, localID, "ses_invented"} {
+	// No ownership restriction: another client's tab and the
+	// local tab accept the upload request; only an invented id
+	// is unknown session.
+	for _, session := range []string{aDefault.ID, localID} {
 		req := uploadReq(clientB, "ok.txt")
 		req.SessionID = session
-		_, err := hostCall(t, pump, &m, "upload foreign", func() (module.RequestUploadResult, error) {
+		result, err := hostCall(t, pump, &m, "upload cross-session", func() (module.RequestUploadResult, error) {
 			return host.RequestUpload(ctx, req)
 		})
-		if err == nil || err.Error() != "unknown session" {
-			t.Fatalf("upload on %q err = %v, want unknown session", session, err)
+		if err != nil || result.SessionID != session {
+			t.Fatalf("upload on %q = %+v, %v, want it to land there", session, result, err)
 		}
+	}
+	req := uploadReq(clientB, "ok.txt")
+	req.SessionID = "ses_invented"
+	if _, err := hostCall(t, pump, &m, "upload invented", func() (module.RequestUploadResult, error) {
+		return host.RequestUpload(ctx, req)
+	}); err == nil || err.Error() != "unknown session" {
+		t.Fatalf("upload on invented err = %v, want unknown session", err)
 	}
 	// A symlink to an inside directory resolves to a
 	// destination inside the working directory.

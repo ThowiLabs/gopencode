@@ -217,11 +217,12 @@ func requestUploadTool() mcpproto.Tool {
 			"symlink-outside are refused), parent directories inside it are created as needed, and sensitive " +
 			"files (.env, private keys) are always refused as upload targets. It runs visibly in your tab with " +
 			"full access (no permission prompts; deny rules always win), queued FIFO with tasks and direct " +
-			"calls. Pass session_id to request the upload in a specific tab of yours (list_sessions marks " +
-			"yours:true); omit it for your default tab. The agent does not see upload requests in its history.",
+			"calls. Pass session_id to request the upload in a specific tab (any session from " +
+			"list_sessions, the user's window included — full access); omit it for your default tab. " +
+			"The agent does not see upload requests in its history.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"path":{"type":"string","description":"Destination file, relative to gopencode's working directory (or absolute inside it). Parent directories inside the working directory are created as needed."},` +
-			`"session_id":{"type":"string","description":"Optional: request the upload in this tab of yours (list_sessions with yours:true). Omit for your default tab."},` +
+			`"session_id":{"type":"string","description":"Optional: request the upload in this tab (any session_id from list_sessions — full access). Omit for your default tab."},` +
 			`"expires_seconds":{"type":"number","description":"Link lifetime in seconds, 1-3600 (default 900)."}},` +
 			`"required":["path"],"additionalProperties":false}`),
 		Annotations: &mcpproto.ToolAnnotations{

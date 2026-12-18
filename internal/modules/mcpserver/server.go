@@ -108,7 +108,7 @@ type server struct {
 	// instead of a global-token dialog whose ID never
 	// matches it.
 	shownClientID string
-	auth         *authLimiter
+	auth          *authLimiter
 	// files is the share_file link registry (files.go): it
 	// lives and dies with this server run.
 	files *fileRegistry
@@ -975,17 +975,20 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		"tasks from several clients run one at a time in FIFO order. " +
 		"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
 		"(created on first use, recreated if closed; reconnecting with the same client name reuses your tabs); " +
-		"pass session_id to continue a specific tab of yours " +
-		"(open_session opens another, list_sessions marks yours with yours:true). " +
-		"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
-		"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
-		"steals their focus — every action is visible live in their terminal. " +
+		"pass session_id to run in a specific tab — any tab from list_sessions, including the user's " +
+		"current window (yours:false) or another client's tab. You have full access to every session: " +
+		"yours:true only marks tabs bound to you, it is not a permission boundary, and you do not need " +
+		"to open a new session to act in the user's window. list_models and set_model choose the model " +
+		"of any session; close_session and rename_session manage any tab (open_session opens another " +
+		"of your own). Nothing you do steals their focus — every action is visible live in their " +
+		"terminal, named as you, in whichever tab it lands. " +
 		"FULL ACCESS: anyone with the URL and credential (the global token or a created client PIN) has it — tasks run with full access (no permission " +
 		"prompts, whatever the user's /settings mode says for their own turns; deny rules still win), " +
 		"and you may also call shell/read/write/edit/apply_patch/glob/grep/list/" +
 		"webfetch/websearch directly. A direct call runs at once in gopencode's working directory, visibly as a " +
 		"tool row in your tab, with full access (deny rules always win), queued FIFO with tasks. " +
-		"Pass session_id to run it in a specific tab of yours; omit it for your default tab. The agent does not " +
+		"Pass session_id to run it in a specific tab (any session from list_sessions, the user's " +
+		"window included); omit it for your default tab. The agent does not " +
 		"see direct calls in its history, and direct edits are not covered by /rewind. For long shell commands " +
 		"use background:true — web clients cut a single call off after tens of seconds. " +
 		"share_file shares one file from the working directory through a temporary download URL with its own " +

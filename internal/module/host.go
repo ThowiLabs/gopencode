@@ -387,13 +387,12 @@ type ClientInfo struct {
 }
 
 // TaskRequest is one unit of remote work: a prompt from a client.
-// SessionID optionally names one of the client's own sessions to
-// continue (the id an earlier task or OpenSession returned, or a
-// session ListSessions reports as the client's); empty uses the
-// client's default session, creating it on first use and
-// recreating it after it was closed. A session belonging to
-// another client or to the local user is refused as unknown,
-// indistinguishable from a session that does not exist.
+// SessionID optionally names any open session to continue —
+// the client's own, another client's, or the local user's
+// window (full access has no session-ownership restriction);
+// empty uses the client's default session, creating it on
+// first use and recreating it after it was closed. Only a
+// session that is not open is refused as unknown.
 type TaskRequest struct {
 	Client    ClientInfo
 	Prompt    string
@@ -458,8 +457,8 @@ type SessionInfo struct {
 	ClientName string
 }
 
-// SelectableModel is one model a client may select for its own
-// sessions: the "provider/model" id a session carries, and the
+// SelectableModel is one model a client may select for any
+// session: the "provider/model" id a session carries, and the
 // provider it belongs to. No keys, no URLs: selecting a model
 // never exposes how it is reached.
 type SelectableModel struct {
@@ -468,8 +467,8 @@ type SelectableModel struct {
 }
 
 // ModelCatalog is the answer to ListModels: every model the
-// client may select, plus the client's own sessions with the
-// model each one currently uses.
+// client may select, plus every open session with the model
+// it currently uses.
 type ModelCatalog struct {
 	Models   []SelectableModel
 	Sessions []SessionInfo
@@ -547,7 +546,7 @@ type ActivityEvent struct {
 // the same name, description and input schema the agent sees
 // (derived from the agent's own tool declarations, so they
 // never diverge), plus an optional session_id property naming
-// one of the client's own tabs. ReadOnly/Destructive/OpenWorld
+// any open tab. ReadOnly/Destructive/OpenWorld
 // are the MCP annotation hints. Any connected client may call
 // them: the token is the only gate, and remote work runs with
 // full access.
@@ -561,11 +560,11 @@ type DirectToolDef struct {
 }
 
 // DirectToolRequest is one direct harness call from a client.
-// SessionID optionally names one of the client's own sessions
-// (empty uses its default tab, created on first use and
-// recreated after it was closed); a foreign, local or unknown
-// session is refused as unknown, indistinguishable from a
-// session that does not exist. Args is the tool's arguments
+// SessionID optionally names any open session — the client's
+// own, another client's, or the local user's window (empty
+// uses its default tab, created on first use and recreated
+// after it was closed); only a session that is not open is
+// refused as unknown. Args is the tool's arguments
 // object, without session_id (the module strips it). The call
 // runs in gopencode's working directory, through the same
 // executor as a turn's tool call but with full access (no
@@ -655,10 +654,8 @@ type ToolProviderModule interface {
 
 // ShareFileRequest is one request from a client to share a
 // file out of the working directory. SessionID optionally
-// names one of the client's own sessions (empty uses its
-// default tab); a foreign, local or unknown session is refused
-// as unknown, indistinguishable from a session that does not
-// exist. Path is resolved against gopencode's working
+// names any open session (empty uses its default tab); only a
+// session that is not open is refused as unknown. Path is resolved against gopencode's working
 // directory and must stay inside it after symlinks are
 // resolved. ExpiresIn and MaxUses are the lifetime the module
 // will give the temporary download link it mints from the
@@ -688,10 +685,9 @@ type ShareFileResult struct {
 
 // RequestUploadRequest is one request from a client to send a
 // file into the working directory: the reverse of a share.
-// SessionID optionally names one of the client's own sessions
-// (empty uses its default tab); a foreign, local or unknown
-// session is refused as unknown, indistinguishable from a
-// session that does not exist. Path is resolved against
+// SessionID optionally names any open session (empty uses its
+// default tab); only a session that is not open is refused as
+// unknown. Path is resolved against
 // gopencode's working directory and must stay inside it after
 // symlinks are resolved; parent directories inside the
 // working directory are created when the file lands. The file
@@ -746,38 +742,37 @@ type TaskHost interface {
 	// it. A client may hold several tabs at once; tasks name
 	// the tab they continue.
 	OpenSession(ctx context.Context, client ClientInfo, title string) (SessionInfo, error)
-	// CloseSession closes one of the client's own tabs: its
-	// queued/running remote tasks are cancelled, the tab joins
-	// the recently-closed list and its stored row persists
-	// (deleting a row is the local user's alone, never a
-	// client's). A session belonging to another client or to
-	// the local user is refused as unknown, indistinguishable
-	// from a session that does not exist. The returned info
-	// describes the tab as it was when closed.
+	// CloseSession closes any open tab the client names — its
+	// own, another client's, or the local user's (full
+	// access): its queued/running remote tasks are cancelled,
+	// the tab joins the recently-closed list and its stored
+	// row persists (deleting a row is the local user's alone,
+	// never a client's). Only a session that is not open is
+	// refused as unknown. The returned info describes the tab
+	// as it was when closed.
 	CloseSession(ctx context.Context, client ClientInfo, sessionID string) (SessionInfo, error)
-	// RenameSession renames one of the client's own tabs,
-	// leaving a visible trace in it. Foreign, local and
-	// unknown sessions are refused as unknown, like
-	// CloseSession.
+	// RenameSession renames any open tab the client names,
+	// leaving a visible trace in it. Only a session that is
+	// not open is refused as unknown, like CloseSession.
 	RenameSession(ctx context.Context, client ClientInfo, sessionID, title string) (SessionInfo, error)
-	// SetModel changes the model of one of the client's own
-	// sessions. The model id is validated against the known
+	// SetModel changes the model of any open session the
+	// client names. The model id is validated against the known
 	// models; an unknown id fails with a short list of valid
 	// ones. Only that session changes: the local user's model
 	// preferences (selected/recent) are never touched, a turn
 	// already running keeps the model it captured, and a
 	// queued task picks the new model up when it starts.
-	// Foreign, local and unknown sessions are refused as
-	// unknown, like CloseSession.
+	// Only a session that is not open is refused as unknown,
+	// like CloseSession.
 	SetModel(ctx context.Context, client ClientInfo, sessionID, modelID string) (SessionInfo, error)
 	// ListModels reports the models the client may select and
-	// which model each of its own sessions currently uses.
+	// which model each open session currently uses.
 	// Read-only; no keys or URLs.
 	ListModels(ctx context.Context, client ClientInfo) (ModelCatalog, error)
 	// StartTask queues a prompt for the client and returns its
 	// handle at once. It fails only when the task cannot ever
-	// run as asked (no provider configured, unknown or foreign
-	// session, empty prompt).
+	// run as asked (no provider configured, unknown session,
+	// empty prompt).
 	StartTask(ctx context.Context, req TaskRequest) (TaskHandle, error)
 	// TaskStatus snapshots one task; false when unknown.
 	TaskStatus(id string) (TaskStatus, bool)

@@ -308,19 +308,23 @@ token; created clients have their own PIN and URL.
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
-`list_sessions`, plus session controls for the client's own
-tabs: `list_models`, `set_model`, `open_session`,
+`list_sessions`, plus session controls: `list_models`,
+`set_model`, `open_session`,
 `close_session`, `rename_session`, plus any module tools the
 host offers (the tunnels module's `tunnel_start`/`tunnel_list`/
 `tunnel_stop`/`tunnel_status` while it is enabled, dispatched
 through the host — the modules never import each other).
 A client holds a default tab (created on first use, recreated if closed) and may open
 more; `start_task` takes an explicit `session_id` to continue
-a specific tab of its own, and `list_sessions` marks those
-`yours: true`. Controls and explicit-session tasks act only
-on the caller's own tabs — the local user's tabs and other
-clients' tabs are refused as unknown, indistinguishable from
-tabs that do not exist. There is no focus tool and no delete
+a specific tab, and `list_sessions` marks the caller's own
+`yours: true` — information, not a permission boundary: full
+access covers every session, so controls, explicit-session
+tasks and direct calls may target any tab, including the
+local user's own window and other clients' tabs, without
+opening a new session first; only a session that does not
+exist is refused as unknown. Everything the client does in
+the user's window shows there live in green, named as the
+client, exactly like in its own tab. There is no focus tool and no delete
 tool: closing a tab cancels its tasks and keeps its stored
 session. `set_model` validates against the known models
 (unknown id = error with the valid list) and changes only
@@ -330,8 +334,8 @@ new one when it starts. Full access is not a setting: anyone
 with the URL and token has it — clients may call
 `shell`/`read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/
 `list`/`webfetch`/`websearch` directly — the agent's own tool
-names and schemas, plus an optional `session_id` naming one
-of the client's tabs — instead of only queueing tasks. The
+names and schemas, plus an optional `session_id` naming any
+open tab (the user's window included) — instead of only queueing tasks. The
 dialog and the strip declare `FULL ACCESS` permanently, also
 in idle. A direct call runs in gopencode's working directory
 through the same executor as a turn's call, with full access

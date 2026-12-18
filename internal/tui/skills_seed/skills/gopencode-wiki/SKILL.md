@@ -212,7 +212,7 @@ Muse, Claude Code) le encarguen tareas:
 - Herramientas que expone: `start_task` (devuelve un `task_id`
   al instante), `get_task` (poll con espera de hasta 20 s),
   `cancel_task`, `get_status`, `list_sessions` y controles de
-  sesión para las pestañas propias del cliente: `list_models`,
+  sesión: `list_models`,
   `set_model`, `open_session`, `close_session` y
   `rename_session`. Cada cliente tiene una pestaña por defecto
   (se crea con la primera acción que la necesita — conectar o
@@ -224,11 +224,16 @@ Muse, Claude Code) le encarguen tareas:
   con el mismo nombre y credencial comparten pestañas hasta
   que haya OAuth, y nombres distintos quedan separados.
   `start_task` acepta un
-  `session_id` explícito para continuar una pestaña concreta
-  suya, y `list_sessions` las marca con `yours: true`. Los
-  controles solo actúan sobre pestañas propias: las del
-  usuario y las de otros clientes se rechazan como
-  desconocidas. No hay herramienta de focus ni de borrado
+  `session_id` explícito para continuar una pestaña concreta,
+  y `list_sessions` marca las suyas con `yours: true` — es
+  información, no una frontera de permisos: el full access
+  cubre todas las sesiones, así que un cliente puede correr
+  tareas y controles en cualquier pestaña, incluida la
+  ventana del propio usuario y las de otros clientes, sin
+  abrir una sesión nueva primero; solo una sesión que no
+  existe se rechaza como desconocida. Todo lo que haga en la
+  ventana del usuario se ve allí en vivo, en verde y con su
+  nombre. No hay herramienta de focus ni de borrado
   (cerrar conserva la sesión guardada). `set_model` cambia
   solo esa sesión, sin tocar las preferencias de modelo del
   usuario.
@@ -237,7 +242,8 @@ Muse, Claude Code) le encarguen tareas:
   `shell`, `read`, `write`, `edit`, `apply_patch`, `glob`,
   `grep`, `list`, `webfetch` y `websearch` — mismos nombres y
   schemas que las herramientas del agente, más un `session_id`
-  opcional para una pestaña propia. El diálogo y la tira
+  opcional para cualquier pestaña abierta (la del usuario
+  incluida). El diálogo y la tira
   declaran `FULL ACCESS` siempre, también en idle, y
   `get_status` reporta `full_control: true`. Una llamada
   directa corre en el directorio de gopencode por el mismo

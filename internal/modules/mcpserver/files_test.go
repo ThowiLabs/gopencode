@@ -206,8 +206,10 @@ func TestShareFileNonImageAndBadTokens(t *testing.T) {
 		t.Fatalf("third GET = %d, want 404 exhausted", resp.StatusCode)
 	}
 
-	// Sensitive file refused; bounds enforced; another
-	// client's session and the local session are unknown.
+	// Sensitive file refused; bounds enforced. No ownership
+	// restriction: another client's session and the local
+	// session accept the share; only an invented id is
+	// unknown.
 	if got := toolErrorText(t, a.tool("share_file", map[string]any{"path": ".env"})); !strings.Contains(got, "denied") {
 		t.Fatalf(".env share = %q, want denial", got)
 	}
@@ -224,10 +226,17 @@ func TestShareFileNonImageAndBadTokens(t *testing.T) {
 		}
 	}
 	own := structured["session_id"].(string)
-	for _, session := range []string{own, "ses_local", "ses_invented"} {
-		if got := toolErrorText(t, b.tool("share_file", map[string]any{"path": "notes.txt", "session_id": session})); got != "unknown session" {
-			t.Fatalf("share on %q = %q, want unknown session", session, got)
+	for _, session := range []string{own, "ses_local"} {
+		res := b.tool("share_file", map[string]any{"path": "notes.txt", "session_id": session})
+		if res["isError"] == true {
+			t.Fatalf("share on %q = %v, want it to land there", session, res)
 		}
+		if got := toolJSON(t, res)["session_id"]; got != session {
+			t.Fatalf("share on %q session_id = %v", session, got)
+		}
+	}
+	if got := toolErrorText(t, b.tool("share_file", map[string]any{"path": "notes.txt", "session_id": "ses_invented"})); got != "unknown session" {
+		t.Fatalf("share on invented = %q, want unknown session", got)
 	}
 	// Own explicit session works.
 	if res := a.tool("share_file", map[string]any{"path": "notes.txt", "session_id": own}); res["isError"] == true {

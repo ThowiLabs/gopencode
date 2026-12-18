@@ -26,9 +26,11 @@ import (
 )
 
 // fakeHost simulates the TUI host: a default session per client
-// plus extra tabs the client opens, ownership checked on every
-// control (foreign/local/unknown all "unknown session"), a model
-// catalog, and a FIFO task queue with one running task.
+// plus extra tabs the client opens, no session-ownership
+// restriction on controls or explicit-session work (any open
+// tab, the local one included; only a missing id is "unknown
+// session"), a model catalog, and a FIFO task queue with one
+// running task.
 type fakeHost struct {
 	mu       sync.Mutex
 	byID     map[string]module.SessionInfo // session id -> info (local included)
@@ -95,14 +97,24 @@ func (h *fakeHost) createLocked(client module.ClientInfo, title string) module.S
 	return info
 }
 
-// ownedLocked resolves the client's own session; foreign, local
-// and unknown ids are the same miss. The caller holds mu.
+// ownedLocked resolves the client's own session (its default
+// tab bookkeeping); foreign, local and unknown ids are the
+// same miss. The caller holds mu.
 func (h *fakeHost) ownedLocked(client module.ClientInfo, sessionID string) (module.SessionInfo, bool) {
 	info, ok := h.byID[sessionID]
 	if !ok || info.ClientID == "" || info.ClientID != client.ID {
 		return module.SessionInfo{}, false
 	}
 	return info, true
+}
+
+// targetLocked resolves any open session a client named to act
+// in — its own, another client's, or the local one: full
+// access has no ownership restriction, only a missing id
+// misses. The caller holds mu.
+func (h *fakeHost) targetLocked(sessionID string) (module.SessionInfo, bool) {
+	info, ok := h.byID[sessionID]
+	return info, ok
 }
 
 func (h *fakeHost) EnsureClient(ctx context.Context, client module.ClientInfo) (module.SessionInfo, error) {
@@ -128,7 +140,7 @@ func (h *fakeHost) OpenSession(ctx context.Context, client module.ClientInfo, ti
 func (h *fakeHost) CloseSession(ctx context.Context, client module.ClientInfo, sessionID string) (module.SessionInfo, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	info, ok := h.ownedLocked(client, sessionID)
+	info, ok := h.targetLocked(sessionID)
 	if !ok {
 		return module.SessionInfo{}, fmt.Errorf("unknown session")
 	}
@@ -139,8 +151,10 @@ func (h *fakeHost) CloseSession(ctx context.Context, client module.ClientInfo, s
 			break
 		}
 	}
-	if h.defaults[client.ID] == sessionID {
-		delete(h.defaults, client.ID)
+	for owner, def := range h.defaults {
+		if def == sessionID {
+			delete(h.defaults, owner)
+		}
 	}
 	// The tab's tasks end with it, like closeSession.
 	for _, st := range h.tasks {
@@ -156,7 +170,7 @@ func (h *fakeHost) CloseSession(ctx context.Context, client module.ClientInfo, s
 func (h *fakeHost) RenameSession(ctx context.Context, client module.ClientInfo, sessionID, title string) (module.SessionInfo, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	info, ok := h.ownedLocked(client, sessionID)
+	info, ok := h.targetLocked(sessionID)
 	if !ok {
 		return module.SessionInfo{}, fmt.Errorf("unknown session")
 	}
@@ -171,7 +185,7 @@ func (h *fakeHost) RenameSession(ctx context.Context, client module.ClientInfo, 
 func (h *fakeHost) SetModel(ctx context.Context, client module.ClientInfo, sessionID, modelID string) (module.SessionInfo, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	info, ok := h.ownedLocked(client, sessionID)
+	info, ok := h.targetLocked(sessionID)
 	if !ok {
 		return module.SessionInfo{}, fmt.Errorf("unknown session")
 	}
@@ -196,9 +210,7 @@ func (h *fakeHost) ListModels(ctx context.Context, client module.ClientInfo) (mo
 	defer h.mu.Unlock()
 	catalog := module.ModelCatalog{Models: append([]module.SelectableModel(nil), fakeModels...)}
 	for _, id := range h.order {
-		if info := h.byID[id]; info.ClientID == client.ID && client.ID != "" {
-			catalog.Sessions = append(catalog.Sessions, info)
-		}
+		catalog.Sessions = append(catalog.Sessions, h.byID[id])
 	}
 	return catalog, nil
 }
@@ -207,7 +219,7 @@ func (h *fakeHost) StartTask(ctx context.Context, req module.TaskRequest) (modul
 	var info module.SessionInfo
 	if req.SessionID != "" {
 		h.mu.Lock()
-		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		owned, ok := h.targetLocked(req.SessionID)
 		h.mu.Unlock()
 		if !ok {
 			return module.TaskHandle{}, fmt.Errorf("unknown session")
@@ -374,14 +386,15 @@ func (h *fakeHost) DirectTools() []module.DirectToolDef {
 }
 
 // DirectTool records the call and answers canned output, with
-// the same ownership rule as the real host (foreign/local/
-// unknown session is "unknown session"). A path naming .env
+// the same no-restriction rule as the real host (any open
+// session; only a missing id is "unknown session"). A path
+// naming .env
 // answers a denial, like the real deny rules.
 func (h *fakeHost) DirectTool(ctx context.Context, req module.DirectToolRequest) (module.DirectToolResult, error) {
 	var info module.SessionInfo
 	if req.SessionID != "" {
 		h.mu.Lock()
-		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		owned, ok := h.targetLocked(req.SessionID)
 		h.mu.Unlock()
 		if !ok {
 			return module.DirectToolResult{}, fmt.Errorf("unknown session")
@@ -415,8 +428,9 @@ func (h *fakeHost) DirectTool(ctx context.Context, req module.DirectToolRequest)
 }
 
 // ShareFile mirrors the real host's contract at the level the
-// module can observe: ownership (foreign/local/unknown is
-// "unknown session"), sensitive names refused, the snapshot
+// module can observe: any open session accepted (only a
+// missing id is "unknown session"), sensitive names refused,
+// the snapshot
 // read from shareDir. Path confinement, size cap and the
 // permission panel are the real host's, tested in the TUI
 // package.
@@ -424,7 +438,7 @@ func (h *fakeHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (
 	var info module.SessionInfo
 	if req.SessionID != "" {
 		h.mu.Lock()
-		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		owned, ok := h.targetLocked(req.SessionID)
 		h.mu.Unlock()
 		if !ok {
 			return module.ShareFileResult{}, fmt.Errorf("unknown session")
@@ -456,8 +470,9 @@ func (h *fakeHost) ShareFile(ctx context.Context, req module.ShareFileRequest) (
 }
 
 // RequestUpload mirrors the real host's contract at the level
-// the module can observe: ownership (foreign/local/unknown
-// is "unknown session"), sensitive names refused, the
+// the module can observe: any open session accepted (only a
+// missing id is "unknown session"), sensitive names refused,
+// the
 // destination resolved under uploadDir. Path confinement,
 // symlink resolution and the permission panel are the real
 // host's, tested in the TUI package.
@@ -465,7 +480,7 @@ func (h *fakeHost) RequestUpload(ctx context.Context, req module.RequestUploadRe
 	var info module.SessionInfo
 	if req.SessionID != "" {
 		h.mu.Lock()
-		owned, ok := h.ownedLocked(req.Client, req.SessionID)
+		owned, ok := h.targetLocked(req.SessionID)
 		h.mu.Unlock()
 		if !ok {
 			return module.RequestUploadResult{}, fmt.Errorf("unknown session")
@@ -1206,24 +1221,31 @@ func toolErrorText(t *testing.T, result map[string]any) string {
 	return text
 }
 
-// TestMCPServerSessionControls covers phase 2 over real HTTP:
-// multi-tab ownership, yours marking, list_models/set_model,
-// open/close/rename, and foreign/local/unknown sessions refused
-// indistinguishably on every control and on explicit-session
-// start_task. Closing the default tab recreates it on the next
-// task.
+// TestMCPServerSessionControls covers session controls over
+// real HTTP: multi-tab clients, yours marking (information,
+// not a permission boundary), list_models/set_model,
+// open/close/rename, and full access to every open session —
+// a client acts in another client's tab and in the user's own
+// window; only an invented id is "unknown session". Closing
+// the default tab recreates it on the next task.
 func TestMCPServerSessionControls(t *testing.T) {
 	_, host, info, token := startTestModule(t, `{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`)
 	a := &rpcClient{t: t, base: info.URL, token: token}
 	b := &rpcClient{t: t, base: info.URL, token: token}
 	initA := a.initialize("ChatGPT", "2025-11-25")
 	b.initialize("Claude Code", "2025-06-18")
-	// The initialize instructions name the session controls.
+	// The initialize instructions name the session controls and
+	// state the full-access rule plainly, so a client does not
+	// self-refuse the user's window.
 	instructions, _ := initA["result"].(map[string]any)["instructions"].(string)
-	for _, want := range []string{"open_session", "list_sessions", "yours:true", "set_model", "close_session"} {
+	for _, want := range []string{"open_session", "list_sessions", "yours:true", "set_model", "close_session",
+		"full access to every session", "not a permission boundary", "do not need"} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions %q do not mention %q", instructions, want)
 		}
+	}
+	if strings.Contains(instructions, "cannot touch") {
+		t.Fatalf("instructions still claim a session restriction: %q", instructions)
 	}
 
 	sessionsOf := func(c *rpcClient) []map[string]any {
@@ -1288,8 +1310,8 @@ func TestMCPServerSessionControls(t *testing.T) {
 		t.Fatalf("B yours after A opened = %d, want still 1", got)
 	}
 
-	// list_models: catalog ids + provider, and A's sessions with
-	// their models; B's and the local session are not A's.
+	// list_models: catalog ids + provider, and every open
+	// session with its model (local, A's, B's alike).
 	catalog := toolJSON(t, a.tool("list_models", map[string]any{}))
 	models := catalog["models"].([]any)
 	if len(models) != 3 {
@@ -1303,13 +1325,13 @@ func TestMCPServerSessionControls(t *testing.T) {
 	if byID["acme/acme-2"]["provider"] != "acme" || byID["beta/beta-1"]["provider"] != "beta" {
 		t.Fatalf("list_models providers = %v", byID)
 	}
-	yourSessions := catalog["your_sessions"].([]any)
-	if len(yourSessions) != 2 {
-		t.Fatalf("your_sessions = %v, want A's two tabs", yourSessions)
+	catalogSessions := catalog["sessions"].([]any)
+	if len(catalogSessions) != 4 {
+		t.Fatalf("sessions = %v, want local + A default + A second + B default", catalogSessions)
 	}
 	usedBy := byID["acme/acme-1"]["used_by"].([]any)
-	if len(usedBy) != 2 {
-		t.Fatalf("acme/acme-1 used_by = %v, want A's two sessions", usedBy)
+	if len(usedBy) != 4 {
+		t.Fatalf("acme/acme-1 used_by = %v, want all four sessions", usedBy)
 	}
 
 	// set_model on A's own second tab; the catalog reflects it.
@@ -1318,7 +1340,7 @@ func TestMCPServerSessionControls(t *testing.T) {
 		t.Fatalf("set_model = %v", set)
 	}
 	catalog = toolJSON(t, a.tool("list_models", map[string]any{}))
-	for _, raw := range catalog["your_sessions"].([]any) {
+	for _, raw := range catalog["sessions"].([]any) {
 		session := raw.(map[string]any)
 		if session["id"] == aSecond && session["model"] != "acme/acme-2" {
 			t.Fatalf("second tab model after set_model = %v", session)
@@ -1333,29 +1355,53 @@ func TestMCPServerSessionControls(t *testing.T) {
 		t.Fatalf("invalid model error = %q, want the valid list", errText)
 	}
 
-	// Ownership: every control on a foreign, local or invented
-	// session is the same "unknown session".
-	for _, target := range []string{aSecond, aDefault, "ses_local", "ses_invented"} {
-		caller := b
-		if target == "ses_local" || target == "ses_invented" {
-			caller = a
-		}
-		if got := toolErrorText(t, caller.tool("set_model", map[string]any{"session_id": target, "model": "acme/acme-2"})); got != "unknown session" {
-			t.Fatalf("set_model on %s = %q, want unknown session", target, got)
-		}
-		if got := toolErrorText(t, caller.tool("rename_session", map[string]any{"session_id": target, "title": "Hijacked"})); got != "unknown session" {
-			t.Fatalf("rename_session on %s = %q, want unknown session", target, got)
-		}
-		if got := toolErrorText(t, caller.tool("close_session", map[string]any{"session_id": target})); got != "unknown session" {
-			t.Fatalf("close_session on %s = %q, want unknown session", target, got)
-		}
-		if got := toolErrorText(t, caller.tool("start_task", map[string]any{"prompt": "hijack", "session_id": target})); got != "unknown session" {
-			t.Fatalf("start_task on %s = %q, want unknown session", target, got)
+	// No ownership restriction: B acts in A's tab and in the
+	// user's own window (ses_local, yours:false for both), and
+	// A runs a task explicitly in the user's window instead of
+	// opening a new session. Only an invented id is unknown.
+	if set := toolJSON(t, b.tool("set_model", map[string]any{"session_id": "ses_local", "model": "acme/acme-2"})); set["model"] != "acme/acme-2" {
+		t.Fatalf("B set_model on the user's window = %v", set)
+	}
+	toolJSON(t, b.tool("set_model", map[string]any{"session_id": "ses_local", "model": "acme/acme-1"}))
+	if renamed := toolJSON(t, b.tool("rename_session", map[string]any{"session_id": aSecond, "title": "By B"})); renamed["title"] != "By B" {
+		t.Fatalf("B rename_session on A's tab = %v", renamed)
+	}
+	toolJSON(t, a.tool("rename_session", map[string]any{"session_id": aSecond, "title": "Second"}))
+	inUser := toolJSON(t, a.tool("start_task", map[string]any{"prompt": "in the user's window", "session_id": "ses_local"}))
+	if inUser["session_id"] != "ses_local" {
+		t.Fatalf("start_task in the user's window = %v, want ses_local, no new tab", inUser)
+	}
+	toolJSON(t, a.tool("cancel_task", map[string]any{"task_id": inUser["task_id"]}))
+	inForeign := toolJSON(t, b.tool("start_task", map[string]any{"prompt": "in A's tab", "session_id": aSecond}))
+	if inForeign["session_id"] != aSecond {
+		t.Fatalf("B start_task in A's tab = %v", inForeign)
+	}
+	toolJSON(t, b.tool("cancel_task", map[string]any{"task_id": inForeign["task_id"]}))
+	// Direct tools target the user's window too.
+	direct := toolJSON(t, a.tool("read", map[string]any{"path": "README.md", "session_id": "ses_local"}))
+	if direct["session_id"] != "ses_local" {
+		t.Fatalf("direct read in the user's window = %v", direct)
+	}
+	for _, tool := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"set_model", map[string]any{"session_id": "ses_invented", "model": "acme/acme-2"}},
+		{"rename_session", map[string]any{"session_id": "ses_invented", "title": "Hijacked"}},
+		{"close_session", map[string]any{"session_id": "ses_invented"}},
+		{"start_task", map[string]any{"prompt": "hijack", "session_id": "ses_invented"}},
+	} {
+		if got := toolErrorText(t, a.tool(tool.name, tool.args)); got != "unknown session" {
+			t.Fatalf("%s on invented session = %q, want unknown session", tool.name, got)
 		}
 	}
-	// A's tabs survived B's attempts untouched.
+	// Closing the user's window works too (full access), and
+	// A's own tabs are undisturbed by all of the above.
+	if closedLocal := toolJSON(t, b.tool("close_session", map[string]any{"session_id": "ses_local"})); closedLocal["closed"] != true {
+		t.Fatalf("B close_session on the user's window = %v", closedLocal)
+	}
 	if got := len(yoursOf(a)); got != 2 {
-		t.Fatalf("A yours after foreign attempts = %d, want 2", got)
+		t.Fatalf("A yours after cross-session actions = %d, want 2", got)
 	}
 
 	// A task runs in the explicitly named second tab.
@@ -1503,13 +1549,21 @@ func TestMCPServerAlwaysFullAccess(t *testing.T) {
 	if strings.Contains(string(last.Args), "session_id") {
 		t.Fatalf("session_id leaked into tool arguments: %s", last.Args)
 	}
-	// Foreign/local/invented sessions are unknown, indistinguishably.
+	// No ownership restriction: foreign and local sessions
+	// accept direct calls; only an invented id is unknown.
 	b := &rpcClient{t: t, base: base, token: store.Token()}
 	b.initialize("Claude", "2025-06-18")
-	for _, session := range []string{read["session_id"].(string), "ses_local", "ses_invented"} {
-		if got := toolErrorText(t, b.tool("read", map[string]any{"path": "hello.txt", "session_id": session})); got != "unknown session" {
-			t.Fatalf("direct on %q = %q, want unknown session", session, got)
+	for _, session := range []string{read["session_id"].(string), "ses_local"} {
+		res := b.tool("read", map[string]any{"path": "hello.txt", "session_id": session})
+		if res["isError"] == true {
+			t.Fatalf("direct on %q = %v, want it to land there", session, res)
 		}
+		if got := toolJSON(t, res)["session_id"]; got != session {
+			t.Fatalf("direct on %q session_id = %v", session, got)
+		}
+	}
+	if got := toolErrorText(t, b.tool("read", map[string]any{"path": "hello.txt", "session_id": "ses_invented"})); got != "unknown session" {
+		t.Fatalf("direct on invented = %q, want unknown session", got)
 	}
 	// A denial is an isError result with the row's text.
 	denied := a.tool("read", map[string]any{"path": ".env"})

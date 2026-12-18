@@ -27,12 +27,23 @@ import (
 // The entry id is the stableClientID (normalized reported name
 // + truncated SHA-256 of the credential): it lives in the
 // 0600 file and in the local settings list's row ids, and is
-// never reported to an MCP client. custom_name is stored from
-// the start but stays "" until the rename phase; the reported
-// name is what shows. connected and tabs are computed live,
-// never persisted.
+// never reported to an MCP client. custom_name is the name
+// the user assigned in the sub-list (Enter on a row): display
+// only — identity, tab and task ownership never change with
+// it — and it shows everywhere the reported name did (the
+// sub-list, the client's tab title, the green origin label,
+// the strip, the traces, name in get_status/list_sessions,
+// with reported_name keeping the client's own). Clearing it
+// reverts to the reported name. Names are unique on their
+// normalized form (the identity normalization): taking a name
+// another linked agent holds arms a confirmation in the
+// prompt and only the second Enter replaces it, the displaced
+// agent falling back to its reported name with tabs, tasks
+// and history untouched. connected and tabs are computed
+// live, never persisted.
 
 var _ module.ListModule = (*Module)(nil)
+var _ module.PromptModule = (*Module)(nil)
 
 // agentRecord is one linked agent as persisted.
 type agentRecord struct {
@@ -77,6 +88,28 @@ func (s *secretStore) Agents() []agentRecord {
 	return append([]agentRecord(nil), s.agents...)
 }
 
+// displayName is the name that shows for an agent: the
+// custom name when the user assigned one, else the reported
+// name.
+func (r agentRecord) displayName() string {
+	if r.CustomName != "" {
+		return r.CustomName
+	}
+	return r.ReportedName
+}
+
+// Agent returns one registry entry by id.
+func (s *secretStore) Agent(id string) (agentRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.agents {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return agentRecord{}, false
+}
+
 // marshalAgentsLocked folds the in-memory registry into the
 // document; the caller holds s.mu.
 func (s *secretStore) marshalAgentsLocked() error {
@@ -111,8 +144,10 @@ func (s *secretStore) persistAgentsLocked(prev []agentRecord) error {
 // RegisterAgent records one initialize: a new identity is
 // appended (first seen now), a known one updates its reported
 // name, version (when reported) and last seen. The custom
-// name and task count survive. Saved atomically.
-func (s *secretStore) RegisterAgent(id, reportedName, version string, now time.Time) error {
+// name and task count survive. Saved atomically. It returns
+// the entry, so the caller can show the custom name (if any)
+// from the first action on.
+func (s *secretStore) RegisterAgent(id, reportedName, version string, now time.Time) (agentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := append([]agentRecord(nil), s.agents...)
@@ -124,17 +159,98 @@ func (s *secretStore) RegisterAgent(id, reportedName, version string, now time.T
 				s.agents[i].Version = version
 			}
 			s.agents[i].LastSeen = now
-			return s.persistAgentsLocked(prev)
+			if err := s.persistAgentsLocked(prev); err != nil {
+				return agentRecord{}, err
+			}
+			return s.agents[i], nil
 		}
 	}
-	s.agents = append(s.agents, agentRecord{
+	rec := agentRecord{
 		ID:           id,
 		ReportedName: reportedName,
 		Version:      version,
 		FirstSeen:    now,
 		LastSeen:     now,
-	})
-	return s.persistAgentsLocked(prev)
+	}
+	s.agents = append(s.agents, rec)
+	if err := s.persistAgentsLocked(prev); err != nil {
+		return agentRecord{}, err
+	}
+	return rec, nil
+}
+
+// renameOutcome is what one RenameAgent attempt did.
+type renameOutcome struct {
+	found     bool
+	changed   bool
+	prevName  string       // display name before the attempt
+	agent     agentRecord  // the renamed agent, after
+	duplicate *agentRecord // holder blocking an unconfirmed take
+	displaced *agentRecord // holder that lost its custom name
+}
+
+// RenameAgent assigns (custom != "") or clears (custom == "")
+// an agent's custom name, saved atomically. Rules: re-entering
+// the agent's own current display name (normalized) is a
+// no-op; typing its reported name clears the custom name
+// (revert); a name another linked agent already displays
+// (normalized — case and spacing variants collide) is a
+// duplicate: unconfirmed it changes nothing and reports the
+// holder, confirmed it takes the name and the holder loses
+// its custom name, falling back to its reported name. Only
+// custom_name fields move: ids, tabs, tasks and history are
+// untouched.
+func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutcome, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.agents {
+		if s.agents[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return renameOutcome{}, nil
+	}
+	rec := s.agents[idx]
+	out := renameOutcome{found: true, prevName: rec.displayName(), agent: rec}
+	if custom == "" && rec.CustomName == "" {
+		return out, nil // clearing an unset name: no-op
+	}
+	if custom != "" && normalizeClientName(custom) == normalizeClientName(rec.displayName()) {
+		return out, nil // its own current name: no-op, no warning
+	}
+	if custom != "" && normalizeClientName(custom) == normalizeClientName(rec.ReportedName) {
+		custom = "" // typing the reported name reverts to it
+	}
+	prev := append([]agentRecord(nil), s.agents...)
+	if custom != "" {
+		for i := range s.agents {
+			if i == idx {
+				continue
+			}
+			if normalizeClientName(s.agents[i].displayName()) != normalizeClientName(custom) {
+				continue
+			}
+			holder := s.agents[i]
+			if !confirmed {
+				out.duplicate = &holder
+				return out, nil
+			}
+			s.agents[i].CustomName = ""
+			displaced := s.agents[i]
+			out.displaced = &displaced
+			break
+		}
+	}
+	s.agents[idx].CustomName = custom
+	if err := s.persistAgentsLocked(prev); err != nil {
+		return renameOutcome{}, err
+	}
+	out.changed = true
+	out.agent = s.agents[idx]
+	return out, nil
 }
 
 // CountAgentTask increments an agent's task total, saved
@@ -293,12 +409,12 @@ func lastSeenAgo(t, now time.Time) string {
 	}
 }
 
-// agentRow builds one sub-list row: reported name as label
-// (the custom name arrives with the rename phase), connected
-// in green or last-seen muted as detail (+ tab count), and
-// the selected-row info lines. Enter does nothing yet —
-// renaming is a later phase, not faked here; forget is
-// ctrl+d (or x), two-step through ConfirmDelete.
+// agentRow builds one sub-list row: the display name as
+// label (custom when assigned, else reported), connected in
+// green or last-seen muted as detail (+ tab count), and the
+// selected-row info lines. Enter opens the rename prompt
+// prefilled with the display name; forget is ctrl+d (or x),
+// two-step through ConfirmDelete.
 func agentRow(view agentView, now time.Time) module.ListRow {
 	rec := view.record
 	detail := "last seen " + lastSeenAgo(rec.LastSeen, now)
@@ -312,8 +428,12 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 	} else if n > 1 {
 		detail += fmt.Sprintf(" · %d tabs", n)
 	}
+	detail += " · edit name"
 
 	info := "Reported: " + rec.ReportedName
+	if rec.CustomName != "" {
+		info += " · custom name"
+	}
 	if rec.Version != "" {
 		info += " · v" + rec.Version
 	}
@@ -332,10 +452,12 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 	}
 	return module.ListRow{
 		ID:           rec.ID,
-		Label:        rec.ReportedName,
+		Label:        rec.displayName(),
 		Detail:       detail,
 		Info:         info,
 		Description:  desc,
+		EnterAction:  "rename-agent",
+		EnterLabel:   "edit name",
 		DeleteAction: "forget-agent",
 		DeleteLabel:  "forget",
 		Muted:        !view.connected,
@@ -377,38 +499,178 @@ func (m *Module) agentsListDialog(opts module.StartOptions) (*module.ListDialog,
 	return dialog, nil
 }
 
-// ListAction runs one Linked agents row action: forget-agent
-// deletes the registry entry only. It runs on the TUI update
-// loop and reads tab state from the dispatch snapshot, never
-// from host methods that marshal back onto the loop.
-func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, action, rowID string) (module.CommandResult, error) {
-	if action != "forget-agent" {
-		return module.CommandResult{}, fmt.Errorf("unknown MCP server list action %q", action)
-	}
+// agentsStore is the registry to read/write for a settings
+// dispatch: the running server's store, so a rename/forget
+// and an initialize can never resurrect each other, or the
+// file on disk while stopped, so the list works (and renames
+// persist) without starting the server.
+func (m *Module) agentsStore(opts module.StartOptions) (*secretStore, error) {
 	m.mu.Lock()
 	srv := m.server
 	m.mu.Unlock()
-	var store *secretStore
 	if srv != nil {
-		store = srv.store
-	} else {
-		loaded, err := loadStore(opts.ConfigDir)
+		return srv.store, nil
+	}
+	return loadStore(opts.ConfigDir)
+}
+
+// refreshLiveClientNames points every live connection of the
+// renamed/displaced agents at their new display name, so the
+// next action, trace and status answer already show it
+// without a reconnect. Identity is untouched.
+func (m *Module) refreshLiveClientNames(records ...agentRecord) {
+	m.mu.Lock()
+	srv := m.server
+	m.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	for _, rec := range records {
+		for _, cl := range srv.clients {
+			if cl.info.ID == rec.ID {
+				cl.info.Name = rec.displayName()
+				cl.info.ReportedName = rec.ReportedName
+			}
+		}
+	}
+}
+
+// ListAction runs one Linked agents row action: rename-agent
+// opens the generic text prompt prefilled with the agent's
+// display name; forget-agent deletes the registry entry
+// only. It runs on the TUI update loop and reads tab state
+// from the dispatch snapshot, never from host methods that
+// marshal back onto the loop.
+func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, action, rowID string) (module.CommandResult, error) {
+	switch action {
+	case "rename-agent":
+		store, err := m.agentsStore(opts)
 		if err != nil {
 			return module.CommandResult{}, err
 		}
-		store = loaded
+		rec, found := store.Agent(rowID)
+		if !found {
+			dialog, err := m.agentsListDialog(opts)
+			if err != nil {
+				return module.CommandResult{}, err
+			}
+			return module.CommandResult{
+				List:    dialog,
+				Message: "That linked agent is no longer in the registry.",
+			}, nil
+		}
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title:   "Edit agent name",
+			Initial: rec.displayName(),
+			RowID:   "rename-agent:" + rowID,
+		}}, nil
+	case "forget-agent":
+		store, err := m.agentsStore(opts)
+		if err != nil {
+			return module.CommandResult{}, err
+		}
+		gone, found, err := store.ForgetAgent(rowID)
+		if err != nil {
+			return module.CommandResult{}, err
+		}
+		dialog, err := m.agentsListDialog(opts)
+		if err != nil {
+			return module.CommandResult{}, err
+		}
+		result := module.CommandResult{List: dialog}
+		if found {
+			result.Message = "Forgot linked agent " + gone.displayName() + " — reconnecting links it again as a new agent."
+		}
+		return result, nil
 	}
-	gone, found, err := store.ForgetAgent(rowID)
+	return module.CommandResult{}, fmt.Errorf("unknown MCP server list action %q", action)
+}
+
+// PromptAction receives the rename prompt's submitted text
+// (promptID "rename-agent:<id>"). confirmed is the armed
+// duplicate confirmation: the second Enter on the same text
+// after the Note showed; editing or Esc cancelled it in the
+// TUI, so an unconfirmed duplicate only re-arms.
+func (m *Module) PromptAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, promptID, value string, confirmed bool) (module.CommandResult, error) {
+	id, ok := strings.CutPrefix(promptID, "rename-agent:")
+	if !ok || id == "" {
+		return module.CommandResult{}, fmt.Errorf("unknown MCP server prompt %q", promptID)
+	}
+	return m.renameAgent(opts, promptID, id, value, confirmed)
+}
+
+// parseCustomName validates one typed agent name: trimmed,
+// printable ASCII, at most 64 characters, typed casing kept.
+// Empty is valid — it clears the custom name.
+func parseCustomName(value string) (string, error) {
+	name := strings.TrimSpace(value)
+	if len([]rune(name)) > 64 {
+		return "", fmt.Errorf("Name must be at most 64 characters.")
+	}
+	for _, r := range name {
+		if r < 0x20 || r >= 0x7f {
+			return "", fmt.Errorf("Name must be printable ASCII.")
+		}
+	}
+	return name, nil
+}
+
+// renameAgent applies one rename submit: validation errors
+// and an unconfirmed duplicate keep the prompt open (Error /
+// armed Note); success, a clear and a no-op return to the
+// sub-list refreshed, with a transcript message when
+// something changed.
+func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value string, confirmed bool) (module.CommandResult, error) {
+	custom, err := parseCustomName(value)
+	if err != nil {
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: "Edit agent name", Initial: value, RowID: promptID,
+			Error: err.Error(),
+		}}, nil
+	}
+	store, err := m.agentsStore(opts)
 	if err != nil {
 		return module.CommandResult{}, err
+	}
+	out, err := store.RenameAgent(id, custom, confirmed)
+	if err != nil {
+		return module.CommandResult{}, err
+	}
+	if out.duplicate != nil {
+		// First Enter on a taken name: nothing replaced, the
+		// prompt stays open armed. The same text again
+		// (confirmed) replaces.
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: "Edit agent name", Initial: value, RowID: promptID,
+			Note: fmt.Sprintf("Name %q is already used by %s. Press Enter again to confirm and replace it.",
+				custom, out.duplicate.displayName()),
+			Confirm: true,
+		}}, nil
 	}
 	dialog, err := m.agentsListDialog(opts)
 	if err != nil {
 		return module.CommandResult{}, err
 	}
 	result := module.CommandResult{List: dialog}
-	if found {
-		result.Message = "Forgot linked agent " + gone.ReportedName + " — reconnecting links it again as a new agent."
+	switch {
+	case !out.found:
+		result.Message = "That linked agent is no longer in the registry."
+	case !out.changed:
+		// Its own current name (or clearing an unset one):
+		// a no-op, no warning, no message.
+	case out.agent.CustomName == "":
+		m.refreshLiveClientNames(out.agent)
+		result.Message = "Cleared the custom name — " + out.agent.ReportedName + " shows under its reported name again."
+	case out.displaced != nil:
+		m.refreshLiveClientNames(out.agent, *out.displaced)
+		result.Message = fmt.Sprintf("Renamed %s to %s; %s lost the name and shows as %s again.",
+			out.prevName, out.agent.displayName(),
+			out.displaced.ReportedName, out.displaced.displayName())
+	default:
+		m.refreshLiveClientNames(out.agent)
+		result.Message = fmt.Sprintf("Renamed %s to %s.", out.prevName, out.agent.displayName())
 	}
 	return result, nil
 }

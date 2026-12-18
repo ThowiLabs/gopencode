@@ -527,7 +527,7 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 		Model:       s.model,
 		Mode:        s.mode,
 		Directory:   s.dir,
-		Origin:      store.Origin{Kind: s.OriginKind, Client: s.OriginClient},
+		Origin:      store.Origin{Kind: s.OriginKind, Client: s.OriginClient, Reported: s.OriginReported},
 		Created:     s.created,
 		Updated:     time.Now(),
 	}
@@ -605,6 +605,7 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 		// restored active tab is cleared by loadSession /
 		// loadPersistedSessions.
 		OriginClient:   row.Origin.Client,
+		OriginReported: row.Origin.Reported,
 		OriginKind:     row.Origin.Kind,
 		unseenActivity: row.Origin.Client != "",
 	}

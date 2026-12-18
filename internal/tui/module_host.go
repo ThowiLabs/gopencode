@@ -1011,8 +1011,9 @@ func (m *Model) touchServerActivity() {
 }
 
 // clientDisplayName is the name to show for the client owning a
-// session: the live connection's reported name, else the origin
-// snapshot persisted on the tab, else a generic fallback.
+// session: the live connection's display name (custom when the
+// user assigned one), else the origin snapshot persisted on
+// the tab, else a generic fallback.
 func (m Model) clientDisplayName(sessionID string) string {
 	if m.moduleHost != nil {
 		if client, ok := m.moduleHost.sessionClients[sessionID]; ok && client.Name != "" {
@@ -1218,20 +1219,64 @@ func (m Model) moduleTaskQueuedIn(sessionID string) bool {
 	return false
 }
 
-// stampSessionOrigin records the client's origin (name snapshot
-// + channel kind) on its tab, reporting whether it changed.
+// stampSessionOrigin records the client's origin (display-name
+// snapshot + reported name + channel kind) on its tab,
+// reporting whether it changed. The reported name rides along
+// so the tab rebinds after a relaunch by either name when the
+// user assigned a custom display name (rebindClientSessions);
+// a client that reports no separate name stamps its display
+// name as both.
 func stampSessionOrigin(s *Session, client module.ClientInfo) bool {
 	name := sanitizeClientName(client.Name)
 	if name == "" {
 		return false
 	}
+	reported := sanitizeClientName(client.ReportedName)
+	if reported == "" {
+		reported = name
+	}
 	kind := sanitizeClientName(client.Kind)
-	if s.OriginClient == name && s.OriginKind == kind {
+	if s.OriginClient == name && s.OriginReported == reported && s.OriginKind == kind {
 		return false
 	}
 	s.OriginClient = name
+	s.OriginReported = reported
 	s.OriginKind = kind
 	return true
+}
+
+// refreshClientOrigin stamps the client's current display
+// name on its tab and, when the tab still carries an
+// auto-title of the previous display name (the name itself,
+// or the disambiguated name + id tail), retitles it to the
+// new one — so a rename assigned in settings shows on the
+// tab the next time the client acts, and clearing it (or
+// losing it to another client's rename) reverts the title
+// the same way. A disambiguated title of the current name
+// (minted while another tab still held the plain name)
+// cleans up to the plain name once it is free. A tab the
+// client or user renamed to anything else keeps its title.
+// Reports whether anything changed; the caller persists.
+func (m *Model) refreshClientOrigin(s *Session, client module.ClientInfo) bool {
+	old := s.OriginClient
+	changed := stampSessionOrigin(s, client)
+	name := sanitizeClientName(client.Name)
+	if name == "" {
+		return changed
+	}
+	short := client.ID
+	if len(short) > 4 {
+		short = short[len(short)-4:]
+	}
+	auto := s.title == name+" · "+short ||
+		(old != "" && old != name && (s.title == old || s.title == old+" · "+short))
+	if auto {
+		if title := m.clientDisplayTitle(client, ""); title != s.title {
+			s.title = title
+			changed = true
+		}
+	}
+	return changed
 }
 
 // appendCancelTrace leaves the green system row a cancelled
@@ -1849,7 +1894,10 @@ func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
 // applyModuleCommandResult folds one module command/action
 // result into the TUI: message to the transcript, status to
 // the strip (a stopped status cancels the module's remote
-// tasks), dialog/list opened over the view.
+// tasks), dialog/list/prompt opened over the view. A prompt
+// result over a list remembers the list for Esc; a result
+// with nothing to show after a prompt submit returns to that
+// list (or closes), never leaving a dead prompt open.
 func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandResult) tea.Cmd {
 	var cmds []tea.Cmd
 	if result.Message != "" {
@@ -1865,11 +1913,27 @@ func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandR
 	if result.Strip != nil {
 		m.applyModuleStrip(moduleID, *result.Strip)
 	}
-	if result.Dialog != nil {
-		m.openModuleCommandDialog(moduleID, *result.Dialog)
-	}
-	if result.List != nil {
+	switch {
+	case result.Prompt != nil:
+		m.openModulePrompt(moduleID, result.Prompt, false)
+	case result.List != nil:
+		// Keep the selection when the list replaces the
+		// prompt that was opened from it (a rename landing
+		// back on the same row).
+		sel := -1
+		if m.dialog.kind == dialogModulePrompt && m.modulePrompt != nil && m.modulePrompt.returnList != nil {
+			sel = m.modulePrompt.returnSel
+		}
+		m.modulePrompt = nil
 		m.openModuleListDialog(moduleID, *result.List)
+		if sel >= 0 && sel < len(result.List.Rows) {
+			m.dialog.sel = sel
+		}
+	case result.Dialog != nil:
+		m.modulePrompt = nil
+		m.openModuleCommandDialog(moduleID, *result.Dialog)
+	case m.dialog.kind == dialogModulePrompt:
+		m.escFromModulePrompt()
 	}
 	m.resize()
 	cmds = append(cmds, m.armModuleServerTick())
@@ -2030,6 +2094,8 @@ func sanitizeClientName(name string) string {
 // tabs and the client as its owner. Ownership lives in
 // sessionClients; clientSessions is the client's tab set.
 func (m *Model) bindClientSession(client module.ClientInfo, sessionID string) {
+	client.Name = sanitizeClientName(client.Name)
+	client.ReportedName = sanitizeClientName(client.ReportedName)
 	state := m.ensureModuleHost()
 	if state.clientSessions[client.ID] == nil {
 		state.clientSessions[client.ID] = map[string]bool{}
@@ -2075,8 +2141,11 @@ func normalizeOriginName(name string) string {
 // their persisted origin (name snapshot + kind) but no owner;
 // without this, the first task would spawn yet another tab and
 // the restored ones would be unreachable. Every open tab whose
-// origin matches the client's normalized name (and kind, when
-// the client reports one) and that no live client owns is bound
+// origin matches the client's normalized display or reported
+// name (a tab stamped before a rename, after it, or after the
+// name was cleared or taken by another client — the persisted
+// origin carries both names) and kind, when the client reports
+// one, and that no live client owns is bound
 // to this client — a tab another live client owns is never
 // stolen, and a local tab (empty origin) never matches. When
 // the client has no default yet, the first rebound tab in tab
@@ -2093,13 +2162,21 @@ func (m *Model) rebindClientSessions(client module.ClientInfo) {
 	if name == "" {
 		return
 	}
+	reported := normalizeOriginName(client.ReportedName)
 	kind := normalizeOriginName(client.Kind)
 	state := m.ensureModuleHost()
 	client.Name = sanitizeClientName(client.Name)
+	client.ReportedName = sanitizeClientName(client.ReportedName)
 	first := ""
 	for i := range m.sessions {
 		s := &m.sessions[i]
-		if normalizeOriginName(s.OriginClient) != name {
+		originDisplay := normalizeOriginName(s.OriginClient)
+		originReported := normalizeOriginName(s.OriginReported)
+		matches := originDisplay == name ||
+			(reported != "" && originDisplay == reported) ||
+			(originReported != "" && (originReported == name ||
+				(reported != "" && originReported == reported)))
+		if !matches {
 			continue
 		}
 		if kind != "" && normalizeOriginName(s.OriginKind) != kind {
@@ -2148,9 +2225,11 @@ func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *
 		return nil
 	}
 	client.Name = sanitizeClientName(client.Name)
+	client.ReportedName = sanitizeClientName(client.ReportedName)
 	state.sessionClients[s.id] = client
-	if stampSessionOrigin(s, client) {
+	if m.refreshClientOrigin(s, client) {
 		m.persistSession(s)
+		m.persistOpenTabs()
 	}
 	return s
 }
@@ -2672,7 +2751,7 @@ func (m *Model) tryStartNextModuleAction() tea.Cmd {
 		// origin never reaches the model (agentHistory).
 		originClient, originKind := s.OriginClient, s.OriginKind
 		if client, ok := state.sessionClients[s.id]; ok {
-			stampSessionOrigin(s, client)
+			m.refreshClientOrigin(s, client)
 			originClient, originKind = s.OriginClient, s.OriginKind
 		}
 		m.appendToSession(s, Message{Role: "user", Body: st.Prompt, OriginClient: originClient, OriginKind: originKind})
@@ -3027,7 +3106,7 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	// agent never sees this call in its history.
 	originClient, originKind := s.OriginClient, s.OriginKind
 	if client, ok := state.sessionClients[s.id]; ok {
-		stampSessionOrigin(s, client)
+		m.refreshClientOrigin(s, client)
 		originClient, originKind = s.OriginClient, s.OriginKind
 	}
 	if originClient == "" {

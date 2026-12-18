@@ -96,23 +96,23 @@ func TestCommandCodeSettingsRowsAndActions(t *testing.T) {
 	if section.Rows[1].ID != rowEffort || section.Rows[1].Kind != module.SettingChoice || section.Rows[1].Value != "default" {
 		t.Errorf("effort row = %+v, want choice default", section.Rows[1])
 	}
-	result, err := p.SettingAction(context.Background(), nil, opts, rowZDR, "on")
+	result, err := p.SettingAction(context.Background(), nil, opts, rowZDR, "on", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Section == nil || result.Section.Rows[0].Value != "on" {
 		t.Errorf("section after toggle = %+v, want zdr on", result.Section)
 	}
-	if _, err := p.SettingAction(context.Background(), nil, opts, rowEffort, "low"); err != nil {
+	if _, err := p.SettingAction(context.Background(), nil, opts, rowEffort, "low", false); err != nil {
 		t.Fatal(err)
 	}
 	if zdr, effort := loadSettings(dir); !zdr || effort != "low" {
 		t.Errorf("persisted = %v %q, want true \"low\"", zdr, effort)
 	}
-	if _, err := p.SettingAction(context.Background(), nil, opts, rowEffort, "ultra"); err == nil {
+	if _, err := p.SettingAction(context.Background(), nil, opts, rowEffort, "ultra", false); err == nil {
 		t.Error("invalid effort accepted, want an error")
 	}
-	if _, err := p.SettingAction(context.Background(), nil, opts, "nope", ""); err == nil {
+	if _, err := p.SettingAction(context.Background(), nil, opts, "nope", "", false); err == nil {
 		t.Error("unknown row accepted, want an error")
 	}
 }

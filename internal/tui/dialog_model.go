@@ -74,6 +74,7 @@ func (m *Model) closeDialog() {
 	// never stops a server the command started.
 	m.moduleDialog = nil
 	m.moduleList = nil
+	m.modulePrompt = nil
 	// The module preferences screen dies with a full close too
 	// (Esc back through the chain clears it step by step
 	// instead — module_settings.go).
@@ -617,9 +618,9 @@ func (m *Model) dialogRenderRowsWithMap() ([]string, []int) {
 		}
 		return rows, sel
 	}
-	if m.dialog.kind == dialogModuleSettingPrompt {
-		// The module-settings text prompt, like rename.
-		rows := m.moduleSettingPromptRows()
+	if m.dialog.kind == dialogModulePrompt {
+		// The generic module text prompt, like rename.
+		rows := m.modulePromptRows()
 		sel := make([]int, len(rows))
 		for i := range sel {
 			sel[i] = -1

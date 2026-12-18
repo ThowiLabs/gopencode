@@ -115,7 +115,15 @@ Todo en `~/.gopencode/settings.json`. Las claves que existen:
   verde conectados, apagados con última vez visto si no, también
   con el servidor parado; ctrl+d en dos pasos olvida solo la
   entrada (pestañas/tareas intactas) y reconectar lo vincula de
-  nuevo. Sin fila Add ni poda automática.
+  nuevo. Sin fila Add ni poda automática. Enter en una fila
+  asigna un nombre personalizado (solo display: identidad,
+  pestañas y tareas no cambian; se ve en la lista, el título de
+  su pestaña, la etiqueta verde, la tira y los rastros, y en
+  `name` de `get_status`/`list_sessions`, con `reported_name`
+  intacto); vaciarlo revierte al reportado. Un nombre que otro
+  agente ya tiene no se reemplaza al primer Enter: el prompt
+  avisa quién lo tiene y pide Enter otra vez para confirmar y
+  reemplazarlo; el desplazado vuelve a su reportado.
 
 ## Modelos y proveedores
 

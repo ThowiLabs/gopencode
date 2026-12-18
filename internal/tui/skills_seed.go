@@ -87,8 +87,11 @@ var skillsSeedFS embed.FS
 // MCP server and Command Code sections, applies-on-restart,
 // disabled-but-editable) — same caveat. Version 17 teaches
 // both skills the linked-agents registry (Linked agents list,
-// forget in two steps, reported_name) — same caveat.
-const skillsSeedVersion = 17
+// forget in two steps, reported_name) — same caveat. Version
+// 18 teaches both skills custom agent names (Enter renames,
+// a taken name needs Enter again to replace, clearing
+// reverts) — same caveat.
+const skillsSeedVersion = 18
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

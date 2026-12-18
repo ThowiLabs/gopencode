@@ -213,6 +213,9 @@ type Model struct {
 	// connection dialog, usage/status) is showing, so Esc
 	// returns to the screen instead of closing everything.
 	moduleSettings *moduleSettingsState
+	// modulePrompt is the open generic module text prompt's
+	// state (module_settings.go), or nil.
+	modulePrompt *modulePromptState
 	// serverStatuses is each running server module's last
 	// reported status, for the status strip row. A stopped
 	// server has no entry. serverTickArmed/Gen keep exactly
@@ -1365,12 +1368,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.dialog.kind == dialogModuleList {
 				return m, m.handleModuleListDialogKey(msg)
 			}
-			// The module-settings text prompt
+			// The generic module text prompt
 			// (module_settings.go): typing edits, Enter
 			// submits to the module, Esc returns to the
-			// module's preferences screen.
-			if m.dialog.kind == dialogModuleSettingPrompt {
-				return m, m.handleModuleSettingPromptKey(msg)
+			// screen or list it came from.
+			if m.dialog.kind == dialogModulePrompt {
+				return m, m.handleModulePromptKey(msg)
 			}
 			// The export options dialog: arrows move the focus,
 			// ←/→/space toggle the focused option, c copies the

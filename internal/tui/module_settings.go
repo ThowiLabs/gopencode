@@ -36,18 +36,20 @@ import (
 // gopencode-only kind above 100, like the module list).
 const dialogModuleSettings dialogKind = 105
 
-// dialogModuleSettingPrompt is the generic one-line text
-// prompt a module setting opens (the rename prompt, generic):
-// title, prefilled value, optional error/note lines.
-const dialogModuleSettingPrompt dialogKind = 106
+// dialogModulePrompt is the generic one-line text prompt a
+// module opens (the rename prompt, generic): title, prefilled
+// value, optional error/note lines. A settings text row opens
+// it over the module screen; a list row's EnterAction opens
+// it over the list (CommandResult.Prompt) — Esc returns to
+// wherever it came from.
+const dialogModulePrompt dialogKind = 106
 
 // moduleSettingsState is the open module preferences screen:
 // which module, its last declared section, and where Esc goes
-// back to. prompt is set while the text prompt is open;
-// subReturn marks that the dialog currently showing (prompt,
-// sub-list, command dialog, usage/status) was opened from
-// this screen, so closing it returns here instead of closing
-// everything.
+// back to. subReturn marks that the dialog currently showing
+// (prompt, sub-list, command dialog, usage/status) was opened
+// from this screen, so closing it returns here instead of
+// closing everything.
 type moduleSettingsState struct {
 	moduleID string
 	section  module.SettingsSection
@@ -60,9 +62,25 @@ type moduleSettingsState struct {
 	advancedSel    int
 	advancedFilter string
 	subReturn      bool
-	prompt         *module.TextPrompt
-	promptValue    string
-	promptCursor   int
+}
+
+// modulePromptState is the open generic text prompt
+// (module.TextPrompt): the module that asked for it, the
+// prompt itself, the typed value, and where Esc/submit
+// returns to. fromSettings: a settings text row opened it
+// (submit goes through SettingAction, Esc returns to the
+// module screen). returnList set: a list row opened it
+// (submit goes through PromptModule.PromptAction, Esc returns
+// to that list with its selection). Neither: a command opened
+// it (PromptAction, Esc closes).
+type modulePromptState struct {
+	moduleID     string
+	prompt       *module.TextPrompt
+	value        string
+	cursor       int
+	fromSettings bool
+	returnList   *moduleListDialogState
+	returnSel    int
 }
 
 // composedSettingRow is one row of the module screen: a
@@ -402,7 +420,7 @@ func (m *Model) backToModuleSettings() {
 		return
 	}
 	state.subReturn = false
-	state.prompt = nil
+	m.modulePrompt = nil
 	m.moduleList = nil
 	m.moduleDialog = nil
 	m.moduleUsage = nil
@@ -480,7 +498,7 @@ func (m *Model) moduleSettingEnter() tea.Cmd {
 		if sel.row.Value == "on" {
 			next = "off"
 		}
-		return m.dispatchModuleSetting(sel.row.ID, next)
+		return m.dispatchModuleSetting(sel.row.ID, next, false)
 	case module.SettingChoice:
 		if len(sel.row.Values) == 0 {
 			return nil
@@ -492,16 +510,16 @@ func (m *Model) moduleSettingEnter() tea.Cmd {
 				break
 			}
 		}
-		return m.dispatchModuleSetting(sel.row.ID, next)
+		return m.dispatchModuleSetting(sel.row.ID, next, false)
 	case module.SettingText:
-		m.openModuleSettingPrompt(&module.TextPrompt{
+		m.openModulePrompt(id, &module.TextPrompt{
 			Title:   sel.row.Label,
 			Initial: sel.row.Value,
 			RowID:   sel.row.ID,
-		})
+		}, true)
 		return nil
 	default: // action, list, and anything unknown: dispatch
-		return m.dispatchModuleSetting(sel.row.ID, "")
+		return m.dispatchModuleSetting(sel.row.ID, "", false)
 	}
 }
 
@@ -511,7 +529,7 @@ func (m *Model) moduleSettingEnter() tea.Cmd {
 // edits (its screen stays editable); StartOptions carries
 // ModuleDisabled so an action that needs the module live can
 // refuse clearly.
-func (m *Model) dispatchModuleSetting(rowID, value string) tea.Cmd {
+func (m *Model) dispatchModuleSetting(rowID, value string, confirmed bool) tea.Cmd {
 	state := m.moduleSettings
 	if state == nil || m.modules == nil {
 		return nil
@@ -528,14 +546,15 @@ func (m *Model) dispatchModuleSetting(rowID, value string) tea.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	host := m.taskHost().(moduleTaskHost)
-	result, err := sm.SettingAction(ctx, host, m.startOptionsFor(host, mod.ID()), rowID, value)
+	result, err := sm.SettingAction(ctx, host, m.startOptionsFor(host, mod.ID()), rowID, value, confirmed)
 	if err != nil {
 		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
 		m.resize()
-		if m.dialog.kind == dialogModuleSettingPrompt && state.prompt != nil {
+		if m.dialog.kind == dialogModulePrompt && m.modulePrompt != nil {
 			// A failed submit keeps the prompt open with the
 			// error, like a validation failure.
-			state.prompt.Error = err.Error()
+			m.modulePrompt.prompt.Error = err.Error()
+			m.modulePrompt.prompt.Confirm = false
 			return nil
 		}
 		m.refreshModuleSettingsSection()
@@ -584,19 +603,19 @@ func (m *Model) applyModuleSettingsResult(result module.SettingsResult) tea.Cmd 
 	}
 	switch {
 	case result.Prompt != nil:
-		m.openModuleSettingPrompt(result.Prompt)
+		m.openModulePrompt(state.moduleID, result.Prompt, true)
 	case result.List != nil:
 		state.subReturn = true
-		state.prompt = nil
+		m.modulePrompt = nil
 		m.openModuleListDialog(state.moduleID, *result.List)
 	case result.Dialog != nil:
 		state.subReturn = true
-		state.prompt = nil
+		m.modulePrompt = nil
 		m.openModuleCommandDialog(state.moduleID, *result.Dialog)
 	default:
 		// Stay on (or return to) the module screen.
 		state.subReturn = false
-		state.prompt = nil
+		m.modulePrompt = nil
 		m.dialog = Dialog{kind: dialogModuleSettings, sel: state.sel, filter: state.filter}
 		m.clampModuleSettingsSelection()
 	}
@@ -605,55 +624,134 @@ func (m *Model) applyModuleSettingsResult(result module.SettingsResult) tea.Cmd 
 	return tea.Batch(cmds...)
 }
 
-// openModuleSettingPrompt opens the generic text prompt over
-// the module screen (the rename prompt's rows, plus the
-// error/note lines).
-func (m *Model) openModuleSettingPrompt(prompt *module.TextPrompt) {
-	state := m.moduleSettings
-	if state == nil {
-		return
+// openModulePrompt opens the generic text prompt over the
+// current view (the rename prompt's rows, plus the error/note
+// lines). fromSettings marks a settings text row's prompt;
+// a prompt opened while a list dialog is showing remembers
+// that list for Esc; a prompt re-opened over itself (the
+// armed Note, a validation Error) keeps the return target it
+// already had.
+func (m *Model) openModulePrompt(moduleID string, prompt *module.TextPrompt, fromSettings bool) {
+	state := &modulePromptState{
+		moduleID:     moduleID,
+		prompt:       prompt,
+		value:        prompt.Initial,
+		cursor:       len([]rune(prompt.Initial)),
+		fromSettings: fromSettings,
 	}
-	m.rememberModuleSettingsSelection()
-	state.subReturn = true
-	state.prompt = prompt
-	state.promptValue = prompt.Initial
-	state.promptCursor = len([]rune(prompt.Initial))
-	m.dialog = Dialog{kind: dialogModuleSettingPrompt}
+	switch {
+	case m.dialog.kind == dialogModulePrompt && m.modulePrompt != nil:
+		state.fromSettings = m.modulePrompt.fromSettings
+		state.returnList = m.modulePrompt.returnList
+		state.returnSel = m.modulePrompt.returnSel
+	case m.dialog.kind == dialogModuleList && m.moduleList != nil:
+		state.returnList = m.moduleList
+		state.returnSel = m.dialog.sel
+	}
+	if state.fromSettings && m.moduleSettings != nil {
+		m.rememberModuleSettingsSelection()
+		m.moduleSettings.subReturn = true
+	}
+	m.modulePrompt = state
+	m.dialog = Dialog{kind: dialogModulePrompt}
 }
 
-// handleModuleSettingPromptKey runs the prompt's keys: typing
-// edits (and disarms an armed Note / clears an Error — the
+// escFromModulePrompt is Esc on the prompt: back to the list
+// it came from (selection kept), back to the module screen
+// for a settings prompt, closed otherwise. The armed
+// confirmation dies with the prompt.
+func (m *Model) escFromModulePrompt() {
+	state := m.modulePrompt
+	m.modulePrompt = nil
+	switch {
+	case state != nil && state.returnList != nil:
+		m.moduleList = state.returnList
+		m.dialog = Dialog{kind: dialogModuleList, sel: state.returnSel}
+	case state != nil && state.fromSettings && m.moduleSettings != nil:
+		m.backToModuleSettings()
+	default:
+		m.closeDialog()
+	}
+}
+
+// handleModulePromptKey runs the prompt's keys: typing edits
+// (and disarms an armed Note / clears an Error — the
 // confirmation is submitting the same text again), Enter
-// submits the text to the module, Esc returns to the module
-// screen.
-func (m *Model) handleModuleSettingPromptKey(msg tea.KeyMsg) tea.Cmd {
-	state := m.moduleSettings
+// submits the text to the module, Esc returns to where the
+// prompt came from.
+func (m *Model) handleModulePromptKey(msg tea.KeyMsg) tea.Cmd {
+	state := m.modulePrompt
 	if state == nil || state.prompt == nil {
 		m.closeDialog()
 		return nil
 	}
 	switch msg.String() {
 	case "esc":
-		m.backToModuleSettings()
+		m.escFromModulePrompt()
 		return nil
 	case "enter":
-		return m.dispatchModuleSetting(state.prompt.RowID, state.promptValue)
+		if state.fromSettings && state.returnList == nil {
+			return m.dispatchModuleSetting(state.prompt.RowID, state.value, state.prompt.Confirm)
+		}
+		return m.dispatchModulePrompt(state.value, state.prompt.Confirm)
 	}
-	before := state.promptValue
-	state.promptValue, state.promptCursor = promptEdit(state.promptValue, state.promptCursor, msg)
-	if state.promptValue != before {
+	before := state.value
+	state.value, state.cursor = promptEdit(state.value, state.cursor, msg)
+	if state.value != before {
 		state.prompt.Note = ""
 		state.prompt.Error = ""
+		state.prompt.Confirm = false
 	}
 	return nil
 }
 
-// moduleSettingPromptRows builds the prompt's rows: the rename
+// dispatchModulePrompt sends one submitted prompt text to its
+// module (PromptModule.PromptAction) and applies the result
+// like a list action's: the prompt again (armed Note/Error),
+// the list refreshed, a dialog, or a message. A disabled
+// module's prompt still submits when it came from its
+// settings screen's sub-list (the registry on disk is edited
+// while disabled), like runModuleListAction.
+func (m *Model) dispatchModulePrompt(value string, confirmed bool) tea.Cmd {
+	state := m.modulePrompt
+	if state == nil || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Module(state.moduleID)
+	if !ok {
+		return nil
+	}
+	fromSettings := m.moduleSettings != nil && m.moduleSettings.subReturn &&
+		m.moduleSettings.moduleID == mod.ID()
+	if m.isModuleDisabled(mod.ID()) && !fromSettings {
+		return nil
+	}
+	pm, ok := mod.(module.PromptModule)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	host := m.taskHost().(moduleTaskHost)
+	result, err := pm.PromptAction(ctx, host, m.startOptionsFor(host, mod.ID()), state.prompt.RowID, value, confirmed)
+	if err != nil {
+		// A failed submit keeps the prompt open with the
+		// error, like a validation failure.
+		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
+		state.prompt.Error = err.Error()
+		state.prompt.Confirm = false
+		m.resize()
+		return nil
+	}
+	return m.applyModuleCommandResult(mod.ID(), result)
+}
+
+// modulePromptRows builds the prompt's rows: the rename
 // prompt's layout, with the armed-confirmation Note (warning
 // colour) and/or validation Error (error colour) wrapped
 // between the input and the Submit button.
-func (m *Model) moduleSettingPromptRows() []string {
-	state := m.moduleSettings
+func (m *Model) modulePromptRows() []string {
+	state := m.modulePrompt
 	if state == nil || state.prompt == nil {
 		return m.promptDialogRows("Module", "", "", 0)
 	}
@@ -668,5 +766,5 @@ func (m *Model) moduleSettingPromptRows() []string {
 			extra = append(extra, promptExtraLine{text: line})
 		}
 	}
-	return m.promptDialogRowsExtra(state.prompt.Title, "", state.promptValue, state.promptCursor, extra)
+	return m.promptDialogRowsExtra(state.prompt.Title, "", state.value, state.cursor, extra)
 }

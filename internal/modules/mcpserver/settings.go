@@ -213,7 +213,7 @@ func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, err
 	agentsRow := module.SettingRow{
 		ID: rowAgents, Section: "Agents", Label: "Linked agents",
 		Kind:        module.SettingList,
-		Description: "Clients that have connected, like /login lists providers: connected or last seen, their tabs, and forget with ctrl+d. An agent links by connecting with the URL and token; forgetting deletes only the registry entry.",
+		Description: "Clients that have connected, like /login lists providers: connected or last seen, their tabs, Enter renames (a taken name asks Enter again to replace it; clearing reverts to the reported name), ctrl+d forgets. An agent links by connecting with the URL and token; forgetting deletes only the registry entry.",
 	}
 	if views, _, err := m.agentsView(opts); err != nil {
 		agentsRow.Detail = "unavailable"
@@ -284,8 +284,11 @@ func (m *Module) savePreference(opts module.StartOptions, edit func(*serverConfi
 	return nil
 }
 
-// SettingAction runs one preferences edit/action.
-func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string) (module.SettingsResult, error) {
+// SettingAction runs one preferences edit/action. confirmed
+// (the text prompt's armed confirmation) is unused here: no
+// settings text row arms one — the rename prompt, which does,
+// submits through PromptAction (agents.go).
+func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string, confirmed bool) (module.SettingsResult, error) {
 	switch rowID {
 	case rowTunnel:
 		if value != "on" && value != "off" {

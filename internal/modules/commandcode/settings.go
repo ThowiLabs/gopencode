@@ -196,7 +196,7 @@ func (Provider) Settings(opts module.StartOptions) (module.SettingsSection, erro
 // SettingAction runs one preference edit: load the pair, change
 // one half, persist. The next turn's transport reads the saved
 // values (NewTransport), so no restart is needed.
-func (p Provider) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string) (module.SettingsResult, error) {
+func (p Provider) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string, confirmed bool) (module.SettingsResult, error) {
 	zdr, effort := loadSettings(opts.ConfigDir)
 	switch rowID {
 	case rowZDR:

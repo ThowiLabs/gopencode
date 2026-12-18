@@ -5,7 +5,9 @@ package mcpserver
 // unknown keys, damaged file never overwritten), task counts,
 // the Linked agents row and sub-list stopped and running,
 // forget (registry only) and reconnect recreating the entry,
-// and reported_name in get_status/list_sessions without the
+// custom names (rename, duplicate replace, clear, stopped
+// rename, restart), and reported_name in
+// get_status/list_sessions without the
 // identity fingerprint ever reaching a client. Real HTTP,
 // fake host, no real account.
 
@@ -159,7 +161,7 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 		got.Section != "Agents" || got.Detail != "2 linked · 2 connected" {
 		t.Errorf("agents row = %+v, want list in Agents, 2 linked · 2 connected", got)
 	}
-	result, err := mod.SettingAction(context.Background(), newFakeHost(), opts, rowAgents, "")
+	result, err := mod.SettingAction(context.Background(), newFakeHost(), opts, rowAgents, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +169,11 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 		t.Fatalf("agents list = %+v, want 2 rows, confirm-delete, no note while running", result.List)
 	}
 	row := result.List.Rows[0]
-	if row.Label != "ChatGPT" || row.Detail != "connected" ||
+	if row.Label != "ChatGPT" || row.Detail != "connected · edit name" ||
 		row.Tone != module.RowToneSuccess || row.Muted ||
 		row.DeleteAction != "forget-agent" || row.DeleteLabel != "forget" ||
-		row.EnterAction != "" || row.CopyText != "" {
-		t.Errorf("connected row = %+v, want green connected ChatGPT, forget only, Enter a no-op", row)
+		row.EnterAction != "rename-agent" || row.EnterLabel != "edit name" || row.CopyText != "" {
+		t.Errorf("connected row = %+v, want green connected ChatGPT, Enter renames, ctrl+d forgets", row)
 	}
 	if !strings.Contains(row.Info, "Reported: ChatGPT") || !strings.Contains(row.Info, "v1.0") ||
 		!strings.Contains(row.Info, "token-header") || !strings.Contains(row.Info, "1 task") {
@@ -191,9 +193,9 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dialog.Rows[0].Detail != "connected · 2 tabs" ||
+	if dialog.Rows[0].Detail != "connected · 2 tabs · edit name" ||
 		!strings.Contains(dialog.Rows[0].Description, "tabs: Fix the bug, Second tab") {
-		t.Errorf("row with tabs = %+v, want connected · 2 tabs and the titles", dialog.Rows[0])
+		t.Errorf("row with tabs = %+v, want connected · 2 tabs · edit name and the titles", dialog.Rows[0])
 	}
 
 	// Restart: a fresh module with the server stopped still
@@ -220,7 +222,8 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 		t.Fatalf("stopped list = %+v, want the stopped note and 2 rows", dialog)
 	}
 	for _, r := range dialog.Rows {
-		if !r.Muted || r.Tone != module.RowToneMuted || !strings.HasPrefix(r.Detail, "last seen ") {
+		if !r.Muted || r.Tone != module.RowToneMuted || !strings.HasPrefix(r.Detail, "last seen ") ||
+			!strings.HasSuffix(r.Detail, "· edit name") || r.EnterAction != "rename-agent" {
 			t.Errorf("stopped row = %+v, want muted last-seen", r)
 		}
 	}
@@ -332,7 +335,7 @@ func TestAgentsEmptyStateCreatesNothing(t *testing.T) {
 	if got := rowByID(t, section, rowAgents); got.Detail != "0 linked · 0 connected" {
 		t.Errorf("agents row = %+v, want 0 linked · 0 connected", got)
 	}
-	result, err := mod.SettingAction(context.Background(), newFakeHost(), opts, rowAgents, "")
+	result, err := mod.SettingAction(context.Background(), newFakeHost(), opts, rowAgents, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +372,7 @@ func TestAgentsDamagedRegistryIsVisibleAndKept(t *testing.T) {
 		if !strings.Contains(section.Note, "damaged") {
 			t.Errorf("body %s: note = %q, want the damage visible", body, section.Note)
 		}
-		result, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowAgents, "")
+		result, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowAgents, "", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -418,5 +421,241 @@ func TestLastSeenAgo(t *testing.T) {
 	}
 	if got := lastSeenAgo(time.Time{}, now); got != "never" {
 		t.Errorf("lastSeenAgo(zero) = %q, want never", got)
+	}
+}
+
+// renameAgentViaPrompt drives Enter on an agent row and one
+// prompt submit, returning the submit result.
+func renameAgentViaPrompt(t *testing.T, mod *Module, opts module.StartOptions, rowID, value string, confirmed bool) module.CommandResult {
+	t.Helper()
+	enter, err := mod.ListAction(context.Background(), newFakeHost(), opts, "rename-agent", rowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enter.Prompt == nil || enter.Prompt.RowID != "rename-agent:"+rowID {
+		t.Fatalf("rename Enter = %+v, want the prompt for the row", enter)
+	}
+	result, err := mod.PromptAction(context.Background(), newFakeHost(), opts, enter.Prompt.RowID, value, confirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func agentRowIDs(t *testing.T, mod *Module, opts module.StartOptions) map[string]string {
+	t.Helper()
+	dialog, err := mod.agentsListDialog(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, row := range dialog.Rows {
+		ids[row.Label] = row.ID
+	}
+	return ids
+}
+
+func customNames(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, entry := range registryEntries(t, dir) {
+		out[entry["reported_name"].(string)] = entry["custom_name"].(string)
+	}
+	return out
+}
+
+func TestAgentsRenameCustomNameFlow(t *testing.T) {
+	dir := t.TempDir()
+	mod, _, info := startAgentsModule(t, dir)
+	chatgpt := initializeAs(t, info.URL, "ChatGPT", "1.0")
+	initializeAs(t, info.URL, "Claude", "2.5")
+	toolJSON(t, chatgpt.tool("start_task", map[string]any{"prompt": "hello"}))
+	opts := settingsOpts(dir)
+	ids := agentRowIDs(t, mod, opts)
+
+	// Enter opens the prompt prefilled with the display name.
+	enter, err := mod.ListAction(context.Background(), newFakeHost(), opts, "rename-agent", ids["ChatGPT"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enter.Prompt == nil || enter.Prompt.Initial != "ChatGPT" || enter.Prompt.Title != "Edit agent name" {
+		t.Fatalf("rename prompt = %+v, want prefilled with ChatGPT", enter.Prompt)
+	}
+
+	// Rename: the label, the registry and the client answers
+	// show the custom name; reported_name stays the client's.
+	result := renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "ChatGPT trabajo", false)
+	if result.List == nil || result.List.Rows[0].Label != "ChatGPT trabajo" ||
+		!strings.Contains(result.List.Rows[0].Info, "Reported: ChatGPT") ||
+		!strings.Contains(result.List.Rows[0].Info, "custom name") {
+		t.Fatalf("list after rename = %+v, want the custom label with reported info", result.List)
+	}
+	if result.Message != "Renamed ChatGPT to ChatGPT trabajo." {
+		t.Errorf("message = %q, want the rename named", result.Message)
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "ChatGPT trabajo" || got["Claude"] != "" {
+		t.Errorf("custom names = %v, want ChatGPT trabajo only", got)
+	}
+	for _, tool := range []string{"get_status", "list_sessions"} {
+		answer := toolJSON(t, chatgpt.tool(tool, map[string]any{}))
+		found := false
+		for _, raw := range answer["clients"].([]any) {
+			entry := raw.(map[string]any)
+			if entry["reported_name"] == "ChatGPT" {
+				found = true
+				if entry["name"] != "ChatGPT trabajo" {
+					t.Errorf("%s client name = %v, want the custom name", tool, entry["name"])
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s clients = %v, want ChatGPT with reported_name", tool, answer["clients"])
+		}
+	}
+	sessions := toolJSON(t, chatgpt.tool("list_sessions", map[string]any{}))
+	for _, raw := range sessions["sessions"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["yours"] == true && entry["client_name"] != "ChatGPT trabajo" {
+			t.Errorf("own session client_name = %v, want the custom name", entry["client_name"])
+		}
+	}
+
+	// Re-entering its own name (normalized variant) is a
+	// no-op: no warning, no message, casing untouched.
+	result = renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "chatgpt   TRABAJO", false)
+	if result.Prompt != nil || result.Message != "" || result.List == nil {
+		t.Fatalf("own-name submit = %+v, want a silent no-op back to the list", result)
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "ChatGPT trabajo" {
+		t.Errorf("custom name after own-name submit = %q, want unchanged", got["ChatGPT"])
+	}
+
+	// Clearing reverts to the reported name everywhere.
+	result = renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "", false)
+	if result.List == nil || result.List.Rows[0].Label != "ChatGPT" ||
+		!strings.Contains(result.Message, "Cleared the custom name") {
+		t.Fatalf("clear = %+v, want back to ChatGPT with the clear named", result)
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "" {
+		t.Errorf("custom name after clear = %q, want empty", got["ChatGPT"])
+	}
+
+	// Rename again, stop, and rename while stopped: the
+	// registry on disk is edited and survives the restart.
+	renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "Trabajo", false)
+	if err := mod.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fresh := &Module{}
+	if got := agentRowIDs(t, fresh, opts); got["Trabajo"] != ids["ChatGPT"] {
+		t.Fatalf("stopped list = %v, want the custom name persisted", got)
+	}
+	renameAgentViaPrompt(t, fresh, opts, ids["ChatGPT"], "Trabajo 2", false)
+	if got := customNames(t, dir); got["ChatGPT"] != "Trabajo 2" {
+		t.Fatalf("custom name after stopped rename = %q, want Trabajo 2", got["ChatGPT"])
+	}
+	info2, err := fresh.Start(newFakeHost(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fresh.Stop(context.Background()) }()
+	reconnected := initializeAs(t, info2.URL, "ChatGPT", "1.0")
+	answer := toolJSON(t, reconnected.tool("get_status", map[string]any{}))
+	for _, raw := range answer["clients"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["reported_name"] == "ChatGPT" && entry["name"] != "Trabajo 2" {
+			t.Errorf("reconnected client = %v, want name Trabajo 2 after restart", entry)
+		}
+	}
+}
+
+func TestAgentsRenameDuplicateReplace(t *testing.T) {
+	dir := t.TempDir()
+	mod, _, info := startAgentsModule(t, dir)
+	chatgpt := initializeAs(t, info.URL, "ChatGPT", "1.0")
+	claude := initializeAs(t, info.URL, "Claude", "2.5")
+	chatTask := toolJSON(t, chatgpt.tool("start_task", map[string]any{"prompt": "hello"}))
+	claudeTask := toolJSON(t, claude.tool("start_task", map[string]any{"prompt": "hi"}))
+	opts := settingsOpts(dir)
+	ids := agentRowIDs(t, mod, opts)
+
+	renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "Trabajo", false)
+
+	// First Enter on a taken name (normalized variant) does
+	// not replace: the prompt stays open armed, nothing moves.
+	result := renameAgentViaPrompt(t, mod, opts, ids["Claude"], " trabajo ", false)
+	if result.Prompt == nil || !result.Prompt.Confirm ||
+		result.Prompt.Note != `Name "trabajo" is already used by Trabajo. Press Enter again to confirm and replace it.` {
+		t.Fatalf("duplicate submit = %+v, want the armed prompt with the exact note", result.Prompt)
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "Trabajo" || got["Claude"] != "" {
+		t.Fatalf("custom names after first Enter = %v, want nothing replaced yet", got)
+	}
+
+	// Second Enter with the same text replaces: Claude takes
+	// the name (typed casing kept), ChatGPT falls back to its
+	// reported name.
+	result = renameAgentViaPrompt(t, mod, opts, ids["Claude"], " trabajo ", true)
+	if result.List == nil || result.List.Rows[0].Label != "ChatGPT" || result.List.Rows[1].Label != "trabajo" {
+		t.Fatalf("list after replace = %+v, want ChatGPT reverted and Claude as trabajo", result.List)
+	}
+	if !strings.Contains(result.Message, "lost the name") {
+		t.Errorf("message = %q, want the displacement named", result.Message)
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "" || got["Claude"] != "trabajo" {
+		t.Fatalf("custom names after replace = %v, want only Claude trabajo", got)
+	}
+
+	// The displaced agent keeps its tabs and tasks, and both
+	// answers already show the new names without reconnecting.
+	for client, task := range map[*rpcClient]map[string]any{chatgpt: chatTask, claude: claudeTask} {
+		got := toolJSON(t, client.tool("get_task", map[string]any{"task_id": task["task_id"], "wait_seconds": 0}))
+		if got["task_id"] != task["task_id"] {
+			t.Errorf("get_task after replace = %v, want the task intact", got)
+		}
+		sessions := toolJSON(t, client.tool("list_sessions", map[string]any{}))
+		yours := 0
+		for _, raw := range sessions["sessions"].([]any) {
+			if raw.(map[string]any)["yours"] == true {
+				yours++
+			}
+		}
+		if yours != 1 {
+			t.Errorf("own tabs after replace = %d, want 1 untouched", yours)
+		}
+	}
+	answer := toolJSON(t, chatgpt.tool("get_status", map[string]any{}))
+	names := map[string]string{}
+	for _, raw := range answer["clients"].([]any) {
+		entry := raw.(map[string]any)
+		names[entry["reported_name"].(string)] = entry["name"].(string)
+	}
+	if names["ChatGPT"] != "ChatGPT" || names["Claude"] != "trabajo" {
+		t.Errorf("client names after replace = %v, want ChatGPT reverted, Claude trabajo", names)
+	}
+
+	// Case/spacing variants collide the other way too, and
+	// invalid names keep the prompt open with an error.
+	result = renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], "TRABAJO", false)
+	if result.Prompt == nil || !result.Prompt.Confirm {
+		t.Fatalf("variant duplicate = %+v, want armed", result.Prompt)
+	}
+	for _, bad := range []string{"José", strings.Repeat("x", 65)} {
+		result = renameAgentViaPrompt(t, mod, opts, ids["ChatGPT"], bad, false)
+		if result.Prompt == nil || result.Prompt.Error == "" || result.Prompt.Confirm {
+			t.Errorf("invalid name %q = %+v, want the prompt open with an error", bad, result.Prompt)
+		}
+	}
+	if got := customNames(t, dir); got["ChatGPT"] != "" || got["Claude"] != "trabajo" {
+		t.Errorf("custom names after invalid submits = %v, want unchanged", got)
+	}
+
+	// Typing the reported name clears the custom name.
+	result = renameAgentViaPrompt(t, mod, opts, ids["Claude"], "Claude", false)
+	if result.List == nil || result.List.Rows[1].Label != "Claude" {
+		t.Fatalf("reported-name submit = %+v, want Claude reverted", result)
+	}
+	if got := customNames(t, dir); got["Claude"] != "" {
+		t.Errorf("custom name after reported-name submit = %q, want cleared", got["Claude"])
 	}
 }

@@ -382,8 +382,21 @@ stopped, without starting it. An agent links by connecting
 (no Add row, no auto-pruning); forgetting one (ctrl+d, two-step
 confirm) deletes only the registry entry, never its tabs,
 tasks or history, and reconnecting links it again as new.
-`get_status`/`list_sessions` report `name` and `reported_name`
-per connected client (the same until custom names land); the
+Enter on a row assigns a custom name (prefilled prompt;
+clearing it, or typing the reported name, reverts): display
+only — identity, tabs and tasks never change — and it shows
+everywhere the reported name did (the list, the client's tab
+title, the green `Name · MCP` label, the strip, the traces),
+also with the server stopped, surviving restarts. Names are
+unique on their normalized form: taking a name another
+linked agent holds does not replace on the first Enter — the
+prompt stays open saying who holds it and asking Enter again
+to confirm and replace it; the second Enter takes the name
+and the displaced agent falls back to its reported name,
+keeping its tabs, tasks and history. Re-entering an agent's
+own name is a no-op. `get_status`/`list_sessions` report
+`name` (the display name) and `reported_name` per connected
+client; the
 stable identity fingerprint is never reported to a client. Port and tunnel changes apply
 on restart — the rows and the section note say so while the
 server runs with different saved values — and the idle timeout

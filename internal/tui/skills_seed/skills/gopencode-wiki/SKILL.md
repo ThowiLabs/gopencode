@@ -253,9 +253,20 @@ Muse, Claude Code) le encarguen tareas:
   con ctrl+d (confirmación en dos pasos) borra solo la entrada
   del registro, nunca sus pestañas/tareas/historial, y al
   reconectar se vincula de nuevo como nuevo. Enter en una fila
-  no hace nada todavía (nombres personalizados: fase posterior).
-  `get_status`/`list_sessions` reportan `name` y
-  `reported_name` por cliente conectado; la huella de la
+  asigna un nombre personalizado (prompt prellenado; solo
+  display — identidad, pestañas y tareas no cambian — y se ve
+  en la lista, el título de su pestaña, la etiqueta verde
+  `Nombre · MCP`, la tira y los rastros, también con el
+  servidor parado); vaciarlo o escribir el reportado revierte,
+  y reescribir el propio nombre es un no-op. Los nombres son
+  únicos normalizados: tomar uno que otro agente ya tiene no
+  reemplaza al primer Enter — el prompt dice quién lo tiene y
+  pide Enter otra vez para confirmar y reemplazarlo; el
+  segundo Enter lo toma y el desplazado vuelve a su reportado
+  conservando pestañas/tareas/historial; editar el texto o Esc
+  cancela el armado. `get_status`/`list_sessions` reportan
+  `name` (display) y `reported_name` por cliente conectado; la
+  huella de la
   identidad nunca se reporta a un cliente. Puerto y túnel
   aplican al reiniciar el servidor (las filas lo dicen
   "applies on restart" mientras corre con valores guardados

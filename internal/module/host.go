@@ -50,9 +50,14 @@ type CommandDialog struct {
 }
 
 // CommandResult is what running a module command produced: a
-// transcript message, a dialog, and/or the module's new server
-// status for the status strip. Any field may be empty. Strip,
-// when set, replaces the module's strip summary row ("" clears
+// transcript message, a dialog, a list, a text prompt, and/or
+// the module's new server status for the status strip. Any
+// field may be empty. Prompt opens the generic one-line text
+// prompt (settings.go) over the current view — typically from
+// a list row's EnterAction, prefilled with the row's current
+// value; submitting it routes the text back through
+// PromptModule.PromptAction, and Esc returns to the list it
+// came from. Strip, when set, replaces the module's strip summary row ("" clears
 // it): a one-line summary for a module with live state that is
 // not a server (the tunnels module's up tunnels, host only —
 // never a full URL or token).
@@ -60,6 +65,7 @@ type CommandResult struct {
 	Message string
 	Dialog  *CommandDialog
 	List    *ListDialog
+	Prompt  *TextPrompt
 	Status  *ServerStatus
 	Strip   *string
 }
@@ -67,7 +73,8 @@ type CommandResult struct {
 // ListDialog is an interactive list a module command can ask
 // the TUI to show (the /modules list-dialog pattern, owned by
 // the module): one selectable row per item, Enter copies the
-// row's CopyText or runs its EnterAction through ListModule,
+// row's CopyText or runs its EnterAction through ListModule
+// (which may answer with a TextPrompt — CommandResult.Prompt),
 // x, Del or ctrl+d runs its DeleteAction, Esc closes — or,
 // when the list was opened from the module's settings screen,
 // Esc returns to that screen refreshed (settings.go). The TUI knows
@@ -232,6 +239,23 @@ type ListModule interface {
 	ListAction(ctx context.Context, host TaskHost, opts StartOptions, action, rowID string) (CommandResult, error)
 }
 
+// PromptModule is a module that answers the generic text
+// prompt it asked for (CommandResult.Prompt from a command or
+// a list action): PromptAction receives the prompt's RowID
+// (the module's opaque routing reference), the submitted text,
+// and confirmed — true only when the prompt was showing its
+// armed-confirmation Note (TextPrompt.Confirm) and the text is
+// exactly what armed it: editing the text or Esc cancels the
+// arming in the TUI, so a confirmed submit is the user's
+// second Enter on the same text. The result may open the
+// prompt again (the armed Note, a validation Error), return
+// to the list refreshed, or show a dialog/message. It runs on
+// the TUI update loop, like ListAction.
+type PromptModule interface {
+	CommandModule
+	PromptAction(ctx context.Context, host TaskHost, opts StartOptions, promptID, value string, confirmed bool) (CommandResult, error)
+}
+
 // ClosableModule is a module holding live resources that are
 // not a server (the tunnels module's tunnel clients): Close
 // releases them all. The TUI calls it when the module is
@@ -248,7 +272,13 @@ type ClosableModule interface {
 // stable identity for the client across reconnects (derived from
 // its reported name and credential, an OAuth subject, ... —
 // never a per-connection id, or every reconnect would pile up a
-// new tab); Name/Version are what the client reported;
+// new tab); Name is the display name (what the client reported,
+// or a custom name the user assigned in the module's settings —
+// display only, identity and tab/task ownership never change
+// with it); ReportedName is what the client reported, kept
+// alongside so restored tabs rebind by either name after a
+// rename ("" when it is the same as Name); Version is what the
+// client reported;
 // AuthMethod names how it authenticated ("token-header",
 // "token-query", "oauth", ...). Kind names the client channel
 // (the MCP server module reports "mcp"): the host stamps it, with
@@ -262,11 +292,12 @@ type ClosableModule interface {
 // different live client owns), so a relaunch + reconnect reuses
 // the same tabs instead of spawning new ones.
 type ClientInfo struct {
-	ID         string
-	Name       string
-	Version    string
-	AuthMethod string
-	Kind       string
+	ID           string
+	Name         string
+	ReportedName string
+	Version      string
+	AuthMethod   string
+	Kind         string
 }
 
 // TaskRequest is one unit of remote work: a prompt from a client.

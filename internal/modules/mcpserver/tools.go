@@ -707,8 +707,19 @@ func (s *server) toolGetStatus() mcpproto.ToolResult {
 
 func (s *server) toolListSessions(cl *client) mcpproto.ToolResult {
 	sessions := s.host.ListSessions(cl.info)
+	// client_name is the owner's display name: the registry
+	// is current even for a tab whose owner has not acted
+	// since a rename (the host snapshot refreshes on action).
+	displayByID := map[string]string{}
+	for _, rec := range s.store.Agents() {
+		displayByID[rec.ID] = rec.displayName()
+	}
 	out := make([]map[string]any, 0, len(sessions))
 	for _, info := range sessions {
+		clientName := info.ClientName
+		if display, ok := displayByID[info.ClientID]; ok {
+			clientName = display
+		}
 		out = append(out, map[string]any{
 			"id":          info.ID,
 			"title":       info.Title,
@@ -717,7 +728,7 @@ func (s *server) toolListSessions(cl *client) mcpproto.ToolResult {
 			"mode":        info.Mode,
 			"running":     info.Running,
 			"active":      info.Active,
-			"client_name": info.ClientName,
+			"client_name": clientName,
 			// yours marks the caller's own tabs: the only
 			// ones its controls and explicit-session tasks
 			// accept. The owner's client id itself is never

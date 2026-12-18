@@ -44,10 +44,25 @@ in visible tabs, one at a time in FIFO order, with full access
   (ctrl+d or x, two-step: the row arms as "Press ctrl+d again
   to confirm") deletes only the registry entry — tabs, tasks
   and history are untouched, and reconnecting links the agent
-  again as new. Enter on a row does nothing yet (custom names
-  are a later phase). `get_status`/`list_sessions` report each
-  connected client with `name` and `reported_name` (the same
-  until custom names land).
+  again as new. Enter on a row opens the rename prompt
+  prefilled with the display name: a custom name is display
+  only (identity, tabs and tasks never change), persists in
+  the registry (also editable with the server stopped), and
+  shows everywhere the reported name did — the list, the
+  client's tab title, the green `Name · MCP` label, the
+  strip, the traces. Clearing it (or typing the reported
+  name) reverts; re-entering the agent's own name is a
+  no-op. Names are unique on their normalized form (the
+  identity normalization: case/spacing variants collide,
+  printable ASCII, at most 64): taking a name another linked
+  agent holds arms the prompt — `Name "X" is already used by
+  <agent>. Press Enter again to confirm and replace it.` —
+  and only the second Enter on the same text replaces (the
+  displaced agent loses its custom name and falls back to
+  its reported name, keeping tabs, tasks and history);
+  editing the text or Esc cancels the arming.
+  `get_status`/`list_sessions` report each connected client
+  with `name` (the display name) and `reported_name`.
 - The status strip shows the server while it runs; after
   `idleSeconds` (default 60) with no task and no authenticated
   request the row goes static and no tick stays armed. The

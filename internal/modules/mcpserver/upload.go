@@ -452,7 +452,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touch(module.ActivityUpload)
-	actor := sanitizeClientName(up.owner.Name)
+	actor := sanitizeClientName(s.displayNameFor(up.owner))
 	if actor == "" {
 		actor = "External client"
 	}
@@ -514,7 +514,9 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.uploads.consume(id)
 	s.touch(module.ActivityUpload)
-	actorName := sanitizeClientName(up.owner.Name)
+	owner := up.owner
+	owner.Name = s.displayNameFor(owner)
+	actorName := sanitizeClientName(owner.Name)
 	if actorName == "" {
 		actorName = "External client"
 	}
@@ -525,7 +527,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		SessionID: up.sessionID,
 		Trace: fmt.Sprintf("%s uploaded %s (%s) to %s.",
 			actorName, up.name, uploadSizeText(written), up.relPath),
-		TraceActor: up.owner,
+		TraceActor: owner,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -547,7 +549,9 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 // why — the token is not consumed, so the client may retry
 // the same URL.
 func (s *server) uploadFailedTrace(up *pendingUpload, err error) {
-	actorName := sanitizeClientName(up.owner.Name)
+	owner := up.owner
+	owner.Name = s.displayNameFor(owner)
+	actorName := sanitizeClientName(owner.Name)
 	if actorName == "" {
 		actorName = "External client"
 	}
@@ -558,6 +562,6 @@ func (s *server) uploadFailedTrace(up *pendingUpload, err error) {
 		SessionID: up.sessionID,
 		Trace: fmt.Sprintf("%s's upload of %s failed: %s.",
 			actorName, up.name, err),
-		TraceActor: up.owner,
+		TraceActor: owner,
 	})
 }

@@ -727,11 +727,12 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	}
 	cl := &client{
 		info: module.ClientInfo{
-			ID:         stableClientID(normalizeClientName(name), credential),
-			Name:       name,
-			Version:    sanitizeClientName(params.ClientInfo.Version),
-			AuthMethod: authMethod,
-			Kind:       "mcp",
+			ID:           stableClientID(normalizeClientName(name), credential),
+			Name:         name,
+			ReportedName: name,
+			Version:      sanitizeClientName(params.ClientInfo.Version),
+			AuthMethod:   authMethod,
+			Kind:         "mcp",
 		},
 		transportID: id,
 		protocol:    mcpproto.NegotiateVersion(params.ProtocolVersion),
@@ -745,10 +746,15 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	// A registry write failure fails the initialize visibly
 	// instead of connecting an agent that silently is not
 	// remembered.
-	if err := s.store.RegisterAgent(cl.info.ID, cl.info.Name, cl.info.Version, cl.connected); err != nil {
+	rec, err := s.store.RegisterAgent(cl.info.ID, name, cl.info.Version, cl.connected)
+	if err != nil {
 		writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, "recording linked agent: "+err.Error()))
 		return
 	}
+	// The custom name, when the user assigned one, is the
+	// display name from the first action on; the reported
+	// name rides alongside for tab rebinds and reported_name.
+	cl.info.Name = rec.displayName()
 	s.addClient(cl)
 	w.Header().Set("Mcp-Session-Id", id)
 	s.touch(module.ActivityClient)
@@ -835,13 +841,31 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMetho
 		name = "MCP client"
 	}
 	cl = &client{
-		info:        module.ClientInfo{ID: id, Name: name, AuthMethod: authMethod, Kind: "mcp"},
+		info:        module.ClientInfo{ID: id, Name: name, ReportedName: name, AuthMethod: authMethod, Kind: "mcp"},
 		transportID: id,
 		connected:   time.Now(),
 		lastSeen:    time.Now(),
 	}
+	// A session-less caller is not linked (no initialize), but
+	// if its identity is a linked agent with a custom name,
+	// it still shows under that name.
+	if rec, found := s.store.Agent(id); found {
+		cl.info.Name = rec.displayName()
+		cl.info.ReportedName = rec.ReportedName
+	}
 	s.addClient(cl)
 	return cl, true
+}
+
+// displayNameFor is the current display name of a client
+// snapshot (an upload's owner, taken at request time): the
+// registry's custom name when one is assigned now, else the
+// snapshot's name.
+func (s *server) displayNameFor(info module.ClientInfo) string {
+	if rec, found := s.store.Agent(info.ID); found {
+		return rec.displayName()
+	}
+	return info.Name
 }
 
 func (s *server) addClient(cl *client) {
@@ -919,14 +943,13 @@ func (s *server) clientList() []map[string]any {
 	out := make([]map[string]any, 0, len(clients))
 	for _, cl := range clients {
 		out = append(out, map[string]any{
-			// name is the display name; reported_name is what
-			// the client called itself. They are the same
-			// until custom names land, when name becomes the
-			// assigned one and reported_name stays the
-			// client's own. The stable id (a credential
-			// fingerprint) is never reported.
+			// name is the display name (the custom name
+			// when the user assigned one); reported_name
+			// is what the client called itself. The stable
+			// id (a credential fingerprint) is never
+			// reported.
 			"name":          cl.info.Name,
-			"reported_name": cl.info.Name,
+			"reported_name": reportedNameOf(cl.info),
 			"version":       cl.info.Version,
 			"auth_method":   cl.info.AuthMethod,
 			"session_id":    cl.sessionID,
@@ -943,6 +966,15 @@ func randomID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// reportedNameOf is what a client reported, falling back to
+// its display name when no separate reported name was kept.
+func reportedNameOf(info module.ClientInfo) string {
+	if info.ReportedName != "" {
+		return info.ReportedName
+	}
+	return info.Name
 }
 
 // sanitizeClientName keeps printable ASCII, bounded: client

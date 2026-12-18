@@ -18,7 +18,7 @@ func (s stubSettingsModule) Version() string { return "0.1-test" }
 func (s stubSettingsModule) Settings(opts module.StartOptions) (module.SettingsSection, error) {
 	return module.SettingsSection{Title: "Stub Settings"}, nil
 }
-func (s stubSettingsModule) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string) (module.SettingsResult, error) {
+func (s stubSettingsModule) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string, confirmed bool) (module.SettingsResult, error) {
 	return module.SettingsResult{}, nil
 }
 

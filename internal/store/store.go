@@ -91,15 +91,20 @@ type MessageRow struct {
 // Origin marks a session or message as coming from an external
 // client rather than the local user: Kind names the client
 // channel (e.g. "mcp", supplied by whichever module connected
-// the client — the store and the TUI stay generic) and Client is
-// the client's display-name snapshot ("ChatGPT"). The zero value
-// is the local user. Stored as JSON ({"kind":"mcp","client":
-// "ChatGPT"}) in an origin column, so the shape can grow without
-// another migration; rows written before the column existed hold
+// the client — the store and the TUI stay generic), Client is
+// the client's display-name snapshot ("ChatGPT", or a custom
+// name the user assigned) and Reported is the name the client
+// reported, kept on sessions so a restored tab rebinds by
+// either name after a rename (empty on messages and on rows
+// written before custom names). The zero value is the local
+// user. Stored as JSON ({"kind":"mcp","client":"ChatGPT"}) in
+// an origin column, so the shape can grow without another
+// migration; rows written before the column existed hold
 // empty and load as local. Display-only: it is never sent to a model.
 type Origin struct {
-	Kind   string `json:"kind"`
-	Client string `json:"client"`
+	Kind     string `json:"kind"`
+	Client   string `json:"client"`
+	Reported string `json:"reported,omitempty"`
 }
 
 // StoredImage is one attached image in a MessageRow, in the same

@@ -46,7 +46,10 @@ const (
 // the TUI update loop, like RunCommand/ListAction, so it must
 // not call host methods that wait for the loop. value is the
 // new value for toggle/choice/text rows ("" for action and
-// list rows). Validation is the module's: an invalid value is
+// list rows); confirmed is the text prompt's armed
+// confirmation (TextPrompt.Confirm — the second Enter on the
+// same text), false for every other row kind. Validation is
+// the module's: an invalid value is
 // not persisted — the module returns the section unchanged
 // with a Message, or the prompt with Error when the value came
 // from text. A disabled module's SettingAction still runs
@@ -57,7 +60,7 @@ const (
 type SettingsModule interface {
 	Module
 	Settings(opts StartOptions) (SettingsSection, error)
-	SettingAction(ctx context.Context, host TaskHost, opts StartOptions, rowID, value string) (SettingsResult, error)
+	SettingAction(ctx context.Context, host TaskHost, opts StartOptions, rowID, value string, confirmed bool) (SettingsResult, error)
 }
 
 // SettingsSection is one module's preference screen.
@@ -92,18 +95,25 @@ type SettingRow struct {
 
 // TextPrompt asks the TUI for one line of text (the rename
 // prompt, generic): title, prefilled value, and the row/action
-// the submitted text goes back to. Error shows on the prompt
-// (the custom-provider form pattern) and keeps it open; Note
-// is the armed-confirmation line ("Name X is already used…
-// press Enter again to replace it") — submitting again with
-// the same value is the confirmation, editing the text or Esc
-// cancels the arming.
+// the submitted text goes back to — a settings row
+// (SettingsResult.Prompt, submitted through SettingAction) or
+// a list row's action (CommandResult.Prompt, submitted
+// through PromptModule.PromptAction). Error shows on the
+// prompt (the custom-provider form pattern) and keeps it open;
+// Note is the armed-confirmation line ("Name X is already
+// used… press Enter again to replace it") and Confirm marks
+// that submitting this prompt as-is is that confirmation:
+// the TUI passes confirmed=true only while the Note is
+// showing and the text is untouched — editing the text
+// clears Note, Error and Confirm, and Esc cancels the whole
+// prompt, returning to the screen or list it came from.
 type TextPrompt struct {
 	Title   string
 	Initial string
 	RowID   string
 	Error   string
 	Note    string
+	Confirm bool
 }
 
 // SettingsResult is what an edit produced: a refreshed

@@ -4,8 +4,9 @@ package tui
 // the Modules section at the end of Advanced, a module's screen
 // with host rows + declared rows, the six row kinds through a
 // fake module (toggle/choice/text prompt with error and armed
-// note/action/list sub-dialog with return and ctrl+d delete/
-// info), the Esc chain keeping selection, a disabled module
+// note/action/list sub-dialog with return, ctrl+d delete and
+// the list-row rename prompt/info), the Esc chain keeping
+// selection, client rename rebind/retitle, a disabled module
 // muted but editable, and the real MCP server / Command Code
 // screens persisting into settings.json. The base /settings
 // screen staying 1:1 is covered in advanced_test.go.
@@ -24,13 +25,12 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/module"
 )
 
-// testSettingsModule is a fake settings+list module exercising
-// every row kind.
+// testSettingsModule is a fake settings+list+prompt module
+// exercising every row kind and the list-row text prompt.
 type testSettingsModule struct {
 	on       bool
 	choice   string
 	name     string
-	nameArm  bool
 	armed    bool
 	did      []string
 	items    []string
@@ -65,6 +65,12 @@ func (s *testSettingsModule) list() *module.ListDialog {
 func (s *testSettingsModule) ListAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, action, rowID string) (module.CommandResult, error) {
 	s.disabled = opts.ModuleDisabled
 	s.did = append(s.did, action+":"+rowID)
+	if action == "edit" {
+		// The list-row prompt: prefilled with the row's value.
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: "Edit item", Initial: rowID, RowID: "edit:" + rowID,
+		}}, nil
+	}
 	if action == "forget" {
 		var kept []string
 		for _, item := range s.items {
@@ -75,6 +81,28 @@ func (s *testSettingsModule) ListAction(ctx context.Context, host module.TaskHos
 		s.items = kept
 	}
 	return module.CommandResult{List: s.list()}, nil
+}
+
+// PromptAction renames one list item; "taken" arms the
+// duplicate confirmation and only a confirmed submit (the
+// second Enter on the same text) replaces.
+func (s *testSettingsModule) PromptAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, promptID, value string, confirmed bool) (module.CommandResult, error) {
+	s.disabled = opts.ModuleDisabled
+	old := strings.TrimPrefix(promptID, "edit:")
+	if value == "taken" && !confirmed {
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: "Edit item", Initial: value, RowID: promptID,
+			Note:    "Name \"taken\" is already used. Press Enter again to confirm and replace it.",
+			Confirm: true,
+		}}, nil
+	}
+	for i, item := range s.items {
+		if item == old {
+			s.items[i] = value
+		}
+	}
+	s.did = append(s.did, "renamed:"+old+"->"+value)
+	return module.CommandResult{List: s.list(), Message: "Renamed " + old + " to " + value + "."}, nil
 }
 
 func (s *testSettingsModule) Settings(opts module.StartOptions) (module.SettingsSection, error) {
@@ -100,7 +128,7 @@ func (s *testSettingsModule) Settings(opts module.StartOptions) (module.Settings
 	}, nil
 }
 
-func (s *testSettingsModule) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string) (module.SettingsResult, error) {
+func (s *testSettingsModule) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string, confirmed bool) (module.SettingsResult, error) {
 	s.disabled = opts.ModuleDisabled
 	section := func() *module.SettingsSection {
 		sec, _ := s.Settings(opts)
@@ -117,14 +145,13 @@ func (s *testSettingsModule) SettingAction(ctx context.Context, host module.Task
 				Title: "Name", Initial: value, RowID: "name", Error: "Name must not be empty.",
 			}}, nil
 		}
-		if value == "taken" && !s.nameArm {
-			s.nameArm = true
+		if value == "taken" && !confirmed {
 			return module.SettingsResult{Section: section(), Prompt: &module.TextPrompt{
 				Title: "Name", Initial: value, RowID: "name",
-				Note: "Name \"taken\" is already used. Press Enter again to replace it.",
+				Note:    "Name \"taken\" is already used. Press Enter again to replace it.",
+				Confirm: true,
 			}}, nil
 		}
-		s.nameArm = false
 		s.name = value
 	case "items":
 		return module.SettingsResult{Section: section(), List: s.list()}, nil
@@ -251,20 +278,20 @@ func TestModuleSettingsKindsAndEscChain(t *testing.T) {
 	// arms the note and only the second Enter replaces.
 	m = down(t, m, 1) // Name
 	m = press(t, m, tea.KeyEnter)
-	if m.dialog.kind != dialogModuleSettingPrompt {
+	if m.dialog.kind != dialogModulePrompt {
 		t.Fatalf("dialog = %v, want the text prompt", m.dialog.kind)
 	}
 	for i := 0; i < len("first"); i++ {
 		m = press(t, m, tea.KeyBackspace)
 	}
 	m = press(t, m, tea.KeyEnter)
-	if m.dialog.kind != dialogModuleSettingPrompt {
+	if m.dialog.kind != dialogModulePrompt {
 		t.Fatal("empty name closed the prompt, want the error kept open")
 	}
 	viewHas(t, render120x32(t, m), "Name must not be empty.")
 	m = typeText(t, m, "taken")
 	m = press(t, m, tea.KeyEnter)
-	if m.dialog.kind != dialogModuleSettingPrompt || mod.name != "first" {
+	if m.dialog.kind != dialogModulePrompt || mod.name != "first" {
 		t.Fatalf("taken name: dialog %v name %q, want prompt open with the note, name unchanged", m.dialog.kind, mod.name)
 	}
 	viewHas(t, render120x32(t, m), "already used", "Press Enter again")
@@ -494,12 +521,12 @@ func TestMCPServerScreenPersistsAndPortPrompt(t *testing.T) {
 	// Invalid port: error in the prompt, nothing persisted.
 	m = down(t, m, 1) // Port
 	m = press(t, m, tea.KeyEnter)
-	if m.dialog.kind != dialogModuleSettingPrompt {
+	if m.dialog.kind != dialogModulePrompt {
 		t.Fatalf("dialog = %v, want the port prompt", m.dialog.kind)
 	}
 	m = typeText(t, m, "x")
 	m = press(t, m, tea.KeyEnter)
-	if m.dialog.kind != dialogModuleSettingPrompt {
+	if m.dialog.kind != dialogModulePrompt {
 		t.Fatal("invalid port closed the prompt")
 	}
 	viewHas(t, render120x32(t, m), "Port must be a number from 0 to 65535")
@@ -587,5 +614,165 @@ func TestSaveDisabledModulesPreservesSiblings(t *testing.T) {
 	}
 	if doc["other"] != float64(1) {
 		t.Error("unrelated key did not survive")
+	}
+}
+
+// TestModuleListPromptRenameFlow: Enter on a sub-list row
+// opens the generic text prompt prefilled; Esc returns to the
+// list; a taken name arms the Note and only the second Enter
+// on the same text confirms — editing the text cancels the
+// arming, so the next Enter re-arms instead of replacing.
+func TestModuleListPromptRenameFlow(t *testing.T) {
+	m, mod := testModelWithSettingsModule(t)
+	m = openModuleScreen(t, m, "test settings")
+	m = down(t, m, 6) // Enabled, Version, State, Toggle, Choice, Name, Items
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModuleList {
+		t.Fatalf("dialog = %v, want the sub-list", m.dialog.kind)
+	}
+	viewHas(t, render120x32(t, m), "Items", "one", "edit enter", "forget ctrl+d")
+
+	// Enter opens the prompt prefilled; Esc returns to the
+	// list with the selection kept.
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModulePrompt {
+		t.Fatalf("dialog = %v, want the text prompt", m.dialog.kind)
+	}
+	viewHas(t, render120x32(t, m), "Edit item", "one")
+	m = press(t, m, tea.KeyEscape)
+	if m.dialog.kind != dialogModuleList || m.dialog.sel != 0 {
+		t.Fatalf("Esc from prompt = kind %v sel %d, want the list, selection kept", m.dialog.kind, m.dialog.sel)
+	}
+
+	// Type a taken name: first Enter arms, nothing replaced.
+	m = press(t, m, tea.KeyEnter)
+	for i := 0; i < len("one"); i++ {
+		m = press(t, m, tea.KeyBackspace)
+	}
+	m = typeText(t, m, "taken")
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModulePrompt || mod.items[0] != "one" {
+		t.Fatalf("taken name: dialog %v items %v, want prompt open armed, unchanged", m.dialog.kind, mod.items)
+	}
+	viewHas(t, render120x32(t, m), "already used", "Press Enter again to", "confirm and replace it.")
+
+	// Editing cancels the arming: delete and retype the same
+	// text, Enter re-arms instead of replacing.
+	m = press(t, m, tea.KeyBackspace)
+	if view := render120x32(t, m); strings.Contains(view, "already used") {
+		t.Error("editing did not clear the armed note")
+	}
+	m = typeText(t, m, "n")
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModulePrompt || mod.items[0] != "one" {
+		t.Fatalf("Enter after edit: dialog %v items %v, want re-armed, still unchanged", m.dialog.kind, mod.items)
+	}
+	viewHas(t, render120x32(t, m), "already used")
+
+	// Second Enter on the same text confirms: back on the
+	// list, renamed, selection kept, message in transcript.
+	m = press(t, m, tea.KeyEnter)
+	if m.dialog.kind != dialogModuleList || m.dialog.sel != 0 || mod.items[0] != "taken" {
+		t.Fatalf("confirm: dialog %v sel %d items %v, want the list with taken", m.dialog.kind, m.dialog.sel, mod.items)
+	}
+	viewHas(t, render120x32(t, m), "taken")
+	found := false
+	for _, msg := range m.cur().messages {
+		if strings.Contains(msg.Body, "Renamed one to taken.") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("rename message not in the transcript")
+	}
+	// Esc from the list still returns to the module screen.
+	m = press(t, m, tea.KeyEscape)
+	if m.dialog.kind != dialogModuleSettings {
+		t.Fatalf("Esc from list = %v, want the module screen", m.dialog.kind)
+	}
+}
+
+// TestModuleClientRenameRebindAndRetitle: a restored tab
+// stamped with a custom display name rebinds to the client
+// reporting its reported name (name cleared or taken while
+// the app was closed), and the auto-title follows the current
+// display name when the client acts; a tab stamped before
+// the rename (reported name only, legacy origin) rebinds to
+// the renamed client the same way. A client-renamed tab
+// keeps its title.
+func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
+	m, _ := testModelWithSettingsModule(t)
+	restored := func(id, title, display, reported string) Session {
+		s := newSession(id, "", "build")
+		s.title = title
+		s.customTitle = true
+		s.dir = m.cwd
+		s.OriginClient = display
+		s.OriginReported = reported
+		s.OriginKind = "mcp"
+		return s
+	}
+	m.sessions = append(m.sessions,
+		restored("ses_custom", "Trabajo", "Trabajo", "ChatGPT"),
+		restored("ses_legacy", "Claude", "Claude", ""),
+		restored("ses_titled", "Research", "Trabajo", "ChatGPT"),
+	)
+
+	// Cleared while closed: display is the reported name
+	// again; the tab rebinds by the persisted reported name
+	// and its auto-title reverts.
+	gpt := module.ClientInfo{ID: "stable-gpt", Name: "ChatGPT", ReportedName: "ChatGPT", Kind: "mcp"}
+	s, err := m.ensureClientSession(gpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.id != "ses_custom" || s.title != "ChatGPT" || s.OriginClient != "ChatGPT" {
+		t.Fatalf("cleared rebind = %q title %q origin %q, want ses_custom/ChatGPT/ChatGPT", s.id, s.title, s.OriginClient)
+	}
+	if got := m.clientDisplayName(s.id); got != "ChatGPT" {
+		t.Errorf("display name = %q, want ChatGPT", got)
+	}
+
+	// Renamed while closed, legacy origin (reported only):
+	// rebinds by reported name, auto-title takes the custom
+	// name, origin restamps with both.
+	claude := module.ClientInfo{ID: "stable-claude", Name: "Claude trabajo", ReportedName: "Claude", Kind: "mcp"}
+	s, err = m.ensureClientSession(claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.id != "ses_legacy" || s.title != "Claude trabajo" ||
+		s.OriginClient != "Claude trabajo" || s.OriginReported != "Claude" {
+		t.Fatalf("renamed rebind = %q title %q origin %q/%q, want ses_legacy with the custom name",
+			s.id, s.title, s.OriginClient, s.OriginReported)
+	}
+
+	// A tab with its own title keeps it through a rename;
+	// only the origin snapshot follows.
+	renamed := module.ClientInfo{ID: "stable-gpt", Name: "Oficina", ReportedName: "ChatGPT", Kind: "mcp"}
+	titled := m.sessionByID("ses_titled")
+	if m.ownedClientSession(renamed, "ses_titled") == nil {
+		// ses_titled was rebound to gpt above as an extra.
+		t.Fatal("titled tab not owned by the client")
+	}
+	if titled.title != "Research" || titled.OriginClient != "Oficina" {
+		t.Errorf("titled tab = %q origin %q, want Research kept, origin Oficina", titled.title, titled.OriginClient)
+	}
+	if got := m.clientDisplayName("ses_custom"); got != "ChatGPT" {
+		t.Errorf("default tab display = %q, want the last acted name ChatGPT", got)
+	}
+
+	// A disambiguated auto-title of the current name (minted
+	// while the displaced tab still held the plain name)
+	// cleans up once the plain name is free.
+	m.sessions = append(m.sessions,
+		restored("ses_disambiguated", "Oficina · 1234", "Claude", "Claude"))
+	oficina := module.ClientInfo{ID: "stable-claude-1234", Name: "Oficina", ReportedName: "Claude", Kind: "mcp"}
+	if m.ownedClientSession(oficina, "ses_disambiguated") == nil {
+		// Rebinds by reported name, then the title follows.
+		t.Fatal("disambiguated tab did not rebind")
+	}
+	if got := m.sessionByID("ses_disambiguated").title; got != "Oficina" {
+		t.Errorf("disambiguated title = %q, want plain Oficina once free", got)
 	}
 }

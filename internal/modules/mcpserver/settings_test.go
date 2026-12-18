@@ -114,13 +114,13 @@ func TestSettingsPersistPreferences(t *testing.T) {
 		t.Errorf("idle values = %v, want 45s inserted into the cycle", idle.Values)
 	}
 
-	if _, err := mod.SettingAction(context.Background(), host, opts, rowTunnel, "off"); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, opts, rowTunnel, "off", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mod.SettingAction(context.Background(), host, opts, rowPort, "9999"); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, opts, rowPort, "9999", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mod.SettingAction(context.Background(), host, opts, rowIdle, "5m"); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, opts, rowIdle, "5m", false); err != nil {
 		t.Fatal(err)
 	}
 	doc := readSettingsDoc(t, dir)
@@ -145,7 +145,7 @@ func TestSettingsInvalidPortDoesNotPersist(t *testing.T) {
 	writeSettings(t, dir, `{"mcpServer":{"port":8765,"idleSeconds":60,"tunnel":false}}`)
 	mod := &Module{}
 	for _, bad := range []string{"70000", "-1", "abc", ""} {
-		result, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowPort, bad)
+		result, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowPort, bad, false)
 		if err != nil {
 			t.Fatalf("port %q: %v", bad, err)
 		}
@@ -163,7 +163,7 @@ func TestSettingsDamagedDocumentIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	writeSettings(t, dir, `{"mcpServer":`)
 	mod := &Module{}
-	if _, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowTunnel, "off"); err == nil {
+	if _, err := mod.SettingAction(context.Background(), newFakeHost(), settingsOpts(dir), rowTunnel, "off", false); err == nil {
 		t.Fatal("saving over a damaged settings.json succeeded, want an error")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
@@ -211,7 +211,7 @@ func TestSettingsRunningAppliesOnRestartAndRestartApplies(t *testing.T) {
 	}
 	fixedPort := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	if _, err := mod.SettingAction(context.Background(), host, opts, rowPort, strconv.Itoa(fixedPort)); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, opts, rowPort, strconv.Itoa(fixedPort), false); err != nil {
 		t.Fatal(err)
 	}
 	section, err = mod.Settings(opts)
@@ -229,7 +229,7 @@ func TestSettingsRunningAppliesOnRestartAndRestartApplies(t *testing.T) {
 	}
 
 	// Idle applies live.
-	if _, err := mod.SettingAction(context.Background(), host, opts, rowIdle, "never"); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, opts, rowIdle, "never", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mod.Status().IdleAfter; got != 0 {
@@ -237,7 +237,7 @@ func TestSettingsRunningAppliesOnRestartAndRestartApplies(t *testing.T) {
 	}
 
 	// Restart applies the saved port.
-	result, err := mod.SettingAction(context.Background(), host, opts, rowRestart, "")
+	result, err := mod.SettingAction(context.Background(), host, opts, rowRestart, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestSettingsRunningAppliesOnRestartAndRestartApplies(t *testing.T) {
 	}
 
 	// Stop from the screen.
-	result, err = mod.SettingAction(context.Background(), host, opts, rowStop, "")
+	result, err = mod.SettingAction(context.Background(), host, opts, rowStop, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestSettingsConnectionStartsAndDisabledRefuses(t *testing.T) {
 
 	disabled := opts
 	disabled.ModuleDisabled = true
-	result, err := mod.SettingAction(context.Background(), host, disabled, rowConnection, "")
+	result, err := mod.SettingAction(context.Background(), host, disabled, rowConnection, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestSettingsConnectionStartsAndDisabledRefuses(t *testing.T) {
 		t.Errorf("message = %q, want the disabled refusal", result.Message)
 	}
 
-	result, err = mod.SettingAction(context.Background(), host, opts, rowConnection, "")
+	result, err = mod.SettingAction(context.Background(), host, opts, rowConnection, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestSettingsConnectionStartsAndDisabledRefuses(t *testing.T) {
 		t.Error("connection dialog lacks the preferences line")
 	}
 	// Preferences stay editable while disabled.
-	if _, err := mod.SettingAction(context.Background(), host, disabled, rowTunnel, "on"); err != nil {
+	if _, err := mod.SettingAction(context.Background(), host, disabled, rowTunnel, "on", false); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := loadConfig(dir)

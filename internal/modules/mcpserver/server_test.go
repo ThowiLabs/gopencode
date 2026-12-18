@@ -912,8 +912,9 @@ func TestMCPServerIdleAndCommands(t *testing.T) {
 		t.Fatal("authenticated request did not wake the server from idle")
 	}
 
-	// Rotation invalidates the old token at once.
-	res, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--rotate-token"})
+	// Rotation (settings row / Ctrl+R; /start-mcp itself takes
+	// no arguments) invalidates the old token at once.
+	res, err = mod.DialogAction(context.Background(), host, opts, "mcp-server", rotatePINAction, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,9 +929,11 @@ func TestMCPServerIdleAndCommands(t *testing.T) {
 	cl.token = newToken
 	cl.call("ping", nil)
 
-	// Unknown arguments are refused; /stop-mcp stops.
-	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--bogus"}); err == nil {
-		t.Fatal("unknown /start-mcp argument accepted")
+	// Any argument is refused, pointing at settings;
+	// /stop-mcp stops.
+	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--bogus"}); err == nil ||
+		!strings.Contains(err.Error(), "takes no arguments") {
+		t.Fatalf("/start-mcp argument error = %v, want takes-no-arguments", err)
 	}
 	res, err = mod.RunCommand(context.Background(), host, opts, "stop-mcp", nil)
 	if err != nil {
@@ -1012,9 +1015,12 @@ func TestMCPServerConfigAndStore(t *testing.T) {
 	if _, _, ok := store.Authenticate(""); ok {
 		t.Fatal("Authenticate accepted an empty token")
 	}
-	rotated, err := store.Rotate()
-	if err != nil || rotated == token {
+	if _, err := store.RotateAndMigrate(); err != nil {
 		t.Fatalf("rotate: %v", err)
+	}
+	rotated := store.Token()
+	if rotated == "" || rotated == token {
+		t.Fatalf("rotate did not mint a new token")
 	}
 	if _, _, ok := store.Authenticate(token); ok {
 		t.Fatal("Authenticate accepted the rotated-out token")
@@ -1445,9 +1451,9 @@ func TestMCPServerAlwaysFullAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dialog := strings.Join(res.Dialog.Lines, "\n"); !strings.Contains(dialog, "FULL ACCESS") ||
-		!strings.Contains(dialog, "no permission setting and no prompt") {
-		t.Fatalf("dialog does not declare full access:\n%s", dialog)
+	if dialog := strings.Join(res.Dialog.Lines, "\n"); !strings.Contains(dialog, fullAccessLine) ||
+		strings.Contains(dialog, "no permission setting") || len(res.Dialog.Lines) > 5 {
+		t.Fatalf("dialog does not declare full access shortly:\n%s", dialog)
 	}
 	store, err := openStore(dir)
 	if err != nil {
@@ -1511,15 +1517,13 @@ func TestMCPServerAlwaysFullAccess(t *testing.T) {
 		t.Fatalf("direct .env = %v, want denial", denied)
 	}
 
-	// The old flags are gone: --full-control is an unknown
-	// argument now, and the dialog still declares full access.
-	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--full-control"}); err == nil ||
-		!strings.Contains(err.Error(), "unknown /start-mcp argument") {
-		t.Fatalf("--full-control err = %v, want unknown argument", err)
-	}
-	if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{"--no-full-control"}); err == nil ||
-		!strings.Contains(err.Error(), "unknown /start-mcp argument") {
-		t.Fatalf("--no-full-control err = %v, want unknown argument", err)
+	// The old flags are gone: /start-mcp takes no arguments at
+	// all now, and the dialog still declares full access.
+	for _, flag := range []string{"--full-control", "--no-full-control"} {
+		if _, err := mod.RunCommand(context.Background(), host, opts, "start-mcp", []string{flag}); err == nil ||
+			!strings.Contains(err.Error(), "takes no arguments") {
+			t.Fatalf("%s err = %v, want takes-no-arguments", flag, err)
+		}
 	}
 }
 

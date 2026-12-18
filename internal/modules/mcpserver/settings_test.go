@@ -297,8 +297,10 @@ func TestSettingsConnectionStartsAndDisabledRefuses(t *testing.T) {
 		t.Error("connection action did not start the server")
 	}
 	joined := strings.Join(result.Dialog.Lines, "\n")
-	if !strings.Contains(joined, "Preferences: /settings → Advanced → Modules → MCP server.") {
-		t.Error("connection dialog lacks the preferences line")
+	if !strings.Contains(joined, "global token") || !strings.Contains(joined, fullAccessLine) ||
+		strings.Contains(joined, "Preferences:") || len(result.Dialog.Lines) > 5 ||
+		len(result.Dialog.KeyActions) != 1 || result.Dialog.KeyActions[0].Key != "ctrl+r" {
+		t.Errorf("connection dialog not short:\n%s", joined)
 	}
 	// Preferences stay editable while disabled.
 	if _, err := mod.SettingAction(context.Background(), host, disabled, rowTunnel, "on", false); err != nil {

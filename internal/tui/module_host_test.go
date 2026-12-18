@@ -29,11 +29,13 @@ import (
 // testServerModule is a fake server module: start/stop commands,
 // a status, and counters. It never opens a socket.
 type testServerModule struct {
-	mu        sync.Mutex
-	running   bool
-	starts    int
-	stops     int
-	authExtra int
+	mu            sync.Mutex
+	running       bool
+	starts        int
+	stops         int
+	authExtra     int
+	token         string
+	dialogActions []string
 }
 
 func (s *testServerModule) ID() string      { return "testserver" }
@@ -51,11 +53,15 @@ func (s *testServerModule) statusLocked() module.ServerStatus {
 	if !s.running {
 		return module.ServerStatus{}
 	}
+	token := s.token
+	if token == "" {
+		token = "test-token"
+	}
 	return module.ServerStatus{
 		Running:      true,
 		Address:      "127.0.0.1:9999",
 		URL:          "http://127.0.0.1:9999/mcp",
-		TokenURL:     "http://127.0.0.1:9999/mcp?token=test-token",
+		TokenURL:     "http://127.0.0.1:9999/mcp?token=" + token,
 		Clients:      2,
 		IdleAfter:    time.Minute,
 		LastActivity: time.Now(),
@@ -97,12 +103,8 @@ func (s *testServerModule) RunCommand(ctx context.Context, host module.TaskHost,
 		st := s.Status()
 		return module.CommandResult{
 			Message: "Test server running at " + info.URL,
-			Dialog: &module.CommandDialog{
-				Title:    "Test server",
-				Lines:    []string{"URL with token:", info.TokenURL},
-				CopyText: info.TokenURL,
-			},
-			Status: &st,
+			Dialog:  s.dialog(info.TokenURL),
+			Status:  &st,
 		}, nil
 	case "auth-extra":
 		s.mu.Lock()
@@ -117,6 +119,41 @@ func (s *testServerModule) RunCommand(ctx context.Context, host module.TaskHost,
 		return module.CommandResult{Message: "Test server stopped.", Status: &st}, nil
 	}
 	return module.CommandResult{}, fmt.Errorf("unknown command %q", name)
+}
+
+// dialog is the fake's short connection dialog with a Ctrl+R
+// confirm key action, like the MCP server's.
+func (s *testServerModule) dialog(tokenURL string) *module.CommandDialog {
+	return &module.CommandDialog{
+		ID:       "test-server",
+		Title:    "Test server",
+		Lines:    []string{"Local URL · global token:", tokenURL, "", "FULL ACCESS: anyone with this URL has shell access."},
+		CopyText: tokenURL,
+		KeyActions: []module.DialogKeyAction{{
+			Key: "ctrl+r", Label: "rotate token", Action: "rotate",
+			Confirm: true, ConfirmLabel: "Press Ctrl+R again — global clients disconnect",
+		}},
+	}
+}
+
+// DialogAction rotates the fake token when confirmed, returning
+// the refreshed dialog, a client migration and a trace.
+func (s *testServerModule) DialogAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, dialogID, action string, confirmed bool) (module.CommandResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dialogActions = append(s.dialogActions, action)
+	if !confirmed {
+		return module.CommandResult{}, nil
+	}
+	s.token = "rotated-token"
+	st := s.statusLocked()
+	return module.CommandResult{
+		Dialog:           s.dialog(st.TokenURL),
+		Status:           &st,
+		ClientMigrations: []module.ClientMigration{{FromID: "old-client", ToID: "new-client"}},
+		Trace:            "PIN regenerated — global-token clients must reconnect with the new URL.",
+		TraceActor:       module.ClientInfo{Name: "user"},
+	}, nil
 }
 
 func testModelWithServerModule(t *testing.T) (Model, *testServerModule) {
@@ -243,6 +280,68 @@ func TestModuleCommandAppearsDispatchesAndDisappears(t *testing.T) {
 	}
 	if srv.Status().Running {
 		t.Fatal("re-enabling restarted the server, want it stopped")
+	}
+}
+
+// TestModuleDialogKeyActionConfirm: a dialog key action arms
+// on the first press (hint names it, confirm line shows),
+// any other key disarms, Esc disarms and closes, and only the
+// second press dispatches — refreshing the dialog in place
+// and applying the result's client migration and trace.
+func TestModuleDialogKeyActionConfirm(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	m, srv := testModelWithServerModule(t)
+	host := m.ensureModuleHost()
+	host.sessionClients["sess-1"] = module.ClientInfo{ID: "old-client", Name: "ChatGPT"}
+	host.clientSessions["old-client"] = map[string]bool{"sess-1": true}
+	host.clientDefault["old-client"] = "sess-1"
+
+	if ok, _ := m.runSlashCommandArgs("start-test", nil); !ok {
+		t.Fatal("start-test not handled")
+	}
+	viewHas(t, render120x32(t, m), "Ctrl+R rotate token", "Copy link", "Close")
+	m = press(t, m, tea.KeyCtrlR) // arm
+	if len(srv.dialogActions) != 0 {
+		t.Fatalf("first Ctrl+R dispatched: %v", srv.dialogActions)
+	}
+	viewHas(t, render120x32(t, m), "Press Ctrl+R again — global clients disconnect")
+	m = typeText(t, m, "x") // any other key disarms
+	if view := stripANSI(render120x32(t, m)); strings.Contains(view, "Press Ctrl+R again") {
+		t.Fatal("another key did not disarm the dialog action")
+	}
+	m = press(t, m, tea.KeyCtrlR)  // arm again
+	m = press(t, m, tea.KeyEscape) // disarm + close
+	if m.dialog.kind != dialogNone || len(srv.dialogActions) != 0 {
+		t.Fatalf("Esc armed: dialog %v actions %v, want closed and nothing dispatched", m.dialog.kind, srv.dialogActions)
+	}
+	if ok, _ := m.runSlashCommandArgs("start-test", nil); !ok {
+		t.Fatal("start-test reopen not handled")
+	}
+	m = press(t, m, tea.KeyCtrlR)
+	m = press(t, m, tea.KeyCtrlR) // execute
+	if len(srv.dialogActions) != 1 {
+		t.Fatalf("dialog actions = %v, want one confirmed dispatch", srv.dialogActions)
+	}
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil ||
+		!strings.Contains(m.moduleDialog.copyText, "token=rotated-token") {
+		t.Fatalf("dialog after rotate = %+v, want refreshed in place with the new URL", m.moduleDialog)
+	}
+	if owner := host.sessionClients["sess-1"]; owner.ID != "new-client" ||
+		!host.clientSessions["new-client"]["sess-1"] || host.clientDefault["new-client"] != "sess-1" {
+		t.Fatalf("host ownership not migrated: owner %+v sessions %v default %v",
+			owner, host.clientSessions, host.clientDefault)
+	}
+	traced := false
+	for _, msg := range m.sessions[0].messages {
+		if strings.Contains(msg.Body, "PIN regenerated") && msg.OriginClient == "user" {
+			traced = true
+		}
+		if strings.Contains(msg.Body, "rotated-token") {
+			t.Fatal("trace/message leaked the new token")
+		}
+	}
+	if !traced {
+		t.Fatal("rotation trace missing from the transcript")
 	}
 }
 

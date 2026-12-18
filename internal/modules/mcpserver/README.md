@@ -5,10 +5,13 @@ Claude Code, ...) connect and their tasks run as ordinary turns
 in visible tabs, one at a time in FIFO order, with full access
 (the token is the only gate; see Full access below).
 
-- `/start-mcp` starts the server and shows the URL in a dialog
-  with a Copy link button. Esc closes only the dialog.
-  `/start-mcp --rotate-token` mints a new token, invalidating
-  the old one at once.
+- `/start-mcp` starts the server and shows the short
+  connection dialog (what it is, the URL, one full-access
+  line, Copy/Close) with a Copy link button. Esc closes only
+  the dialog. It takes no arguments. Ctrl+R in that dialog
+  arms PIN regeneration — press Ctrl+R again to confirm;
+  any other key disarms, and Esc disarms and closes. The
+  dialog refreshes in place with the new URL.
 - `/login-mcp` manages the clients, like `/login` manages
   providers but for MCP clients (ChatGPT web, Claude web,
   Muse web): created clients and linked agents in one list,
@@ -44,7 +47,11 @@ in visible tabs, one at a time in FIFO order, with full access
   opens the same dialog as `/start-mcp`), public tunnel on/off,
   port (validated 0–65535 in the prompt; an invalid value shows
   the error there and is not persisted), Linked agents (below),
-  idle timeout, and Restart/Stop while running. Port and tunnel are read only at
+  Regenerate PIN (the global token; first Enter arms with a
+  warning that global-token clients disconnect, second Enter
+  executes, any other key/Esc disarms; works stopped or
+  running, and running it opens the connection dialog with
+  the new URL), idle timeout, and Restart/Stop while running. Port and tunnel are read only at
   start: while the server runs with different saved values the
   rows say "applies on restart" and the section note summarizes
   it; Restart applies them without leaving settings. The idle
@@ -164,9 +171,11 @@ once; different names (ChatGPT, Claude, ...) are different
 clients with separate tabs, while two simultaneous
 connections reporting the same name with the same credential
 share one client's tabs until OAuth gives each its own
-subject. Rotating the token changes the fingerprint, so the
-next connection is a new client with a fresh default tab (the
-old tabs stay until closed).
+subject. Regenerating the PIN re-keys every auto-linked
+identity to the new fingerprint (registry, live clients, task
+ownership, tab ownership), so the same client reconnecting
+with the new URL is the same agent — custom name, tabs and
+tasks intact. Created clients never move.
 
 Auth is the persistent static token or a created client's
 own PIN, as `Authorization: Bearer <credential>` or
@@ -180,8 +189,11 @@ rate-limited: 10 failures inside 5 minutes block the IP for
 5 minutes (`429` + `Retry-After`, correct token included; a
 success clears the count). Through the tunnel every web
 client arrives from loopback, so that block is shared — short
-by design, and the token can be rotated from the TUI
-meanwhile. OAuth is a later phase on this same endpoint.
+by design, and the PIN can be regenerated from the TUI
+meanwhile (settings row or Ctrl+R in the dialog; the old
+token dies at once, the tunnel keeps its host, created PINs
+are unaffected, and a green trace names the rotation — the
+new token only ever appears in the connection dialog). OAuth is a later phase on this same endpoint.
 
 Tools: `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,

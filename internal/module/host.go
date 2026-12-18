@@ -37,11 +37,28 @@ type CommandInfo struct {
 	TakesArgs bool
 }
 
+// DialogKeyAction is one keyboard action a module dialog can
+// declare. Key is the Bubble Tea key name ("ctrl+r"); Label is
+// the short footer text ("rotate token"); Action is opaque to
+// the TUI and is dispatched through DialogModule. Confirm makes
+// it two-step: the first press arms it and shows ConfirmLabel,
+// only the second press of the same key dispatches with
+// confirmed=true, and any other key (Esc included, which then
+// closes as usual) disarms it.
+type DialogKeyAction struct {
+	Key          string
+	Label        string
+	Action       string
+	Confirm      bool
+	ConfirmLabel string
+}
+
 // CommandDialog is the result dialog a module command can ask the
 // TUI to show: text lines plus an optional copyable value (the
-// Copy link pattern). Closing the dialog never implies stopping
-// anything the command started; that is the module's own stop
-// command or disabling the module.
+// Copy link pattern) and optional module key actions. Closing
+// the dialog never implies stopping anything the command
+// started; that is the module's own stop command or disabling
+// the module.
 type CommandDialog struct {
 	// ID names which dialog this is, for Activity refreshes:
 	// an ActivityEvent.Dialog replaces the open dialog only
@@ -49,11 +66,23 @@ type CommandDialog struct {
 	// server dialog never replaces a different dialog of the
 	// same module (a created client's connection dialog
 	// keeps its own credential). Empty matches empty.
-	ID        string
-	Title     string
-	Lines     []string
-	CopyText  string
-	CopyLabel string // "Copy link" when empty and CopyText is set
+	ID         string
+	Title      string
+	Lines      []string
+	CopyText   string
+	CopyLabel  string // "Copy link" when empty and CopyText is set
+	KeyActions []DialogKeyAction
+}
+
+// ClientMigration re-keys one external client's host state
+// (tabs, default tab, task/direct ownership) from an old stable
+// identity to a new one, synchronously when a command/settings
+// result is applied. A module whose credential rotation changes
+// its clients' stable ids returns these so reconnecting clients
+// keep their tabs and tasks instead of becoming strangers.
+type ClientMigration struct {
+	FromID string
+	ToID   string
 }
 
 // CommandResult is what running a module command produced: a
@@ -70,14 +99,21 @@ type CommandDialog struct {
 // came from. Strip, when set, replaces the module's strip summary row ("" clears
 // it): a one-line summary for a module with live state that is
 // not a server (the tunnels module's up tunnels, host only —
-// never a full URL or token).
+// never a full URL or token). ClientMigrations re-key host
+// client state before anything else in the result is applied;
+// Trace leaves the same green system row an ActivityEvent trace
+// does, synchronously (TraceActor.Name "user" for the local
+// user), for actions dispatched on the update loop.
 type CommandResult struct {
-	Message string
-	Dialog  *CommandDialog
-	List    *ListDialog
-	Prompt  *TextPrompt
-	Status  *ServerStatus
-	Strip   *string
+	Message          string
+	Dialog           *CommandDialog
+	List             *ListDialog
+	Prompt           *TextPrompt
+	Status           *ServerStatus
+	Strip            *string
+	ClientMigrations []ClientMigration
+	Trace            string
+	TraceActor       ClientInfo
 }
 
 // ListDialog is an interactive list a module command can ask
@@ -279,6 +315,19 @@ type ListModule interface {
 type PromptModule interface {
 	CommandModule
 	PromptAction(ctx context.Context, host TaskHost, opts StartOptions, promptID, value string, confirmed bool) (CommandResult, error)
+}
+
+// DialogModule is a module that answers the key actions its
+// command dialog declared (CommandDialog.KeyActions):
+// DialogAction receives the dialog's ID, the opaque action, and
+// confirmed — true only for the second press of a Confirm key
+// action (the first press arms it in the TUI and dispatches
+// nothing; any other key disarms). The result is applied like a
+// command's, so it can refresh the same dialog in place. It
+// runs on the TUI update loop, like ListAction.
+type DialogModule interface {
+	CommandModule
+	DialogAction(ctx context.Context, host TaskHost, opts StartOptions, dialogID, action string, confirmed bool) (CommandResult, error)
 }
 
 // ClosableModule is a module holding live resources that are

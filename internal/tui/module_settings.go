@@ -49,14 +49,18 @@ const dialogModulePrompt dialogKind = 106
 // back to. subReturn marks that the dialog currently showing
 // (prompt, sub-list, command dialog, usage/status) was opened
 // from this screen, so closing it returns here instead of
-// closing everything.
+// closing everything. armedSettingID is the Confirm action row
+// armed by a first Enter: only a second Enter on that row
+// dispatches (confirmed=true); any other key, Esc, moving the
+// selection or leaving the screen disarms it.
 type moduleSettingsState struct {
 	moduleID string
 	section  module.SettingsSection
 	// sel/filter are the module screen's own selection, kept
 	// while a sub-dialog is open over it.
-	sel    int
-	filter string
+	sel            int
+	filter         string
+	armedSettingID string
 	// advancedSel/advancedFilter are the Advanced screen's
 	// selection when the module row was entered.
 	advancedSel    int
@@ -226,6 +230,7 @@ func (m *Model) refreshModuleSettingsSection() {
 	sm, ok := mod.(module.SettingsModule)
 	if !ok {
 		state.section = module.SettingsSection{Title: mod.Name()}
+		state.armedSettingID = ""
 		return
 	}
 	host := m.taskHost().(moduleTaskHost)
@@ -235,12 +240,28 @@ func (m *Model) refreshModuleSettingsSection() {
 			Title: mod.Name(),
 			Note:  "Could not read preferences: " + err.Error(),
 		}
+		state.armedSettingID = ""
 		return
 	}
 	if section.Title == "" {
 		section.Title = mod.Name()
 	}
 	state.section = section
+	// A refresh that dropped (or un-confirmed) the armed row
+	// disarms it: the second Enter must land on the row the
+	// user armed, as declared now.
+	if state.armedSettingID != "" {
+		armed := false
+		for _, r := range section.Rows {
+			if r.ID == state.armedSettingID && r.Confirm {
+				armed = true
+				break
+			}
+		}
+		if !armed {
+			state.armedSettingID = ""
+		}
+	}
 }
 
 // composedModuleSettingRows is the module screen's full row
@@ -350,11 +371,21 @@ func (m *Model) moduleSettingsDialog() *listDialog {
 			detail = r.Value
 		}
 		detail = truncateWidth(detail, dialogWidth-14)
-		label := truncateWidth(r.Label, dialogWidth-9-len([]rune(detail)))
+		labelText := r.Label
+		danger := r.Danger
+		if cr.host == "" && state.armedSettingID != "" && r.ID == state.armedSettingID {
+			// Armed Confirm row: the /login destructive row.
+			labelText = r.ConfirmLabel
+			if labelText == "" {
+				labelText = "Press Enter again to confirm"
+			}
+			danger = true
+		}
+		label := truncateWidth(labelText, dialogWidth-9-len([]rune(detail)))
 		row := dialogRow{
 			label:  label,
 			detail: detail,
-			danger: r.Danger,
+			danger: danger,
 			muted:  r.Muted,
 			action: "module-setting",
 		}
@@ -374,7 +405,12 @@ func (m *Model) moduleSettingsDialog() *listDialog {
 		selValueWhite: true,
 	}
 	if sel := m.selectedModuleSettingRow(); sel != nil {
-		if desc := strings.TrimSpace(sel.row.Description); desc != "" {
+		desc := strings.TrimSpace(sel.row.Description)
+		armed := sel.host == "" && state.armedSettingID != "" && sel.row.ID == state.armedSettingID
+		if armed && strings.TrimSpace(sel.row.ConfirmDescription) != "" {
+			desc = strings.TrimSpace(sel.row.ConfirmDescription)
+		}
+		if desc != "" {
 			d.descLines = wrapText(desc, dialogWidth-8)
 			if len(d.descLines) > 3 {
 				d.descLines = d.descLines[:3]
@@ -390,6 +426,9 @@ func (m *Model) moduleSettingsDialog() *listDialog {
 			verb = "open"
 		case module.SettingAction:
 			verb = "run"
+			if armed {
+				verb = "confirm"
+			}
 		}
 		if verb != "" {
 			d.footer = &dialogFooter{
@@ -420,6 +459,7 @@ func (m *Model) backToModuleSettings() {
 		return
 	}
 	state.subReturn = false
+	state.armedSettingID = ""
 	m.modulePrompt = nil
 	m.moduleList = nil
 	m.moduleDialog = nil
@@ -462,13 +502,25 @@ func (m *Model) escFromModuleSettings() {
 // screen: host rows run host actions, declared rows dispatch
 // by kind — toggle flips, choice cycles, text opens the
 // generic prompt prefilled, action/list dispatch to the
-// module, info does nothing.
+// module, info does nothing. A Confirm action row is two-step:
+// the first Enter arms it (nothing dispatched), the second
+// Enter on the same row dispatches confirmed=true; Enter on
+// any other row disarms and acts on that row normally.
 func (m *Model) moduleSettingEnter() tea.Cmd {
 	sel := m.selectedModuleSettingRow()
 	if sel == nil || m.moduleSettings == nil {
 		return nil
 	}
 	id := m.moduleSettings.moduleID
+	if sel.host == "" && sel.row.Kind == module.SettingAction && sel.row.Confirm {
+		if m.moduleSettings.armedSettingID != sel.row.ID {
+			m.moduleSettings.armedSettingID = sel.row.ID
+			return nil
+		}
+		m.moduleSettings.armedSettingID = ""
+		return m.dispatchModuleSetting(sel.row.ID, "", true)
+	}
+	m.moduleSettings.armedSettingID = ""
 	switch sel.host {
 	case "enabled":
 		// The same setModuleDisabled as /modules: disabling a
@@ -542,6 +594,7 @@ func (m *Model) dispatchModuleSetting(rowID, value string, confirmed bool) tea.C
 	if !ok {
 		return nil
 	}
+	state.armedSettingID = ""
 	m.rememberModuleSettingsSelection()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -577,7 +630,12 @@ func (m *Model) applyModuleSettingsResult(result module.SettingsResult) tea.Cmd 
 	if state == nil {
 		return nil
 	}
+	state.armedSettingID = ""
 	var cmds []tea.Cmd
+	m.applyClientMigrations(result.ClientMigrations)
+	if result.Trace != "" {
+		m.appendModuleTrace(result.Trace, result.TraceActor, "")
+	}
 	if result.Message != "" {
 		m.append(Message{Role: "system", Body: result.Message})
 	}

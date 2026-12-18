@@ -111,6 +111,24 @@ func newUploadRegistry() *uploadRegistry {
 	return &uploadRegistry{uploads: map[string]*pendingUpload{}, now: time.Now}
 }
 
+// migrateOwners re-keys link owners after a global-token
+// rotation; the links themselves are not revoked.
+func (r *uploadRegistry) migrateOwners(canonical func(string) string) []identityMigration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var migrations []identityMigration
+	for _, up := range r.uploads {
+		if to := canonical(up.owner.ID); to != up.owner.ID {
+			migrations = append(migrations, identityMigration{from: up.owner.ID, to: to})
+			up.owner.ID = to
+		}
+		if up.owner.OriginID != "" {
+			up.owner.OriginID = canonical(up.owner.OriginID)
+		}
+	}
+	return migrations
+}
+
 // register mints an id and a per-upload token for one
 // reserved destination. It fails when the registry is full
 // of live links.

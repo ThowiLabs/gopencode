@@ -222,8 +222,9 @@ initialize dialect, and it also opens a public tunnel — a
 temporary `https://<random>.gradio.live/mcp` URL via the
 Gradio share servers, spoken in pure Go with no downloaded
 binary — so web clients (Claude web, ChatGPT web, Muse web)
-can reach it; the dialog shows that public token URL first, and
-Copy link — or clicking the URL itself — copies it (OSC52, so
+can reach it; the short dialog shows that public token URL
+first (what it is, the URL, one full-access line, Copy/Close),
+and Copy link — or clicking the URL itself — copies it (OSC52, so
 it works on headless servers too, with a clip.exe fallback on
 Windows). The URL changes on every reconnect and expires (72 h–7
 d); if the tunnel fails, the server keeps working on loopback
@@ -236,8 +237,20 @@ allowlist is needed for your hostname. Auth is a persistent
 static token — or a created client's own PIN (below) — sent
 as an `Authorization: Bearer` header or as
 `?token=` in the URL — treat the token URL like a password;
-`/start-mcp --rotate-token` mints a new global token and
-invalidates the old at once (created PINs are unaffected). No or invalid credential answers 401 with a
+/start-mcp takes no arguments. Regenerate PIN in
+`/settings` → Advanced → Modules → MCP server (first Enter
+arms with a warning, second Enter executes; any other key or
+Esc disarms) — or Ctrl+R in the /start-mcp dialog, pressed
+again to confirm (any other key disarms; Esc disarms and
+closes) — mints a new global token and invalidates the old
+at once: global-token clients disconnect and must reconnect
+with the new URL, the tunnel keeps its host (only the
+`?token=` changes), project tunnels and created PINs are
+unaffected, and auto-linked agents keep their identity,
+custom name, tabs and tasks across the rotation. It works
+while stopped too (the new token applies at next start); a
+green trace names the rotation, and the new token appears
+only in the connection dialog. No or invalid credential answers 401 with a
 `WWW-Authenticate` challenge; failed attempts are counted per
 source IP and rate-limited (10 failures in 5 minutes block the
 IP for 5 minutes with 429 + `Retry-After`). OAuth is a later
@@ -415,8 +428,10 @@ The same preferences are editable without touching JSON in
 `/settings` → Advanced → Modules → MCP server: live status,
 Connection URL (starts the server first when stopped), public
 tunnel on/off, port (validated in the prompt), Linked agents,
-idle timeout, and Restart/Stop while running. Every client
-that connects is remembered as a linked agent (reported name,
+Regenerate PIN (global token, two-Enter confirm, works
+stopped or running), idle timeout, and Restart/Stop while
+running. Every client that connects is remembered as a linked
+agent (reported name,
 version, first/last seen, task count) in the `agents` key of
 `mcpserver.json`; the Linked agents list (`N linked · M
 connected`) shows them green when connected, muted with

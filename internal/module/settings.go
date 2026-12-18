@@ -29,9 +29,10 @@ const (
 	// prompt prefilled, submit sends the typed value.
 	SettingText = "text"
 	// SettingAction: Enter runs it (no value). A destructive
-	// action arms itself: the module returns the row with
-	// Danger set and a "Press Enter again…" label, and only
-	// the second Enter executes.
+	// action sets Confirm on the row: the first Enter arms it
+	// in the TUI (ConfirmLabel/ConfirmDescription, destructive
+	// style), only the second Enter dispatches with
+	// confirmed=true, and any other key/Esc disarms.
 	SettingAction = "action"
 	// SettingList: Enter opens a sub-list (SettingsResult.List,
 	// the existing ListDialog); Detail carries the summary.
@@ -46,9 +47,9 @@ const (
 // the TUI update loop, like RunCommand/ListAction, so it must
 // not call host methods that wait for the loop. value is the
 // new value for toggle/choice/text rows ("" for action and
-// list rows); confirmed is the text prompt's armed
-// confirmation (TextPrompt.Confirm — the second Enter on the
-// same text), false for every other row kind. Validation is
+// list rows); confirmed is an armed confirmation's second
+// Enter: the text prompt's (TextPrompt.Confirm — the same
+// text) or a Confirm action row's, false otherwise. Validation is
 // the module's: an invalid value is
 // not persisted — the module returns the section unchanged
 // with a Message, or the prompt with Error when the value came
@@ -78,19 +79,26 @@ type SettingsSection struct {
 // right-aligned value display when set (e.g. "on · applies on
 // restart"). Description is the selected row's text under the
 // list, like base settings. Danger renders the row in the
-// destructive style (an armed action); Muted renders the label
-// grey.
+// destructive style; Muted renders the label grey. Confirm
+// (action rows) makes Enter two-step in the TUI: the first
+// Enter arms the row — ConfirmLabel (or "Press Enter again to
+// confirm") in the destructive style, ConfirmDescription (or
+// Description) below — any other key/Esc disarms, and only the
+// second Enter dispatches with confirmed=true.
 type SettingRow struct {
-	ID          string
-	Section     string
-	Label       string
-	Kind        string
-	Value       string
-	Values      []string
-	Detail      string
-	Description string
-	Danger      bool
-	Muted       bool
+	ID                 string
+	Section            string
+	Label              string
+	Kind               string
+	Value              string
+	Values             []string
+	Detail             string
+	Description        string
+	Danger             bool
+	Muted              bool
+	Confirm            bool
+	ConfirmLabel       string
+	ConfirmDescription string
 }
 
 // TextPrompt asks the TUI for one line of text (the rename
@@ -123,15 +131,20 @@ type TextPrompt struct {
 // and Strip ride along for server modules whose edit changed
 // live state (a restart, a stop). Esc from a sub-list, dialog
 // or prompt opened from the module's screen returns to that
-// screen, refreshed.
+// screen, refreshed. ClientMigrations and Trace mirror
+// CommandResult's: host client state re-keyed synchronously,
+// and a green system row naming TraceActor.
 type SettingsResult struct {
-	Section *SettingsSection
-	List    *ListDialog
-	Prompt  *TextPrompt
-	Dialog  *CommandDialog
-	Message string
-	Status  *ServerStatus
-	Strip   *string
+	Section          *SettingsSection
+	List             *ListDialog
+	Prompt           *TextPrompt
+	Dialog           *CommandDialog
+	Message          string
+	Status           *ServerStatus
+	Strip            *string
+	ClientMigrations []ClientMigration
+	Trace            string
+	TraceActor       ClientInfo
 }
 
 // SettingsModules returns the registered modules that

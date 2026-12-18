@@ -1494,7 +1494,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// favorites a model, ctrl+a opens the provider
 			// list, ctrl+d arms a session delete (or a
 			// provider delete in /login), ctrl+r renames a
-			// session.
+			// session. On a module preferences screen, any
+			// key but Enter disarms an armed Confirm action
+			// row (Esc then chains back as usual).
+			if m.dialog.kind == dialogModuleSettings && msg.String() != "enter" && m.moduleSettings != nil {
+				m.moduleSettings.armedSettingID = ""
+			}
 			switch msg.String() {
 			case "esc":
 				// Esc chains back through settings: a module

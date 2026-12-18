@@ -67,11 +67,16 @@ func TestSeedIncludesGopencodeWikiSkill(t *testing.T) {
 		"/stop-mcp",
 		"mcpServer",
 		"mcpserver.json",
-		"--rotate-token",
+		"Regenerate PIN",
+		"Ctrl+R",
+		"No toma argumentos",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("gopencode-wiki SKILL.md does not state %q", want)
 		}
+	}
+	if strings.Contains(body, "--rotate-token") {
+		t.Error("gopencode-wiki SKILL.md still teaches the retired --rotate-token flag")
 	}
 	// And it is in the catalog and in /skills, as a global skill.
 	if catalog := skillCatalogText(t.TempDir()); !strings.Contains(catalog, "- gopencode-wiki:") {

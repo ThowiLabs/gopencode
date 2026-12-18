@@ -168,6 +168,7 @@ func (r agentRecord) displayName() string {
 func (s *secretStore) Agent(id string) (agentRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	id = s.canonicalClientIDLocked(id)
 	for _, a := range s.agents {
 		if a.ID == id {
 			return a, true
@@ -266,6 +267,9 @@ func (s *secretStore) displaceLocked(holderID, takenName string) (agentRecord, b
 func (s *secretStore) RegisterAgent(id, reportedName, version string, now time.Time) (agentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Authenticated just before a rotation: land on the
+	// migrated identity, never resurrect the old one.
+	id = s.canonicalClientIDLocked(id)
 	prev := append([]agentRecord(nil), s.agents...)
 	now = now.UTC().Truncate(time.Second)
 	idx := -1
@@ -454,6 +458,7 @@ type renameOutcome struct {
 func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	id = s.canonicalClientIDLocked(id)
 	idx := -1
 	for i := range s.agents {
 		if s.agents[i].ID == id {
@@ -541,6 +546,7 @@ func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutc
 func (s *secretStore) CountAgentTask(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	id = s.canonicalClientIDLocked(id)
 	for i := range s.agents {
 		if s.agents[i].ID == id {
 			prev := append([]agentRecord(nil), s.agents...)
@@ -557,6 +563,7 @@ func (s *secretStore) CountAgentTask(id string) error {
 func (s *secretStore) UncountAgentTask(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	id = s.canonicalClientIDLocked(id)
 	for i := range s.agents {
 		if s.agents[i].ID == id && s.agents[i].TasksTotal > 0 {
 			prev := append([]agentRecord(nil), s.agents...)
@@ -574,6 +581,7 @@ func (s *secretStore) UncountAgentTask(id string) {
 func (s *secretStore) ForgetAgent(id string) (agentRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	id = s.canonicalClientIDLocked(id)
 	for i := range s.agents {
 		if s.agents[i].ID == id {
 			prev := append([]agentRecord(nil), s.agents...)

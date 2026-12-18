@@ -129,9 +129,10 @@ func TestLoginMCPAddStartsServerAndShowsPINURL(t *testing.T) {
 		t.Errorf("dialog = %+v, want the Trabajo PIN URL", result.Dialog)
 	}
 	joined := strings.Join(result.Dialog.Lines, "\n")
-	if !strings.Contains(joined, "its own PIN") || !strings.Contains(joined, "FULL ACCESS") ||
-		!strings.Contains(joined, "revokes this PIN") {
-		t.Errorf("dialog lines missing PIN/full-access/revoke guidance:\n%s", joined)
+	if !strings.Contains(joined, "own PIN") || !strings.Contains(joined, fullAccessLine) ||
+		strings.Contains(joined, "Bearer") || strings.Contains(joined, "revokes") ||
+		len(result.Dialog.Lines) > 5 || len(result.Dialog.KeyActions) != 0 {
+		t.Errorf("client dialog not short:\n%s", joined)
 	}
 	if len(result.List.Rows) != 2 || result.List.Rows[0].Label != "Trabajo" ||
 		result.List.Rows[1].Label != "Add MCP client" ||
@@ -432,16 +433,18 @@ func TestLoginMCPClientDialogRefreshesWhenTunnelLands(t *testing.T) {
 		t.Fatalf("second client dialog = %+v, want the existing public host at once", result.Dialog)
 	}
 
-	// /start-mcp names its URL as the global token's and
-	// points created clients at /login-mcp; showing it makes
-	// IT the dialog tunnel refreshes target again.
+	// /start-mcp names its URL as the global token's (short
+	// dialog, Ctrl+R declared); showing it makes IT the dialog
+	// tunnel refreshes target again.
 	result, err = mod.RunCommand(context.Background(), host, opts, "start-mcp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined = strings.Join(result.Dialog.Lines, "\n")
-	if !strings.Contains(joined, "global token") || !strings.Contains(joined, "/login-mcp") {
-		t.Fatalf("start dialog does not name the global token:\n%s", joined)
+	if !strings.Contains(joined, "global token") || strings.Contains(joined, "/login-mcp") ||
+		len(result.Dialog.Lines) > 5 || len(result.Dialog.KeyActions) != 1 ||
+		result.Dialog.KeyActions[0].Key != "ctrl+r" {
+		t.Fatalf("start dialog not short/global/Ctrl+R:\n%s", joined)
 	}
 	mod.mu.Lock()
 	srv := mod.server

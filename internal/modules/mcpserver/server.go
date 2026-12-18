@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -456,146 +455,150 @@ func (s *server) tunnelMessageLocked() string {
 	return "Public tunnel starting…"
 }
 
-// startDialog builds the /start-mcp dialog: the public URL
-// first when the tunnel is up (that is the one to paste into
-// Claude web, ChatGPT web or Muse web), the loopback URL
-// otherwise, with the tunnel state said honestly.
+// fullAccessLine is the one warning line every connection
+// dialog carries. The dialogs stay short on purpose: what it
+// is, the URL, this line, Copy/Close — the mechanics live in
+// the README and the wiki skill, not in front of the user.
+const fullAccessLine = "FULL ACCESS: anyone with this URL has shell access."
+
+// rotatePINAction is the dialog key action (Ctrl+R) that
+// regenerates the global token from the /start-mcp dialog.
+const rotatePINAction = "rotate-global-pin"
+
+// migrateClientIdentities re-keys the live server state after
+// a global-token rotation: connected clients, task ownership
+// and share/upload link owners follow their agent to the new
+// identity. The tunnel is not re-raised, project tunnels are
+// untouched, created clients never move, and no link is
+// revoked. It returns every identity migration it applied.
+func (s *server) migrateClientIdentities() []identityMigration {
+	canonical := s.store.CanonicalClientID
+	seen := map[string]bool{}
+	var migrations []identityMigration
+	add := func(from string) string {
+		to := canonical(from)
+		if from != "" && to != from && !seen[from] {
+			seen[from] = true
+			migrations = append(migrations, identityMigration{from: from, to: to})
+		}
+		return to
+	}
+	s.mu.Lock()
+	clients := make([]*client, 0, len(s.clients))
+	for _, cl := range s.clients {
+		clients = append(clients, cl)
+	}
+	for _, cl := range clients {
+		oldID := cl.info.ID
+		newID := add(oldID)
+		if newID == oldID {
+			continue
+		}
+		cl.info.ID = newID
+		if cl.info.OriginID == oldID {
+			cl.info.OriginID = newID
+		}
+		if cl.transportID != oldID {
+			continue // MCP session id: not an identity
+		}
+		delete(s.clients, cl.transportID)
+		cl.transportID = newID
+		if existing, ok := s.clients[newID]; ok && existing != cl {
+			if existing.sessionID == "" {
+				existing.sessionID = cl.sessionID
+			}
+			if !cl.connected.IsZero() && (existing.connected.IsZero() || cl.connected.Before(existing.connected)) {
+				existing.connected = cl.connected
+			}
+			if cl.lastSeen.After(existing.lastSeen) {
+				existing.lastSeen = cl.lastSeen
+			}
+			continue
+		}
+		s.clients[newID] = cl
+	}
+	for taskID, owner := range s.taskOwner {
+		s.taskOwner[taskID] = add(owner)
+	}
+	s.mu.Unlock()
+	for _, mig := range s.files.migrateOwners(canonical) {
+		add(mig.from)
+	}
+	for _, mig := range s.uploads.migrateOwners(canonical) {
+		add(mig.from)
+	}
+	return migrations
+}
+
+// connectionDialogLines builds the short connection dialog
+// body shared by the global-token and per-client dialogs: the
+// public URL when the tunnel is up — the same public host the
+// server already has, never a re-raised tunnel — else the
+// loopback URL labeled local, with the tunnel state in one
+// line while it starts or after it failed. The tunnel-state
+// refresh (refreshDialog) swaps the public URL into the open
+// dialog when it lands. credential names what the URL carries
+// ("global token", "own PIN").
+func (s *server) connectionDialogLines(credential, local, public string) ([]string, string) {
+	if public != "" {
+		return []string{
+			"Public URL · " + credential + ":",
+			public,
+			"",
+			fullAccessLine,
+		}, public
+	}
+	s.mu.Lock()
+	tunnelOn, tunnelErr := s.cfg.Tunnel, s.tunnelErr
+	s.mu.Unlock()
+	var lines []string
+	switch {
+	case tunnelOn && tunnelErr == "":
+		lines = []string{"Public tunnel starting…"}
+	case tunnelOn:
+		lines = []string{"Public tunnel failed — local URL only; retrying."}
+	}
+	lines = append(lines,
+		"Local URL · "+credential+":",
+		local,
+		"",
+		fullAccessLine,
+	)
+	return lines, local
+}
+
+// startDialog builds the /start-mcp dialog: short — the URL
+// with the global token, one full-access line, Copy/Close, and
+// Ctrl+R to regenerate the PIN in place (press again to
+// confirm; see Module.DialogAction).
 func (s *server) startDialog() *module.CommandDialog {
 	st := s.status()
-	lines := []string{
-		"Listening on " + st.Address + " (loopback only).",
-		"",
-	}
-	if st.PublicURL != "" {
-		lines = append(lines,
-			"Public URL (temporary, expires in 72 h–7 d; a new one is issued on reconnect):",
-			st.PublicTokenURL,
-			"",
-			"Paste that URL into Claude web, ChatGPT web or Muse web as a custom MCP connector. "+
-				"Anyone with the URL and token reaches an agent with shell access on this machine — "+
-				"treat it like a password.",
-		)
-	} else {
-		lines = append(lines,
-			"URL with token (treat it like a password):",
-			st.TokenURL,
-			"",
-			"This URL only works from this machine.",
-		)
-	}
-	lines = append(lines,
-		"",
-		"Authenticate with that token as an Authorization: "+
-			"Bearer header or the ?token= above. Each client "+
-			"gets its own tabs — reconnecting reuses them, and "+
-			"connecting alone opens none; tasks run one at a "+
-			"time, in order. This URL carries the global token; "+
-			"created clients have their own PIN and their own "+
-			"URL in /login-mcp.",
-	)
-	lines = append(lines,
-		"",
-		"FULL ACCESS: anyone with the URL and token can queue tasks, call shell/read/write/edit/apply_patch/glob/grep/list/webfetch/websearch "+
-			"directly, as you, call any module tools in tools/list (for example exposing a local port through a public tunnel, when that module is enabled), "+
-			"and share_file a file from the working directory through a temporary download URL with its "+
-			"own token (default 15 minutes, 5 downloads; sensitive files are always refused; the link dies with the "+
-			"server or the tunnel). There is no permission setting and no prompt: remote work never asks, whatever "+
-			"/settings says for your own turns — the token is the only gate. Deny rules still win (.env, private keys, "+
-			"destructive shell), and every call is visible live in the terminal. "+
-			"Direct edits are not covered by /rewind.",
-	)
-	lines = append(lines,
-		"",
-		fmt.Sprintf("Idle after %s without a task or request; listening until /stop-mcp.", idleText(st.IdleAfter)),
-	)
-	if st.Message != "" {
-		lines = append(lines, "", st.Message)
-	}
-	lines = append(lines, "",
-		"Preferences: /settings → Advanced → Modules → MCP server.",
-	)
-	copyText := st.TokenURL
-	if st.PublicTokenURL != "" {
-		copyText = st.PublicTokenURL
-	}
+	lines, copyText := s.connectionDialogLines("global token", st.TokenURL, st.PublicTokenURL)
 	return &module.CommandDialog{
 		ID:       "mcp-server",
 		Title:    "MCP server",
 		Lines:    lines,
 		CopyText: copyText,
+		KeyActions: []module.DialogKeyAction{{
+			Key:          "ctrl+r",
+			Label:        "rotate token",
+			Action:       rotatePINAction,
+			Confirm:      true,
+			ConfirmLabel: "Press Ctrl+R again — global clients disconnect",
+		}},
 	}
 }
 
 // clientDialog builds a created client's connection dialog
 // (/login-mcp Add, and c on its row to see/copy it again):
-// the public URL with the client's PIN first when the tunnel
-// is up — the same public host the server already has, never
-// a re-raised tunnel. While the tunnel is still starting the
-// dialog says so and labels the loopback URL local; the
-// tunnel-state refresh (refreshDialog) then swaps the public
-// URL into this same open dialog when it lands, or the
-// failure when it does not. Its dialog ID is the client's, so
-// a refresh of the server dialog never replaces it with the
-// global-token URL, and vice versa.
+// short, like startDialog, with the client's own PIN in the
+// URL. Its dialog ID is the client's, so a refresh of the
+// server dialog never replaces it with the global-token URL,
+// and vice versa. No Ctrl+R here: rotating a client's PIN is
+// not offered unasked.
 func (s *server) clientDialog(rec agentRecord) *module.CommandDialog {
-	st := s.status()
 	local, public := s.credentialURLs(rec.PIN)
-	lines := []string{
-		"Client " + rec.displayName() + " — its own PIN, generated by gopencode.",
-		"Listening on " + st.Address + " (loopback only).",
-		"",
-	}
-	copyText := local
-	if public != "" {
-		copyText = public
-		lines = append(lines,
-			"Public URL with this client's PIN (temporary, expires in 72 h–7 d):",
-			public,
-			"",
-			"Paste it into Claude web, ChatGPT web or Muse web as a custom MCP connector. "+
-				"It connects as "+rec.displayName()+" whatever name the client reports.",
-		)
-	} else {
-		s.mu.Lock()
-		tunnelOn, tunnelErr := s.cfg.Tunnel, s.tunnelErr
-		s.mu.Unlock()
-		switch {
-		case tunnelOn && tunnelErr == "":
-			lines = append(lines,
-				"Public tunnel starting…",
-				"The public URL with this client's PIN appears here as soon as the tunnel is up.",
-				"",
-				"Local URL with this client's PIN (this machine only; treat it like a password):",
-				local,
-			)
-		case tunnelOn:
-			lines = append(lines,
-				st.Message,
-				"",
-				"Local URL with this client's PIN (this machine only; treat it like a password):",
-				local,
-			)
-		default:
-			lines = append(lines,
-				"Local URL with this client's PIN (treat it like a password):",
-				local,
-				"",
-				"Public tunnel is off: this URL only works from this machine, or through your own tunnel pointed at the local port.",
-			)
-		}
-	}
-	lines = append(lines,
-		"",
-		"PIN as an Authorization: Bearer header or the ?token= above. "+
-			"Own tabs — reconnecting reuses them, connecting alone opens none. "+
-			"Deleting the client in /login-mcp revokes this PIN at once.",
-		"",
-		"FULL ACCESS: anyone with this URL and PIN has shell-level access, no permission prompts; "+
-			"deny rules still win, and every call is visible live, named "+rec.displayName()+".",
-	)
-	if rec.ReportedName != "" {
-		lines = append(lines, "", "Last reported by the client: "+rec.ReportedName+".")
-	}
+	lines, copyText := s.connectionDialogLines("own PIN", local, public)
 	return &module.CommandDialog{
 		ID:       "mcp-client:" + rec.ID,
 		Title:    "MCP client · " + rec.displayName(),
@@ -750,12 +753,12 @@ func normalizeClientName(name string) string {
 // the credential presented — never the raw credential, and
 // independent of how it was presented (header or ?token=), so
 // the same client reconnecting either way keeps its tabs and
-// tasks. A different name is a different client; the same name
-// with a different credential (after a token rotation, or per
-// OAuth subject later) is too.
+// tasks. A different name is a different client. Rotating the
+// global token re-keys these identities to the new fingerprint
+// (store.go RotateAndMigrate), so the same client reconnecting
+// with the new URL keeps its agent, tabs and tasks.
 func stableClientID(normalizedName, credential string) string {
-	sum := sha256.Sum256([]byte(credential))
-	return "client:" + normalizedName + ":" + hex.EncodeToString(sum[:8])
+	return "client:" + normalizedName + ":" + credentialFingerprint(credential)
 }
 
 func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -959,7 +962,10 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	// linked agent's custom name when assigned — is what
 	// shows from the first action on; the reported name
 	// rides alongside for reported_name (and, for linked
-	// agents, tab rebinds).
+	// agents, tab rebinds). The registry id is authoritative:
+	// a request authenticated just before a PIN rotation
+	// registers onto the migrated identity.
+	cl.info.ID = rec.ID
 	cl.info.Name = rec.displayName()
 	s.addClient(cl)
 	w.Header().Set("Mcp-Session-Id", id)
@@ -1048,6 +1054,9 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, auth auth
 			identityName = "mcp client"
 		}
 		id = stableClientID(identityName, auth.credential)
+		// Authenticated just before a rotation: resolve to
+		// the migrated identity, not the rotated-out one.
+		id = s.store.CanonicalClientID(id)
 	}
 	s.mu.Lock()
 	cl, ok := s.clients[id]

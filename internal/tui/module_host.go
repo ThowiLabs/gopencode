@@ -100,17 +100,22 @@ const dialogModuleCommand dialogKind = 103
 // moduleCommandDialogState is the open module-command dialog:
 // the lines to show and the copyable value (a URL with its token)
 // with the Copy link button state, following the browser-login
-// dialog's pattern.
+// dialog's pattern. keyActions are the module's declared dialog
+// keys; armedKeyAction is the Confirm key action armed by a
+// first press — only the same key again dispatches it, any
+// other key (Esc included, which then closes) disarms.
 type moduleCommandDialogState struct {
-	moduleID   string
-	dialogID   string // CommandDialog.ID, for Activity refreshes
-	title      string
-	lines      []string
-	copyText   string
-	copyLabel  string
-	copyFocus  bool // Tab focus: true = Copy link, false = Close
-	copied     bool
-	copyFailed bool
+	moduleID       string
+	dialogID       string // CommandDialog.ID, for Activity refreshes
+	title          string
+	lines          []string
+	copyText       string
+	copyLabel      string
+	copyFocus      bool // Tab focus: true = Copy link, false = Close
+	copied         bool
+	copyFailed     bool
+	keyActions     []module.DialogKeyAction
+	armedKeyAction string
 	// returnList is the list this dialog opened over
 	// (CommandResult.Dialog + List): closing returns to it,
 	// refreshed through its RefreshAction.
@@ -825,6 +830,115 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 	return tea.Batch(cmd, waitModuleHostCmd(m.ensureModuleHost()), m.armModuleServerTick())
 }
 
+// appendModuleTrace leaves the green system row a module action
+// the user must see (a tunnel started/stopped, an upload
+// landed, a credential rotated — by a client or by the user)
+// lands in the named tab when sessionID names one — an upload
+// lands in its client's tab even when the user is looking
+// elsewhere — and in the active tab otherwise, naming its
+// actor, persisted with that session.
+func (m *Model) appendModuleTrace(trace string, actorInfo module.ClientInfo, sessionID string) {
+	if trace == "" || len(m.sessions) == 0 {
+		return
+	}
+	actor := sanitizeClientName(actorInfo.Name)
+	if actor == "" {
+		actor = "user"
+	}
+	target := m.cur()
+	if sessionID != "" {
+		if s := m.sessionByID(sessionID); s != nil {
+			target = s
+		}
+	}
+	m.appendToSession(target, Message{
+		Role:         "system",
+		Body:         trace,
+		OriginClient: actor,
+		OriginKind:   sanitizeClientName(actorInfo.Kind),
+	})
+	m.persistSession(target)
+}
+
+// applyClientMigrations re-keys host client state from old
+// stable identities to new ones (a credential rotation): tab
+// ownership, each client's tab set and default tab, task
+// records, and queued/active direct/share/upload records. Tabs
+// themselves, their titles and history never move; a client
+// reconnecting under the new identity finds its own tabs and
+// tasks, and a queued action keeps its owner. When both
+// identities somehow hold state, the sets merge and the new
+// identity's default wins.
+func (m *Model) applyClientMigrations(migrations []module.ClientMigration) {
+	if len(migrations) == 0 {
+		return
+	}
+	state := m.ensureModuleHost()
+	for _, mig := range migrations {
+		from, to := mig.FromID, mig.ToID
+		if from == "" || to == "" || from == to {
+			continue
+		}
+		for sessionID, owner := range state.sessionClients {
+			if owner.ID == from {
+				owner.ID = to
+				if owner.OriginID == from {
+					owner.OriginID = to
+				}
+				state.sessionClients[sessionID] = owner
+			}
+		}
+		if set := state.clientSessions[from]; set != nil {
+			if state.clientSessions[to] == nil {
+				state.clientSessions[to] = map[string]bool{}
+			}
+			for sessionID := range set {
+				state.clientSessions[to][sessionID] = true
+			}
+			delete(state.clientSessions, from)
+		}
+		if def, ok := state.clientDefault[from]; ok {
+			if _, exists := state.clientDefault[to]; !exists {
+				state.clientDefault[to] = def
+			}
+			delete(state.clientDefault, from)
+		}
+		state.mu.Lock()
+		for _, rec := range state.tasks {
+			rec.update(func(st *module.TaskStatus) {
+				if st.ClientID == from {
+					st.ClientID = to
+				}
+			})
+		}
+		state.mu.Unlock()
+		directs := append([]*moduleDirectRecord(nil), state.directQueue...)
+		if state.activeDirect != nil {
+			directs = append(directs, state.activeDirect)
+		}
+		for _, rec := range directs {
+			if rec.client.ID == from {
+				rec.client.ID = to
+				if rec.client.OriginID == from {
+					rec.client.OriginID = to
+				}
+			}
+			if rec.share != nil && rec.share.Client.ID == from {
+				rec.share.Client.ID = to
+				if rec.share.Client.OriginID == from {
+					rec.share.Client.OriginID = to
+				}
+			}
+			if rec.upload != nil && rec.upload.Client.ID == from {
+				rec.upload.Client.ID = to
+				if rec.upload.Client.OriginID == from {
+					rec.upload.Client.OriginID = to
+				}
+			}
+		}
+	}
+}
+
 // handleModuleActivity folds a server module's activity into the
 // strip state and re-arms the watcher (and the idle tick when
 // the row is live). An event carrying a dialog replaces the
@@ -836,31 +950,8 @@ func (m *Model) handleModuleActivity(ev module.ActivityEvent) tea.Cmd {
 	if ev.Strip != nil {
 		m.applyModuleStrip(ev.ModuleID, *ev.Strip)
 	}
-	if ev.Trace != "" && len(m.sessions) > 0 {
-		// The green trace row: a module action the user must
-		// see (a tunnel started/stopped, an upload landed,
-		// by a client or by the user) lands in the named
-		// tab when the event names one — an upload lands in
-		// its client's tab even when the user is looking
-		// elsewhere — and in the active tab otherwise,
-		// naming its actor, and persists with that session.
-		actor := sanitizeClientName(ev.TraceActor.Name)
-		if actor == "" {
-			actor = "user"
-		}
-		target := m.cur()
-		if ev.SessionID != "" {
-			if s := m.sessionByID(ev.SessionID); s != nil {
-				target = s
-			}
-		}
-		m.appendToSession(target, Message{
-			Role:         "system",
-			Body:         ev.Trace,
-			OriginClient: actor,
-			OriginKind:   sanitizeClientName(ev.TraceActor.Kind),
-		})
-		m.persistSession(target)
+	if ev.Trace != "" {
+		m.appendModuleTrace(ev.Trace, ev.TraceActor, ev.SessionID)
 	}
 	if ev.Dialog != nil && m.moduleDialog != nil && m.moduleDialog.moduleID == ev.ModuleID &&
 		(ev.Dialog.ID == "" || m.moduleDialog.dialogID == ev.Dialog.ID) {
@@ -1616,20 +1707,31 @@ func (m *Model) openModuleCommandDialog(moduleID string, d module.CommandDialog)
 		label = "Copy link"
 	}
 	state := &moduleCommandDialogState{
-		moduleID:  moduleID,
-		dialogID:  d.ID,
-		title:     d.Title,
-		lines:     d.Lines,
-		copyText:  d.CopyText,
-		copyLabel: label,
-		copyFocus: d.CopyText != "",
+		moduleID:   moduleID,
+		dialogID:   d.ID,
+		title:      d.Title,
+		lines:      d.Lines,
+		copyText:   d.CopyText,
+		copyLabel:  label,
+		copyFocus:  d.CopyText != "",
+		keyActions: append([]module.DialogKeyAction(nil), d.KeyActions...),
 	}
 	// An Activity refresh of the same dialog keeps its
-	// return-to-list target.
+	// return-to-list target and an armed Confirm key action
+	// (the tunnel landing must not silently disarm it), as
+	// long as the refreshed dialog still declares that action.
 	if m.moduleDialog != nil && m.moduleDialog.moduleID == moduleID &&
 		(d.ID == "" || m.moduleDialog.dialogID == d.ID) {
 		state.returnList = m.moduleDialog.returnList
 		state.returnSel = m.moduleDialog.returnSel
+		if armed := m.moduleDialog.armedKeyAction; armed != "" {
+			for _, ka := range state.keyActions {
+				if ka.Action == armed && ka.Confirm {
+					state.armedKeyAction = armed
+					break
+				}
+			}
+		}
 	}
 	m.moduleDialog = state
 	m.dialog = Dialog{kind: dialogModuleCommand}
@@ -1688,13 +1790,35 @@ func (m *Model) closeModuleCommandDialog() tea.Cmd {
 
 // handleModuleCommandDialogKey runs the dialog's keys: Tab moves
 // between Copy link and Close, Enter activates the focused
-// button, Esc closes only the dialog (never the server).
+// button, Esc closes only the dialog (never the server), and a
+// module-declared key action dispatches through DialogModule.
+// A Confirm key action is two-step: the first press arms it
+// (the hint line shows its ConfirmLabel), only the same key
+// again dispatches confirmed=true; any other key disarms and
+// then does its usual thing — Esc disarms and closes, Tab
+// disarms and moves focus, Enter disarms and activates.
 func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) tea.Cmd {
 	if m.moduleDialog == nil {
 		m.closeDialog()
 		return nil
 	}
-	switch msg.String() {
+	key := msg.String()
+	for _, ka := range m.moduleDialog.keyActions {
+		if ka.Key != key || ka.Action == "" {
+			continue
+		}
+		if ka.Confirm && m.moduleDialog.armedKeyAction != ka.Action {
+			m.moduleDialog.armedKeyAction = ka.Action
+			m.moduleDialog.copied = false
+			m.moduleDialog.copyFailed = false
+			return nil
+		}
+		confirmed := ka.Confirm
+		m.moduleDialog.armedKeyAction = ""
+		return m.runModuleDialogAction(ka.Action, confirmed)
+	}
+	m.moduleDialog.armedKeyAction = ""
+	switch key {
 	case "esc":
 		return m.closeModuleCommandDialog()
 	case "tab", "shift+tab":
@@ -1709,6 +1833,40 @@ func (m *Model) handleModuleCommandDialogKey(msg tea.KeyMsg) tea.Cmd {
 		return m.closeModuleCommandDialog()
 	}
 	return nil
+}
+
+// runModuleDialogAction dispatches one dialog key action to its
+// module and applies the result like a module command's (the
+// refreshed dialog replaces this one in place). A disabled
+// module's dialog does not dispatch, except a dialog opened
+// from its settings screen, whose preferences stay editable.
+func (m *Model) runModuleDialogAction(action string, confirmed bool) tea.Cmd {
+	if m.moduleDialog == nil || m.modules == nil {
+		return nil
+	}
+	mod, ok := m.modules.Module(m.moduleDialog.moduleID)
+	if !ok {
+		return nil
+	}
+	fromSettings := m.moduleSettings != nil && m.moduleSettings.subReturn &&
+		m.moduleSettings.moduleID == mod.ID()
+	if m.isModuleDisabled(mod.ID()) && !fromSettings {
+		return nil
+	}
+	dm, ok := mod.(module.DialogModule)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	host := m.taskHost().(moduleTaskHost)
+	result, err := dm.DialogAction(ctx, host, m.startOptionsFor(host, mod.ID()), m.moduleDialog.dialogID, action, confirmed)
+	if err != nil {
+		m.append(Message{Role: "system", Body: mod.Name() + ": " + err.Error()})
+		m.resize()
+		return nil
+	}
+	return m.applyModuleCommandResult(mod.ID(), result)
 }
 
 // --- the module list dialog ------------------------------------------------
@@ -1961,6 +2119,10 @@ func (m *Model) runModuleListAction(action, rowID string) tea.Cmd {
 // list (or closes), never leaving a dead prompt open.
 func (m *Model) applyModuleCommandResult(moduleID string, result module.CommandResult) tea.Cmd {
 	var cmds []tea.Cmd
+	m.applyClientMigrations(result.ClientMigrations)
+	if result.Trace != "" {
+		m.appendModuleTrace(result.Trace, result.TraceActor, "")
+	}
 	if result.Message != "" {
 		m.append(Message{Role: "system", Body: result.Message})
 	}
@@ -2069,6 +2231,59 @@ func (m Model) moduleCommandDialogButtonAt(x, y int) int {
 	return -1
 }
 
+// hintLine is the dialog's footer hint: copy keys plus each
+// declared key action ("Ctrl+R rotate token"). While a Confirm
+// action is armed it is that action's confirm line instead,
+// reported armed so it renders in the destructive style.
+func (s *moduleCommandDialogState) hintLine() (string, bool) {
+	if s.armedKeyAction != "" {
+		for _, ka := range s.keyActions {
+			if ka.Action == s.armedKeyAction {
+				if ka.ConfirmLabel != "" {
+					return ka.ConfirmLabel, true
+				}
+				return "Press " + formatDialogKey(ka.Key) + " again to confirm", true
+			}
+		}
+	}
+	var parts []string
+	if s.copyText != "" {
+		if len(s.keyActions) == 0 {
+			return "Click the URL to copy it · Tab: Copy link / Close", false
+		}
+		parts = append(parts, "Tab: Copy/Close")
+	}
+	for _, ka := range s.keyActions {
+		part := formatDialogKey(ka.Key)
+		if ka.Label != "" {
+			part += " " + ka.Label
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, " · "), false
+}
+
+// formatDialogKey renders a Bubble Tea key name for display:
+// "ctrl+r" -> "Ctrl+R".
+func formatDialogKey(key string) string {
+	parts := strings.Split(key, "+")
+	for i, p := range parts {
+		switch p {
+		case "ctrl":
+			parts[i] = "Ctrl"
+		case "alt":
+			parts[i] = "Alt"
+		case "shift":
+			parts[i] = "Shift"
+		default:
+			if len(p) == 1 {
+				parts[i] = strings.ToUpper(p)
+			}
+		}
+	}
+	return strings.Join(parts, "+")
+}
+
 // moduleCommandDialogRows builds the dialog rows: header, the
 // wrapped body lines, the copy outcome, and the button row.
 func (m Model) moduleCommandDialogRows() []string {
@@ -2099,9 +2314,14 @@ func (m Model) moduleCommandDialogRows() []string {
 			rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render(wrapped)+dialogSpaces(maxInt(0, dialogWidth-3-len([]rune(wrapped)))))
 		}
 	}
-	if state.copyText != "" {
-		hint := "Click the URL to copy it · Tab: Copy link / Close"
-		rows = append(rows, dialogSpaces(3)+dlgStyle(fgMuted, false).Render(hint)+dialogSpaces(dialogWidth-3-len([]rune(hint))))
+	if hint, armed := state.hintLine(); hint != "" {
+		style := dlgStyle(fgMuted, false)
+		if armed {
+			style = lipgloss.NewStyle().Foreground(errorFG).Background(dialogBG)
+		}
+		for _, wrapped := range wrapText(hint, inner) {
+			rows = append(rows, dialogSpaces(3)+style.Render(wrapped)+dialogSpaces(maxInt(0, dialogWidth-3-len([]rune(wrapped)))))
+		}
 		rows = append(rows, d.blankRow())
 	}
 	rows = append(rows, m.moduleCommandDialogButtonRow(), d.blankRow())

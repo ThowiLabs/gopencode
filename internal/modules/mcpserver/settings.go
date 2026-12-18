@@ -37,6 +37,7 @@ const (
 	rowTunnel     = "tunnel"
 	rowPort       = "port"
 	rowAgents     = "agents"
+	rowRegenerate = "regenerate-pin"
 	rowIdle       = "idle"
 	rowRestart    = "restart"
 	rowStop       = "stop"
@@ -228,6 +229,20 @@ func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, err
 	}
 	section.Rows = append(section.Rows, agentsRow)
 
+	// Regenerate PIN: the global token, two-step confirmed by
+	// the TUI (first Enter arms, second executes). Always
+	// present — rotating while stopped mints the token for
+	// the next start, and a disabled module's credential is
+	// still manageable.
+	section.Rows = append(section.Rows, module.SettingRow{
+		ID: rowRegenerate, Section: "Agents", Label: "Regenerate PIN",
+		Kind: module.SettingAction, Detail: "global token",
+		Description:        "Mint a new global token. Clients using the old global URL disconnect and must reconnect with the new URL; created clients keep their PINs. Works while stopped too.",
+		Confirm:            true,
+		ConfirmLabel:       "Press Enter again to regenerate PIN",
+		ConfirmDescription: "Every client connected with the global token will be disconnected and must use the new URL. Created clients and their PINs are unaffected.",
+	})
+
 	idleSeconds := int(cfg.IdleAfter / time.Second)
 	section.Rows = append(section.Rows, module.SettingRow{
 		ID: rowIdle, Section: "Server", Label: "Idle timeout",
@@ -285,9 +300,9 @@ func (m *Module) savePreference(opts module.StartOptions, edit func(*serverConfi
 }
 
 // SettingAction runs one preferences edit/action. confirmed
-// (the text prompt's armed confirmation) is unused here: no
-// settings text row arms one — the rename prompt, which does,
-// submits through PromptAction (agents.go).
+// is the second Enter of a Confirm row (Regenerate PIN) or an
+// armed text-prompt confirmation; an unconfirmed Regenerate
+// PIN dispatch never rotates.
 func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts module.StartOptions, rowID, value string, confirmed bool) (module.SettingsResult, error) {
 	switch rowID {
 	case rowTunnel:
@@ -356,7 +371,7 @@ func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts m
 			dialog = &module.CommandDialog{
 				ID:       "mcp-server",
 				Title:    "MCP server",
-				Lines:    []string{"Listening on " + info.Address + " (loopback only).", "", "URL with token (treat it like a password):", info.TokenURL},
+				Lines:    []string{"Local URL · global token:", info.TokenURL, "", fullAccessLine},
 				CopyText: info.TokenURL,
 			}
 		}
@@ -384,6 +399,35 @@ func (m *Module) SettingAction(ctx context.Context, host module.TaskHost, opts m
 		return module.SettingsResult{
 			Section: m.sectionResult(opts),
 			List:    dialog,
+		}, nil
+	case rowRegenerate:
+		if !confirmed {
+			// The TUI arms without dispatching; this is
+			// the module-side guard.
+			return module.SettingsResult{Section: m.sectionResult(opts)}, nil
+		}
+		dialog, status, migrations, note, err := m.rotateGlobalPIN(opts)
+		if err != nil {
+			return module.SettingsResult{
+				Section: m.sectionResult(opts),
+				Message: "PIN could not be regenerated: " + err.Error(),
+			}, nil
+		}
+		section := m.sectionResult(opts)
+		if note != "" {
+			if section.Note == "" {
+				section.Note = note
+			} else {
+				section.Note += " · " + note
+			}
+		}
+		return module.SettingsResult{
+			Section:          section,
+			Dialog:           dialog,
+			Status:           status,
+			ClientMigrations: migrations,
+			Trace:            rotationTrace,
+			TraceActor:       module.ClientInfo{Name: "user"},
 		}, nil
 	case rowRestart:
 		if opts.ModuleDisabled {

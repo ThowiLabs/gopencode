@@ -147,10 +147,12 @@ Muse, Claude Code) le encarguen tareas:
   corriendo reutiliza la URL pública existente. La URL de
   `/start-mcp` lleva el token global; cada cliente creado
   tiene su PIN y su URL.
-- `/start-mcp` arranca el servidor y muestra un diálogo con la
-  URL y la URL con token (botón Copy link, que copia por OSC52
-  y funciona también en servidores sin escritorio). Esc solo
-  cierra el diálogo; el servidor sigue. `/stop-mcp` lo para.
+- `/start-mcp` arranca el servidor y muestra el diálogo corto
+  de conexión (qué es, la URL con token, una línea de full
+  access, Copy/Close; botón Copy link, que copia por OSC52 y
+  funciona también en servidores sin escritorio). Esc solo
+  cierra el diálogo; el servidor sigue. No toma argumentos.
+  `/stop-mcp` lo para.
   Desactivar el módulo MCP server en `/modules` también lo
   para, y sus comandos desaparecen.
 - Escucha en loopback (127.0.0.1), puerto 8765 por defecto, y
@@ -167,9 +169,18 @@ Muse, Claude Code) le encarguen tareas:
   `?token=<credencial>` en la URL. La URL con token/PIN se
   trata como una contraseña: no la pegues en chats ni la
   subas a un repo.
-- `/start-mcp --rotate-token` genera un token global nuevo e
-  invalida el anterior al instante (los PIN de clientes
-  creados no se tocan). Un cliente creado es una entrada del
+- Regenerate PIN en `/settings` → Advanced → Modules → MCP
+  server (primer Enter arma con advertencia, segundo Enter
+  ejecuta; cualquier otra tecla o Esc desarma) — o Ctrl+R en
+  el diálogo de `/start-mcp`, otra vez para confirmar
+  (cualquier otra tecla desarma; Esc desarma y cierra) —
+  genera un token global nuevo e invalida el anterior al
+  instante: los clientes con token global se desconectan y
+  deben reconectar con la URL nueva, el túnel conserva su
+  host, los túneles de proyecto y los PIN creados no se
+  tocan, y los agentes vinculados conservan identidad,
+  nombre, pestañas y tareas. Funciona parado también; el
+  token nuevo solo aparece en el diálogo de conexión. Un cliente creado es una entrada del
   registro hecha de antemano con un nombre elegido y su PIN
   propio generado por gopencode: el PIN autentica como esa
   entrada directamente, así que el nombre creado es el que
@@ -291,7 +302,8 @@ Muse, Claude Code) le encarguen tareas:
   Modules → MCP server: estado en vivo, Connection URL
   (arranca el servidor si está parado y abre el diálogo con la
   URL), túnel público on/off, puerto (validado en el prompt),
-  Linked agents, idle timeout y Restart/Stop mientras corre.
+  Linked agents, Regenerate PIN (token global, dos Enter),
+  idle timeout y Restart/Stop mientras corre.
   Cada cliente que se conecta queda registrado como agente
   vinculado (nombre reportado, versión, primera/última vez
   visto, conteo de tareas) en la clave `agents` de

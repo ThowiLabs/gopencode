@@ -31,7 +31,6 @@ type testSettingsModule struct {
 	on       bool
 	choice   string
 	name     string
-	armed    bool
 	did      []string
 	items    []string
 	confirm  bool // list asks for a two-step delete
@@ -111,10 +110,6 @@ func (s *testSettingsModule) Settings(opts module.StartOptions) (module.Settings
 	if s.on {
 		onOff = "on"
 	}
-	dangerLabel := "Regenerate thing"
-	if s.armed {
-		dangerLabel = "Press Enter again to regenerate"
-	}
 	return module.SettingsSection{
 		Title: "Test settings",
 		Rows: []module.SettingRow{
@@ -123,7 +118,9 @@ func (s *testSettingsModule) Settings(opts module.StartOptions) (module.Settings
 			{ID: "choice", Section: "Prefs", Label: "Choice", Kind: module.SettingChoice, Value: s.choice, Values: []string{"a", "b", "c"}, Description: "A choice."},
 			{ID: "name", Section: "Prefs", Label: "Name", Kind: module.SettingText, Value: s.name, Description: "A name."},
 			{ID: "items", Section: "Prefs", Label: "Items", Kind: module.SettingList, Detail: fmt.Sprintf("%d linked", len(s.items)), Description: "The items."},
-			{ID: "danger", Section: "Prefs", Label: dangerLabel, Kind: module.SettingAction, Danger: s.armed, Description: "A destructive action."},
+			{ID: "danger", Section: "Prefs", Label: "Regenerate thing", Kind: module.SettingAction, Description: "A destructive action.",
+				Confirm: true, ConfirmLabel: "Press Enter again to regenerate",
+				ConfirmDescription: "Everything on the old thing disconnects."},
 		},
 	}, nil
 }
@@ -156,11 +153,10 @@ func (s *testSettingsModule) SettingAction(ctx context.Context, host module.Task
 	case "items":
 		return module.SettingsResult{Section: section(), List: s.list()}, nil
 	case "danger":
-		if !s.armed {
-			s.armed = true
+		if !confirmed {
+			s.did = append(s.did, "danger-unconfirmed")
 			return module.SettingsResult{Section: section()}, nil
 		}
-		s.armed = false
 		s.did = append(s.did, "danger")
 		return module.SettingsResult{Section: section(), Message: "Thing regenerated."}, nil
 	default:
@@ -323,13 +319,14 @@ func TestModuleSettingsKindsAndEscChain(t *testing.T) {
 	if sel := m.selectedModuleSettingRow(); sel == nil || sel.row.Detail != "1 linked" {
 		t.Fatalf("items row after return = %+v, want refreshed 1 linked", sel)
 	}
-	// Danger action arms on first Enter, executes on second.
+	// Confirm action arms on first Enter (nothing dispatched),
+	// executes on second.
 	m = down(t, m, 1)
 	m = press(t, m, tea.KeyEnter)
 	if len(mod.did) != 1 { // only forget:one so far
-		t.Fatalf("danger executed on first Enter: %v", mod.did)
+		t.Fatalf("danger dispatched on first Enter: %v", mod.did)
 	}
-	viewHas(t, render120x32(t, m), "Press Enter again to regenerate")
+	viewHas(t, render120x32(t, m), "Press Enter again to regenerate", "Everything on the old thing disconnects.")
 	m = press(t, m, tea.KeyEnter)
 	if len(mod.did) != 2 || mod.did[1] != "danger" {
 		t.Fatalf("danger did = %v, want the second Enter to execute", mod.did)
@@ -355,6 +352,44 @@ func TestModuleSettingsKindsAndEscChain(t *testing.T) {
 	m = press(t, m, tea.KeyEscape)
 	if m.dialog.kind != dialogNone {
 		t.Fatalf("third Esc = %v, want closed", m.dialog.kind)
+	}
+}
+
+// TestModuleSettingsConfirmDisarms: an armed Confirm row is
+// disarmed by moving the selection and by Esc (which chains
+// back as usual) — only the second Enter on the same row
+// dispatches, confirmed.
+func TestModuleSettingsConfirmDisarms(t *testing.T) {
+	m, mod := testModelWithSettingsModule(t)
+	m = openModuleScreen(t, m, "test settings")
+	m = down(t, m, 7) // Enabled..Danger
+	if sel := m.selectedModuleSettingRow(); sel == nil || sel.row.ID != "danger" {
+		t.Fatalf("selection = %+v, want the danger row", sel)
+	}
+	m = press(t, m, tea.KeyEnter) // arm
+	viewHas(t, render120x32(t, m), "Press Enter again to regenerate")
+	m = press(t, m, tea.KeyDown) // disarm + move (wraps)
+	m = press(t, m, tea.KeyUp)   // back on danger, unarmed
+	if view := stripANSI(render120x32(t, m)); strings.Contains(view, "Press Enter again to regenerate") {
+		t.Fatal("arrow keys did not disarm the Confirm row")
+	}
+	m = press(t, m, tea.KeyEnter) // arms again, does not execute
+	if len(mod.did) != 0 {
+		t.Fatalf("Enter after disarm dispatched: %v", mod.did)
+	}
+	m = press(t, m, tea.KeyEscape) // disarm + chain back
+	if m.dialog.kind != dialogAdvancedSettings {
+		t.Fatalf("Esc = %v, want Advanced", m.dialog.kind)
+	}
+	m = press(t, m, tea.KeyEnter) // reopen the module screen
+	if m.dialog.kind != dialogModuleSettings {
+		t.Fatalf("reopen = %v, want the module screen", m.dialog.kind)
+	}
+	m = down(t, m, 7)
+	m = press(t, m, tea.KeyEnter) // arm
+	m = press(t, m, tea.KeyEnter) // execute
+	if len(mod.did) != 1 || mod.did[0] != "danger" {
+		t.Fatalf("did = %v, want exactly one confirmed danger", mod.did)
 	}
 }
 

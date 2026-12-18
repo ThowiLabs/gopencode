@@ -5,18 +5,21 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
 // Secrets live in ~/.gopencode/mcpserver.json, mode 0600, written
-// atomically: the persistent static token (rotatable with
-// /start-mcp --rotate-token), the registry (agents.go: linked
-// agents and created clients with their own PINs) and, later,
-// the OAuth clients and hashed tokens.
+// atomically: the persistent global token (rotatable from the
+// settings screen or Ctrl+R in the connection dialog — no
+// command arguments), the registry (agents.go: linked agents
+// and created clients with their own PINs) and, later, the
+// OAuth clients and hashed tokens.
 // Unknown keys are preserved across writes so a newer
 // gopencode's fields survive an older binary. A damaged file
 // (bad JSON, a malformed agents value) is a visible error and
@@ -36,6 +39,20 @@ type secretStore struct {
 	// agents is the linked-agents registry, in first-seen
 	// order (agents.go).
 	agents []agentRecord
+	// identityAliases maps a rotated-out global token's
+	// identity fingerprint to its replacement's, for this
+	// process only: a request authenticated just before a
+	// rotation that registers or resolves afterwards lands on
+	// the migrated identity instead of resurrecting the old
+	// one. Fingerprints only, never tokens.
+	identityAliases map[string]string
+}
+
+// identityMigration is one stable client identity re-keyed by
+// a global-token rotation (old id -> new id).
+type identityMigration struct {
+	from string
+	to   string
 }
 
 const secretsFile = "mcpserver.json"
@@ -131,22 +148,205 @@ func (s *secretStore) Token() string {
 	return s.token
 }
 
-// Rotate mints a new token, invalidating the old one at once,
-// and persists it.
-func (s *secretStore) Rotate() (string, error) {
+// credentialFingerprint is the identity fingerprint of one
+// credential: the truncated SHA-256 stableClientID embeds.
+func credentialFingerprint(credential string) string {
+	sum := sha256.Sum256([]byte(credential))
+	return hex.EncodeToString(sum[:8])
+}
+
+// splitClientID splits a stable client id into its identity
+// name and credential fingerprint ("client:<name>:<fp>").
+func splitClientID(id string) (name, fingerprint string, ok bool) {
+	rest, found := strings.CutPrefix(id, "client:")
+	if !found {
+		return "", "", false
+	}
+	i := strings.LastIndexByte(rest, ':')
+	if i <= 0 || i == len(rest)-1 {
+		return "", "", false
+	}
+	return rest[:i], rest[i+1:], true
+}
+
+// canonicalClientIDLocked maps a stable identity minted under
+// a rotated-out global token to its current identity, following
+// the alias chain. Created-client ids and current identities
+// pass through unchanged. The caller holds s.mu.
+func (s *secretStore) canonicalClientIDLocked(id string) string {
+	name, fingerprint, ok := splitClientID(id)
+	if !ok {
+		return id
+	}
+	seen := map[string]bool{}
+	for {
+		next, found := s.identityAliases[fingerprint]
+		if !found || seen[fingerprint] {
+			break
+		}
+		seen[fingerprint] = true
+		fingerprint = next
+	}
+	return "client:" + name + ":" + fingerprint
+}
+
+// CanonicalClientID is canonicalClientIDLocked for callers
+// outside the store (session-less identity resolution, live
+// client/task migration after a rotation).
+func (s *secretStore) CanonicalClientID(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canonicalClientIDLocked(id)
+}
+
+// mergeAgentRecords folds src into dst when a rotation lands
+// two registry entries on one identity (a split identity from
+// an earlier token, or a hand-edited file): task counts add,
+// first/last seen span both, the later sighting's reported
+// name and version win, and a custom name survives when dst
+// has none.
+func mergeAgentRecords(dst, src agentRecord) agentRecord {
+	dst.TasksTotal += src.TasksTotal
+	if !src.FirstSeen.IsZero() && (dst.FirstSeen.IsZero() || src.FirstSeen.Before(dst.FirstSeen)) {
+		dst.FirstSeen = src.FirstSeen
+	}
+	if src.LastSeen.After(dst.LastSeen) {
+		dst.LastSeen = src.LastSeen
+		if src.ReportedName != "" {
+			dst.ReportedName = src.ReportedName
+		}
+		if src.Version != "" {
+			dst.Version = src.Version
+		}
+	}
+	if dst.CustomName == "" {
+		dst.CustomName = src.CustomName
+	}
+	return dst
+}
+
+// RotateAndMigrate mints a new global token, invalidating the
+// old one at once (the next request with it is a 401), and
+// re-keys every auto-linked agent whose identity carries the
+// old token's fingerprint to the same identity name under the
+// new token — custom name, history and task count preserved —
+// so a reconnected global-token client is the same agent.
+// Created clients and their PINs are untouched. With no token
+// yet (rotating while stopped before first start) it mints the
+// first token and migrates any linked entries a legacy file
+// carries. The token and registry persist in one atomic write;
+// a failure rolls memory and document back, so the old token
+// keeps working. It returns the identity migrations for the
+// host/server live state to re-key.
+func (s *secretStore) RotateAndMigrate() ([]identityMigration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	token, err := mintToken()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	prev := s.token
+	for token == s.token || s.pinTakenLocked(token) {
+		if token, err = mintToken(); err != nil {
+			return nil, err
+		}
+	}
+	oldFingerprint := ""
+	if s.token != "" {
+		oldFingerprint = credentialFingerprint(s.token)
+	}
+	newFingerprint := credentialFingerprint(token)
+
+	var migrations []identityMigration
+	aliases := map[string]string{}
+	var agents []agentRecord
+	index := map[string]int{}
+	appendAgent := func(rec agentRecord) {
+		if i, exists := index[rec.ID]; exists {
+			agents[i] = mergeAgentRecords(agents[i], rec)
+			return
+		}
+		index[rec.ID] = len(agents)
+		agents = append(agents, rec)
+	}
+	for _, rec := range s.agents {
+		if rec.created() {
+			appendAgent(rec)
+			continue
+		}
+		name, fingerprint, ok := splitClientID(rec.ID)
+		migrate := false
+		switch {
+		case oldFingerprint != "" && ok && fingerprint == oldFingerprint:
+			migrate = true
+		case oldFingerprint == "":
+			// No current token to match: any linked entry
+			// is legacy state that must follow the token
+			// being minted now.
+			migrate = true
+			if !ok {
+				name = normalizeClientName(rec.ReportedName)
+				if name == "" {
+					name = "mcp client"
+				}
+			}
+		}
+		if !migrate {
+			appendAgent(rec)
+			continue
+		}
+		migrated := rec
+		migrated.ID = "client:" + name + ":" + newFingerprint
+		if i, exists := index[migrated.ID]; exists && agents[i].created() {
+			// A created entry squatting on the target id
+			// (hand-edited file): merging would hand its
+			// PIN identity to a linked agent. Refuse; a
+			// retry mints a different fingerprint.
+			return nil, fmt.Errorf("cannot regenerate PIN: identity collision in %s; try again", secretsFile)
+		}
+		if migrated.ID != rec.ID {
+			migrations = append(migrations, identityMigration{from: rec.ID, to: migrated.ID})
+		}
+		if ok && fingerprint != newFingerprint {
+			aliases[fingerprint] = newFingerprint
+		}
+		appendAgent(migrated)
+	}
+	if oldFingerprint != "" && oldFingerprint != newFingerprint {
+		aliases[oldFingerprint] = newFingerprint
+	}
+
+	prevToken := s.token
+	prevAgents := s.agents
+	prevTokenRaw, hadToken := s.doc["token"]
+	prevAgentsRaw, hadAgents := s.doc["agents"]
 	s.token = token
-	if err := s.saveLocked(); err != nil {
-		s.token = prev
-		return "", err
+	s.agents = agents
+	err = s.marshalAgentsLocked()
+	if err == nil {
+		err = s.saveLocked()
 	}
-	return token, nil
+	if err != nil {
+		s.token = prevToken
+		s.agents = prevAgents
+		if hadToken {
+			s.doc["token"] = prevTokenRaw
+		} else {
+			delete(s.doc, "token")
+		}
+		if hadAgents {
+			s.doc["agents"] = prevAgentsRaw
+		} else {
+			delete(s.doc, "agents")
+		}
+		return nil, err
+	}
+	if s.identityAliases == nil {
+		s.identityAliases = map[string]string{}
+	}
+	for from, to := range aliases {
+		s.identityAliases[from] = to
+	}
+	return migrations, nil
 }
 
 // Authenticate reports what candidate authenticates as: the

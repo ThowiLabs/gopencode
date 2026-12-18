@@ -95,8 +95,12 @@ var skillsSeedFS embed.FS
 // created name in charge, exact tab origin, delete revokes)
 // — same caveat. Version 20 teaches it /login-mcp (Add with
 // its own PIN, c shows the URL again, exact dispatch) —
-// same caveat.
-const skillsSeedVersion = 21
+// same caveat. Version 21 teaches it the short connection
+// dialogs and the client-dialog tunnel refresh — same caveat.
+// Version 22 teaches it Regenerate PIN (settings row and
+// Ctrl+R in the dialog, /start-mcp without arguments) — same
+// caveat.
+const skillsSeedVersion = 22
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

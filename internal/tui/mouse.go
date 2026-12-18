@@ -106,9 +106,13 @@ func (m Model) mouseWheel(msg tea.MouseMsg) (Model, tea.Cmd) {
 					m.dialog.sel = (m.dialog.sel + 1) % n
 				}
 				// Moving the selection disarms a two-step
-				// module-list delete, like the arrow keys.
+				// module-list delete and an armed Confirm
+				// settings row, like the arrow keys.
 				if m.moduleList != nil {
 					m.moduleList.deleteArmed = ""
+				}
+				if m.moduleSettings != nil {
+					m.moduleSettings.armedSettingID = ""
 				}
 			}
 		}
@@ -177,6 +181,9 @@ func (m Model) mouseHover(msg tea.MouseMsg) Model {
 				// Hover moving the selection disarms a
 				// two-step module-list delete.
 				m.moduleList.deleteArmed = ""
+			}
+			if row != m.dialog.sel && m.moduleSettings != nil {
+				m.moduleSettings.armedSettingID = ""
 			}
 			m.dialog.sel = row
 		}
@@ -430,6 +437,9 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 		}
 	case "moduleDialogButton":
 		if btn := m.moduleCommandDialogButtonAt(msg.X, msg.Y); btn == dn.index {
+			if m.moduleDialog != nil {
+				m.moduleDialog.armedKeyAction = ""
+			}
 			if btn == 0 {
 				m.moduleCommandDialogCopy()
 			} else {
@@ -441,6 +451,9 @@ func (m Model) mouseRelease(msg tea.MouseMsg) (Model, tea.Cmd) {
 		// action as the Copy link button); the dialog stays
 		// open and shows "Link copied".
 		if rel, _ := m.dialogRowAt(msg.X, msg.Y); rel == dn.index && m.moduleCommandDialogURLRow(rel) {
+			if m.moduleDialog != nil {
+				m.moduleDialog.armedKeyAction = ""
+			}
 			m.moduleCommandDialogCopy()
 		}
 	case "plus":

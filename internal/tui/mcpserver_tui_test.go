@@ -652,3 +652,113 @@ func (r *slowReader) Read(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// TestStartMCPShortDialogCtrlRRotates: the real /start-mcp
+// dialog at 120x32 is short (Copy/Close visible, Ctrl+R named
+// in the hint), Ctrl+R arms, another key disarms, Esc armed
+// disarms and closes, and Ctrl+R twice rotates in place —
+// old token 401, new token connects, green trace left.
+func TestStartMCPShortDialogCtrlRRotates(t *testing.T) {
+	cfg := isolateConfigDir(t)
+	prev := pluginCommandRegistry
+	t.Cleanup(func() { pluginCommandRegistry = prev })
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"),
+		[]byte(`{"mcpServer":{"port":0,"idleSeconds":60,"tunnel":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.TempDir())
+	requireMCPServerModule(t, m)
+	m.providers = nil
+	m.sessions[0].model = ""
+	m.width, m.height, m.ready = 120, 32, true
+	m.resize()
+	defer m.CloseModules()
+
+	if ok, _ := m.runSlashCommandArgs("start-mcp", nil); !ok {
+		t.Fatal("/start-mcp not handled")
+	}
+	if m.dialog.kind != dialogModuleCommand || m.moduleDialog == nil {
+		t.Fatalf("dialog = %v, want the MCP server dialog", m.dialog.kind)
+	}
+	if rows := m.moduleCommandDialogRows(); len(rows) > 13 {
+		t.Fatalf("dialog rows = %d, want short (<= 13, Copy/Close visible at 120x32)", len(rows))
+	}
+	view := stripANSI(render120x32(t, m))
+	for _, want := range []string{"Local URL · global token:", "FULL ACCESS", "Ctrl+R rotate token", "Copy link", "Close"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("120x32 view missing %q:\n%s", want, view)
+		}
+	}
+	for _, banned := range []string{"Bearer", "Preferences:", "Paste that URL", "Listening on"} {
+		if strings.Contains(view, banned) {
+			t.Fatalf("120x32 view still carries %q:\n%s", banned, view)
+		}
+	}
+	oldURL := m.moduleDialog.copyText
+	base := strings.Split(oldURL, "?token=")[0]
+	oldToken := strings.Split(oldURL, "?token=")[1]
+
+	m = press(t, m, tea.KeyCtrlR) // arm
+	viewHas(t, render120x32(t, m), "Press Ctrl+R again — global clients disconnect")
+	if m.moduleDialog.copyText != oldURL {
+		t.Fatal("first Ctrl+R rotated")
+	}
+	m = typeText(t, m, "x") // disarm
+	if view := stripANSI(render120x32(t, m)); strings.Contains(view, "Press Ctrl+R again") {
+		t.Fatal("another key did not disarm Ctrl+R")
+	}
+	m = press(t, m, tea.KeyCtrlR)  // arm
+	m = press(t, m, tea.KeyEscape) // disarm + close
+	if m.dialog.kind != dialogNone {
+		t.Fatal("Esc armed did not close the dialog")
+	}
+	if ok, _ := m.runSlashCommandArgs("start-mcp", nil); !ok {
+		t.Fatal("/start-mcp reopen not handled")
+	}
+	if m.moduleDialog.copyText != oldURL {
+		t.Fatal("Esc-armed rotated the token")
+	}
+	m = press(t, m, tea.KeyCtrlR)
+	m = press(t, m, tea.KeyCtrlR) // rotate
+	newURL := m.moduleDialog.copyText
+	if newURL == oldURL || !strings.HasPrefix(newURL, base+"?token=") {
+		t.Fatalf("dialog URL after Ctrl+R = %q, want same base, new token (was %q)", newURL, oldURL)
+	}
+	newToken := strings.Split(newURL, "?token=")[1]
+	ping := func(token string) int {
+		req, err := http.NewRequest("POST", base, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	if code := ping(oldToken); code != http.StatusUnauthorized {
+		t.Fatalf("old token after Ctrl+R: HTTP %d, want 401", code)
+	}
+	if code := ping(newToken); code != http.StatusOK {
+		t.Fatalf("new token after Ctrl+R: HTTP %d, want 200", code)
+	}
+	traced := false
+	for _, msg := range m.sessions[0].messages {
+		if strings.Contains(msg.Body, "PIN regenerated") && msg.OriginClient == "user" {
+			traced = true
+		}
+		if strings.Contains(msg.Body, newToken) {
+			t.Fatal("transcript leaked the new token")
+		}
+	}
+	if !traced {
+		t.Fatal("rotation trace missing")
+	}
+}

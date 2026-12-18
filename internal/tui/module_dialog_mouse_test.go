@@ -27,14 +27,16 @@ func startMCPDialogModel(t *testing.T) (Model, string) {
 	m.openModuleCommandDialog("mcpserver", module.CommandDialog{
 		Title: "MCP server",
 		Lines: []string{
-			"Listening on 127.0.0.1:36453 (loopback only).",
-			"",
-			"Public URL (temporary, expires in 72 h–7 d; a new one is issued on reconnect):",
+			"Public URL · global token:",
 			copyText,
 			"",
-			"Paste that URL into Claude web, ChatGPT web or Muse web.",
+			"FULL ACCESS: anyone with this URL has shell access.",
 		},
 		CopyText: copyText,
+		KeyActions: []module.DialogKeyAction{{
+			Key: "ctrl+r", Label: "rotate token", Action: "rotate-global-pin",
+			Confirm: true, ConfirmLabel: "Press Ctrl+R again — global clients disconnect",
+		}},
 	})
 	return m, copyText
 }
@@ -61,9 +63,12 @@ func TestModuleDialogURLRows(t *testing.T) {
 	m, copyText := startMCPDialogModel(t)
 	rows := m.moduleCommandDialogRows()
 	// The token URL (55 chars) wraps to two rows at the inner
-	// width 54: blank, header, blank, then 1 + 1 + 2 rows for
-	// the lines above it, so its rows are 7 and 8.
-	want := map[int]bool{7: true, 8: true}
+	// width 54: blank, header, blank, the label row, so its
+	// rows are 4 and 5. The whole short dialog fits 120x32.
+	want := map[int]bool{4: true, 5: true}
+	if len(rows) > 13 {
+		t.Fatalf("short dialog rows = %d, want <= 13 (fits 120x32 with Copy/Close)", len(rows))
+	}
 	got := m.moduleCommandDialogURLRows()
 	if len(got) != len(want) {
 		t.Fatalf("URL rows = %v, want %v", got, want)
@@ -77,7 +82,7 @@ func TestModuleDialogURLRows(t *testing.T) {
 	// (only the first carries "gradio.live"; the second is
 	// the one-char continuation).
 	joined := ""
-	for _, rel := range []int{7, 8} {
+	for _, rel := range []int{4, 5} {
 		joined += strings.TrimSpace(stripANSI(rows[rel]))
 	}
 	if joined != copyText {
@@ -111,8 +116,8 @@ func TestModuleDialogClickURLCopies(t *testing.T) {
 
 func TestModuleDialogClickBodyDoesNotClose(t *testing.T) {
 	m, _ := startMCPDialogModel(t)
-	// Every non-URL body row: header, blanks, the "Public URL"
-	// header line, the "Paste that URL" lines.
+	// Every non-URL body row: header, blanks, the label, the
+	// full-access line and the hint.
 	rows := m.moduleCommandDialogRows()
 	urlRows := m.moduleCommandDialogURLRows()
 	for rel := range rows {

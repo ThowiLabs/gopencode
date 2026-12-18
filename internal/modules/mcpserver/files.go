@@ -107,6 +107,21 @@ func newFileRegistry() *fileRegistry {
 	return &fileRegistry{files: map[string]*sharedFile{}, now: time.Now}
 }
 
+// migrateOwners re-keys link owners after a global-token
+// rotation; the links themselves are not revoked.
+func (r *fileRegistry) migrateOwners(canonical func(string) string) []identityMigration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var migrations []identityMigration
+	for _, f := range r.files {
+		if to := canonical(f.owner); to != f.owner {
+			migrations = append(migrations, identityMigration{from: f.owner, to: to})
+			f.owner = to
+		}
+	}
+	return migrations
+}
+
 // register mints an id and a per-file token for one snapshot.
 // It fails when the registry is full of live links.
 func (r *fileRegistry) register(name, mimeType string, data []byte, owner string, expiry time.Duration, uses int) (id, token string, expires time.Time, err error) {

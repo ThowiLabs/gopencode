@@ -302,8 +302,8 @@ func TestInboxEchoNoProvider(t *testing.T) {
 		t.Errorf("got %d footers, want 2 (one echo turn per queued message)", countRole(m, "footer"))
 	}
 	for _, msg := range m.cur().messages {
-		if msg.Role == "assistant" && msg.Body != stage1EchoReply {
-			t.Errorf("assistant reply = %q, want the stage-1 echo", msg.Body)
+		if msg.Role == "assistant" && msg.Body != noProviderReply {
+			t.Errorf("assistant reply = %q, want the no-provider reply", msg.Body)
 		}
 	}
 }

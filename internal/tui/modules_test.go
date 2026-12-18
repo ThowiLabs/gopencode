@@ -405,9 +405,11 @@ func TestModuleAuthSubmit(t *testing.T) {
 }
 
 func TestCommandCodeRegisteredByDefault(t *testing.T) {
-	// New() registers the compiled-in CommandCode module: a
-	// fresh install lists its catalog, starting on Beam.
+	// New() registers the compiled-in CommandCode module and
+	// its catalog, but a fresh install with no key selects no
+	// model; Beam is the default only once a key is configured.
 	isolateConfigDir(t)
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	m := New(t.TempDir())
 	p := m.findCustomProvider("commandcode")
 	if p == nil {
@@ -419,8 +421,13 @@ func TestCommandCodeRegisteredByDefault(t *testing.T) {
 	if got := p.ContextWindowFor("reflection/beam-contributor:free"); got != 1048576 {
 		t.Fatalf("Beam context = %d, want 1048576", got)
 	}
-	if m.cur().model != "commandcode/reflection/beam-contributor:free" {
-		t.Fatalf("startup model = %q, want the Beam default", m.cur().model)
+	if m.cur().model != "" {
+		t.Fatalf("clean-install startup model = %q, want none", m.cur().model)
+	}
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	configured := New(t.TempDir())
+	if got := configured.cur().model; got != "commandcode/reflection/beam-contributor:free" {
+		t.Fatalf("configured startup model = %q, want the Beam default", got)
 	}
 	// /modules lists it with its wire version.
 	m.openDialog(dialogModules)

@@ -38,6 +38,8 @@ Permisos: `full access` (auto accept) o aviso por cada llamada a herramienta, aj
 
 ## Proveedores y modelos
 
+En una instalación limpia no hay proveedor configurado ni modelo seleccionado (el pie dice "No model"); ejecuta `/login` primero. Un catálogo de módulo sin configurar nunca es el defecto silencioso.
+
 Proveedores personalizados (URL base compatible con OpenAI + clave API) vía `/models` → connect, o `/login` (solo Custom / Modules — se quitaron las filas de proveedores muertos). Un proveedor personalizado guardado se borra desde `/login` con `ctrl+d` (pulsar dos veces para confirmar); sus modelos salen de `/models` de inmediato y el modelo seleccionado pasa a otro modelo, o a ninguno. Los proveedores de módulo (CommandCode) no se pueden borrar. `/credits` muestra los créditos, incluido el usuario de GitHub ThowiLabs.
 
 Sin la TUI, un proveedor se añade con `gopencode providers add --name <nombre> --base-url <url> [--api-key <clave>] [--ctx-window <n>] [--extra-body <json>]` (el endpoint se sondea de inmediato para listar sus modelos; `--force` reemplaza un proveedor con el mismo nombre o URL base), y `gopencode providers list` muestra lo que está configurado. `providers.json` se mantiene 0600 (guarda claves API).

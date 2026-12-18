@@ -480,8 +480,8 @@ func TestSubmitStartsAgentLoop(t *testing.T) {
 func TestSubmitWithoutProviderKeepsEcho(t *testing.T) {
 	m := tempConfigModel(t)
 	// No provider: disable the compiled-in module, so the
-	// default model has no endpoint to call and the stage-1
-	// echo stays.
+	// session model has no endpoint to call and the reply
+	// asks for /login.
 	m.setModuleDisabled("commandcode", true)
 	m = typeText(t, m, "hello")
 	updated, _ := m.submit()
@@ -491,12 +491,12 @@ func TestSubmitWithoutProviderKeepsEcho(t *testing.T) {
 	}
 	found := false
 	for _, msg := range mm.cur().messages {
-		if msg.Role == "assistant" && strings.Contains(msg.Body, "Stage 1 skeleton") {
+		if msg.Role == "assistant" && strings.Contains(msg.Body, "/login") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("messages = %+v, want the stage-1 echo", mm.cur().messages)
+		t.Errorf("messages = %+v, want the no-provider /login reply", mm.cur().messages)
 	}
 }
 

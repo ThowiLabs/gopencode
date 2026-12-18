@@ -190,7 +190,7 @@ func TestSaveSessionsPersistsEchoTranscript(t *testing.T) {
 	m := New(dir)
 	m.sessionStore = st
 	m.append(Message{Role: "user", Body: "echo me"})
-	m.append(Message{Role: "assistant", Body: stage1EchoReply})
+	m.append(Message{Role: "assistant", Body: noProviderReply})
 	m.append(Message{Role: "footer", Body: "test-model"})
 	m.SaveSessions()
 	// The id migrated to a durable one on save: read it after.

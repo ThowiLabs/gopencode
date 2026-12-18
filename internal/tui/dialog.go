@@ -387,17 +387,19 @@ func agentsDef() []dialogSection {
 	}}}
 }
 
-// modelsDef is the /models selector: only models from a saved
-// custom provider — the Favorites section (favorites as of
-// opening), Recent, and one section per provider (by provider
-// name). A filtered picker is flat (no sections) and matches the
-// model name or the provider name, with the provider as the row's
-// detail. Without a saved provider the list is empty (the dialog
-// shows its empty state with the option to connect one); ocd's
+// modelsDef is the /models selector: only models from a
+// configured provider (providerConfigured) — the Favorites
+// section (favorites as of opening), Recent, and one section
+// per provider (by provider name). A filtered picker is flat
+// (no sections) and matches the model name or the provider
+// name, with the provider as the row's detail. Without a
+// configured provider the list is empty (the dialog shows its
+// empty state asking for /login); an unconfigured module
+// catalog (CommandCode with no key) is not listed, and ocd's
 // "Free" models are not shown at all — they do not exist in
 // gopencode, there is no provider behind them.
 func (m *Model) modelsDef() []dialogSection {
-	if !m.hasCustomProviders() {
+	if !m.hasConfiguredProviders() {
 		return nil
 	}
 	if q := strings.TrimSpace(m.dialog.filter); q != "" {
@@ -451,14 +453,17 @@ func (m *Model) modelsDef() []dialogSection {
 	for _, r := range m.prefs.Recent {
 		sectioned[r.String()] = true
 	}
-	// One section per custom provider (by provider name).
+	// One section per configured provider (by provider name).
 	for _, p := range m.providers {
+		if !providerConfigured(p) {
+			continue
+		}
 		var rows []dialogRow
 		for _, id := range p.Models {
 			k := knownModel{
-				key: modelKey{Provider: p.ID, Model: id},
+				key:       modelKey{Provider: p.ID, Model: id},
 				sessionID: p.ID + "/" + id,
-				name: m.modelLabel(p.ModuleID, id), providerName: p.Name,
+				name:      m.modelLabel(p.ModuleID, id), providerName: p.Name,
 			}
 			if sectioned[k.key.String()] {
 				continue
@@ -526,15 +531,21 @@ func (m *Model) modelLabel(moduleID, id string) string {
 	return id
 }
 
-// knownModels returns every known model (custom providers only).
+// knownModels returns every known model: the models of the
+// configured providers only (providerConfigured), so an
+// unconfigured module catalog never reaches the picker or a
+// client's model list.
 func (m *Model) knownModels() []knownModel {
 	var out []knownModel
 	for _, p := range m.providers {
+		if !providerConfigured(p) {
+			continue
+		}
 		for _, id := range p.Models {
 			out = append(out, knownModel{
-				key: modelKey{Provider: p.ID, Model: id},
+				key:       modelKey{Provider: p.ID, Model: id},
 				sessionID: p.ID + "/" + id,
-				name: m.modelLabel(p.ModuleID, id), providerName: p.Name,
+				name:      m.modelLabel(p.ModuleID, id), providerName: p.Name,
 			})
 		}
 	}
@@ -569,7 +580,10 @@ func (m *Model) knownModelsInOrder() []knownModel {
 	}
 	for _, p := range m.providers {
 		for _, id := range p.Models {
-			k := byKey[modelKey{Provider: p.ID, Model: id}.String()]
+			k, ok := byKey[modelKey{Provider: p.ID, Model: id}.String()]
+			if !ok {
+				continue // unconfigured provider: not a known model
+			}
 			if !seen[k.key.String()] {
 				seen[k.key.String()] = true
 				out = append(out, k)

@@ -130,6 +130,10 @@ attempts, ignoring any Retry-After the provider sent.
 
 ## Providers and models
 
+On a clean install no provider is configured and no model is
+selected (the footer reads "No model"); run `/login` first.
+An unconfigured module catalog is never the silent default.
+
 Custom providers (OpenAI-compatible base URL + API key) via
 `/models` → connect, or `/login` (Custom / Modules only — the dead
 provider rows were removed). A saved custom provider deletes from

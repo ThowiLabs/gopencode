@@ -372,8 +372,28 @@ func (m *Model) findCustomProvider(id string) *customProvider {
 // prints it to stderr.
 func (m Model) ProvidersLoadError() error { return m.providersErr }
 
-// hasCustomProviders reports whether any custom provider is saved.
-func (m *Model) hasCustomProviders() bool { return len(m.providers) > 0 }
+// providerConfigured reports whether a provider entry can
+// actually be called: a saved custom provider always counts
+// (the user added it in /login, key or not — a local endpoint
+// needs none), a module provider only with a key (env var or
+// pasted/browser key loaded into APIKey). An unconfigured
+// module catalog (CommandCode with no key) is not a default:
+// a clean install has no selected model and /models asks for
+// /login instead of listing its models.
+func providerConfigured(p customProvider) bool {
+	return p.ModuleID == "" || p.APIKey != ""
+}
+
+// hasConfiguredProviders reports whether any provider is
+// configured (see providerConfigured).
+func (m *Model) hasConfiguredProviders() bool {
+	for _, p := range m.providers {
+		if providerConfigured(p) {
+			return true
+		}
+	}
+	return false
+}
 
 // hasDeletableProviders reports whether any saved provider can be
 // deleted: a plain custom provider, not a module provider (the
@@ -426,12 +446,13 @@ func (m *Model) deleteCustomProvider(id string) bool {
 	}
 	m.providers = append(m.providers[:idx], m.providers[idx+1:]...)
 	saveCustomProviders(m.providers)
-	// Fallback: the first model of the remaining providers, in
-	// list order ("provider/model"), or "" when none is left.
+	// Fallback: the first model of the remaining configured
+	// providers, in list order ("provider/model"), or "" when
+	// none is left — never an unconfigured module catalog.
 	fallback := ""
 	var fallbackKey *modelKey
 	for _, p := range m.providers {
-		if len(p.Models) > 0 {
+		if providerConfigured(p) && len(p.Models) > 0 {
 			fallback = p.ID + "/" + p.Models[0]
 			fallbackKey = &modelKey{Provider: p.ID, Model: p.Models[0]}
 			break

@@ -30,10 +30,11 @@ type inboxItem struct {
 // is persisted, and a queued message that never gets a turn is
 // simply gone when the app closes (like ocd's in-memory inbox).
 
-// stage1EchoReply is the stage-1 answer for a message whose
-// session model has no provider to call (submit() in model.go
-// uses the same text for a first message).
-const stage1EchoReply = "Stage 1 skeleton: no model is called. This message is only echoed into the conversation as a sample."
+// noProviderReply is the answer for a message whose session
+// model has no provider to call — a clean install before
+// /login (submit() in model.go uses the same text for a first
+// message).
+const noProviderReply = "No provider is configured. Connect a provider first with /login, then send your message again."
 
 // enqueueInbox queues a message sent while a turn runs in the
 // session. The caller clears the composer; the message is
@@ -57,7 +58,7 @@ func (m *Model) discardInbox(s *Session) {
 // the queue is empty or the session is already running.
 //
 // With no provider for the session's model the turn is answered
-// by the stage-1 echo synchronously (like submit does), so the
+// by the no-provider reply synchronously (like submit does), so the
 // next queued message is delivered right away in the same call.
 func (m *Model) deliverInbox(s *Session) tea.Cmd {
 	for len(s.inbox) > 0 {
@@ -70,7 +71,7 @@ func (m *Model) deliverInbox(s *Session) tea.Cmd {
 		if cmd := m.startAgentLoopFor(s, m.permMode); cmd != nil {
 			return cmd
 		}
-		m.appendToSession(s, Message{Role: "assistant", Body: stage1EchoReply})
+		m.appendToSession(s, Message{Role: "assistant", Body: noProviderReply})
 		m.appendToSession(s, Message{Role: "footer", Body: m.modelNameFor(s)})
 		m.persistSession(s)
 	}

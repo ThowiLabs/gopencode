@@ -23,12 +23,15 @@ func render120x32(t *testing.T, m Model) string {
 }
 
 func TestHomeScreen(t *testing.T) {
-	// A fresh install has the compiled-in CommandCode provider,
-	// so the footer shows its default model instead of a fake
-	// model (or "No model", which only appears when the module
-	// is disabled).
+	// A fresh install has no provider configured (the compiled-in
+	// CommandCode catalog has no key), so no model is selected
+	// and the footer reads "No model" until /login.
 	isolateConfigDir(t)
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	m := New("/tmp/gopencode-work")
+	if m.cur().model != "" {
+		t.Errorf("clean-install startup model = %q, want none", m.cur().model)
+	}
 	view := render120x32(t, m)
 	lines := strings.Split(view, "\n")
 	if len(lines) != 32 {
@@ -37,8 +40,7 @@ func TestHomeScreen(t *testing.T) {
 	for _, want := range []string{
 		"Ask anything…",
 		"Build",
-		"reflection/beam-contributor:free (go)",
-		"Command Code",
+		"No model",
 		"shift+tab",
 		"ctrl+p",
 		"dev",
@@ -49,6 +51,9 @@ func TestHomeScreen(t *testing.T) {
 	}
 	if strings.Contains(view, "New session") {
 		t.Error("home view must not show a tab strip")
+	}
+	if strings.Contains(view, "beam-contributor") || strings.Contains(view, "Command Code") {
+		t.Error("clean-install home view must not preselect a CommandCode model")
 	}
 }
 
@@ -183,6 +188,7 @@ func viewHas(t *testing.T, view string, wants ...string) {
 
 func TestSlashPopup(t *testing.T) {
 	isolateConfigDir(t)
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	m := New("/tmp/gopencode-work")
 	m = typeText(t, m, "/")
 	view := render120x32(t, m)
@@ -216,12 +222,11 @@ func TestSlashPopup(t *testing.T) {
 		t.Errorf("slashCommands has %d entries, want 50", got)
 	}
 	// Enter accepts the highlighted command: the models dialog opens.
-	// With no custom provider configured it lists the compiled-in
-	// CommandCode models: no fake models, only the option to
-	// connect a provider.
+	// With no provider configured it is empty and asks for
+	// /login: no CommandCode catalog, no fake models.
 	m = press(t, m, tea.KeyEnter)
 	view = render120x32(t, m)
-	viewHas(t, view, "Search models", "Command Code", "reflection/beam-contributor:free (go)", "connect integration")
+	viewHas(t, view, "Search models", "No models available", "/login", "connect integration")
 	for _, fake := range []string{"Big Pickle", "Free models", "Seaglass", "Tidepool", "OpenCode"} {
 		if strings.Contains(view, fake) {
 			t.Errorf("models dialog must not show fake model %q", fake)
@@ -265,14 +270,28 @@ func TestAgentsDialog(t *testing.T) {
 
 func TestModelsDialog(t *testing.T) {
 	isolateConfigDir(t)
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	m := New("/tmp/gopencode-work")
 	m = typeText(t, m, "/models")
 	m = press(t, m, tea.KeyEnter)
 	view := render120x32(t, m)
-	// No custom provider configured: the list shows the
-	// compiled-in CommandCode models — no fake models — and the
-	// option to connect a provider.
+	// Clean install, no provider configured: the list is empty
+	// and asks for /login — the compiled-in CommandCode catalog
+	// is not shown without a key.
+	viewHas(t, view, "Search models", "No models available", "/login", "connect integration")
+	if strings.Contains(stripANSI(view), "beam-contributor") {
+		t.Error("clean-install models dialog must not list CommandCode models")
+	}
+	// With a CommandCode key configured, its catalog lists as
+	// before, Beam first.
+	m.closeDialog()
+	t.Setenv("COMMANDCODE_API_KEY", "user_test-key")
+	m2 := New("/tmp/gopencode-work")
+	m2 = typeText(t, m2, "/models")
+	m2 = press(t, m2, tea.KeyEnter)
+	view = render120x32(t, m2)
 	viewHas(t, view, "Search models", "Command Code", "reflection/beam-contributor:free (go)", "connect integration")
+	m = m2
 	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K"} {
 		if strings.Contains(stripANSI(view), fake) {
 			t.Errorf("models dialog must not show %q", fake)

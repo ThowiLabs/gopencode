@@ -32,10 +32,11 @@ const (
 	// DefaultModelID is the default model: Beam 1.0 Contributor
 	// free, the first entry of the embedded catalog — the best
 	// free model on the Go plan (1M context, reasoning for
-	// code/agentic work), so a fresh install with no saved
-	// selection starts on it. It replaces Laguna S 2.1 free,
-	// whose free tier ended 2026-11-04 ("No longer served /
-	// free tier has ended").
+	// code/agentic work), so a configured CommandCode with no
+	// saved selection starts on it. A clean install with no key
+	// selects nothing and asks for /login instead. It replaces
+	// Laguna S 2.1 free, whose free tier ended 2026-11-04 ("No
+	// longer served / free tier has ended").
 	DefaultModelID = "reflection/beam-contributor:free"
 )
 

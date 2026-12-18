@@ -44,7 +44,7 @@ func (m *Model) openDialog(kind dialogKind) {
 	// never match, so when the current model is sectioned the
 	// selection stays on the first row and no ▪ is shown.
 	if rows := m.dialogRows(); len(rows) > 0 {
-		if kind == dialogModels && m.hasCustomProviders() {
+		if kind == dialogModels && m.hasConfiguredProviders() {
 			cur := m.currentModelKey()
 			for i, r := range rows {
 				if !strings.HasPrefix(r.action, "model:") {
@@ -130,7 +130,7 @@ func (m *Model) currentDialog() *listDialog {
 			trailingBlank: true,
 		}
 	case dialogModels:
-		if m.hasCustomProviders() {
+		if m.hasConfiguredProviders() {
 			// ocd's connected picker (commands.rs
 			// model_dialog_nd): title "Search models" (the
 			// search input: muted placeholder, the typed filter
@@ -175,7 +175,7 @@ func (m *Model) currentDialog() *listDialog {
 			list:           flattenList(def),
 			maxVisible:     10,
 		}
-		d.empty = "No models available — connect a provider to add models"
+		d.empty = "No models available — connect a provider with /login"
 		return d
 	case dialogModules:
 		// /modules (modules.go): the compiled-in modules, one

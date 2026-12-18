@@ -587,8 +587,9 @@ func New(cwd string) Model {
 	// Drop saved favorites, recents and selection for providers
 	// that no longer exist (the fake "Free" models used provider
 	// "OpenCode") and restore the last selected model, falling
-	// back to the first available model, or none when no provider
-	// is configured.
+	// back to the first configured provider's first model, or
+	// none when no provider is configured (clean install: no
+	// model, /login first).
 	if m.prefs.pruneUnknownProviders(m.providers) {
 		m.prefs.save()
 	}
@@ -601,10 +602,12 @@ func New(cwd string) Model {
 }
 
 // resolveStartupModel is the initial session's model: the last
-// selected model (model.json "selected") when it still exists among
-// the configured providers, else the first model of the first
-// provider (providers are sorted by name), else "" — no model —
-// when no provider is configured.
+// selected model (model.json "selected") when it still exists,
+// else the first model of the first
+// configured provider (providers are sorted by name), else "" —
+// no model — when no provider is configured. An unconfigured
+// module catalog (CommandCode with no key) is never the silent
+// default on a clean install.
 func (m *Model) resolveStartupModel() string {
 	if m.prefs.Selected != nil {
 		if _, ok := m.lookupKnownModel(*m.prefs.Selected); ok {
@@ -612,7 +615,7 @@ func (m *Model) resolveStartupModel() string {
 		}
 	}
 	for _, p := range m.providers {
-		if len(p.Models) > 0 {
+		if providerConfigured(p) && len(p.Models) > 0 {
 			return p.ID + "/" + p.Models[0]
 		}
 	}
@@ -2347,13 +2350,13 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 	// custom provider, the message starts a real agent turn
 	// against it (streaming reply, tool loop, busy spinner). With
 	// no provider — no model selected, or a model with no endpoint
-	// to call — the stage-1 echo stays.
+	// to call — the no-provider reply asks for /login.
 	if cmd := m.startAgentLoop(); cmd != nil {
 		return m, cmd
 	}
-	m.append(Message{Role: "assistant", Body: stage1EchoReply})
+	m.append(Message{Role: "assistant", Body: noProviderReply})
 	m.append(Message{Role: "footer", Body: m.modelName()})
-	// The echo path has no turn end to save it, so the reply
+	// The reply path has no turn end to save it, so the reply
 	// is saved here (SaveSessions used to be its only save).
 	m.persistSession(m.cur())
 	return m, nil

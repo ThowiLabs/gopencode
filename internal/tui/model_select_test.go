@@ -25,24 +25,25 @@ func tenModelProvider() customProvider {
 }
 
 func TestModelsListHasNoFakeModels(t *testing.T) {
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	m := tempConfigModel(t)
 	m = openModelsDialog(t, m)
 	view := stripANSI(render120x32(t, m))
-	// With no custom provider the list shows only the compiled-in
-	// CommandCode models — no fake models, no "Free" section.
-	// The Go-plan free models carry the " (go)" tag on the row.
-	for _, want := range []string{"Search models", "Command Code", "reflection/beam-contributor:free (go)", "recursive/flint-v1.1:free (go)", "stealth/glyph-cluster:free (go)", "connect integration"} {
+	// With no provider configured the list is empty and asks
+	// for /login — no fake models, no "Free" section, and not
+	// the unconfigured CommandCode catalog either.
+	for _, want := range []string{"Search models", "No models available", "/login", "connect integration"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("models view missing %q", want)
 		}
 	}
-	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K"} {
+	for _, fake := range []string{"Big Pickle", "Free", "Seaglass", "Tidepool", "OpenCode", "Text · 200K", "beam-contributor"} {
 		if strings.Contains(view, fake) {
 			t.Errorf("models view must not show %q", fake)
 		}
 	}
-	if rows := m.dialogRows(); len(rows) != 70 {
-		t.Errorf("dialogRows = %d, want 70 (the CommandCode catalog)", len(rows))
+	if rows := m.dialogRows(); len(rows) != 0 {
+		t.Errorf("dialogRows = %d, want 0 (nothing configured)", len(rows))
 	}
 	// With a real provider, the list shows only its models.
 	m.closeDialog()
@@ -170,15 +171,17 @@ func TestSelectedModelFallbackWhenGone(t *testing.T) {
 	if m2.cur().model != "acme/acme-1" {
 		t.Errorf("restarted model = %q, want acme/acme-1 (fallback)", m2.cur().model)
 	}
-	// With no custom provider at all, the startup model is the
-	// compiled-in module's default — and no crash.
+	// With no provider configured at all (clean install), the
+	// startup model is none — the unconfigured CommandCode
+	// catalog is not a silent default — and no crash.
+	t.Setenv("COMMANDCODE_API_KEY", "")
 	writeModelJSON(t, dir, `{"selected": {"providerID": "gone", "modelID": "model-x"}}`)
 	if err := os.Remove(filepath.Join(dir, ".gopencode", "providers.json")); err != nil {
 		t.Fatal(err)
 	}
 	m3 := size120x32(t, New(t.TempDir()))
-	if m3.cur().model != "commandcode/reflection/beam-contributor:free" {
-		t.Errorf("restarted model = %q, want the CommandCode default", m3.cur().model)
+	if m3.cur().model != "" {
+		t.Errorf("restarted model = %q, want none (nothing configured)", m3.cur().model)
 	}
 	// With the module disabled too there is no model at all —
 	// and no crash: the footer reads "No model".

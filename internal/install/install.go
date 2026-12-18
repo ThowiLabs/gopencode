@@ -8,6 +8,10 @@
 //   - Linux/macOS: ~/.local/bin/gopencode. The installer never
 //     edits a shell profile silently: when ~/.local/bin is not
 //     on PATH it prints the exact line to add instead.
+//   - Termux (Android): $PREFIX/bin/gopencode when PREFIX is set
+//     and $PREFIX/bin exists — already on PATH there, unlike
+//     ~/.local/bin. Without a usable PREFIX it falls back to
+//     the Linux location above.
 //
 // The app data dir is the canonical config dir, ~/.gopencode
 // (see internal/tui/configdir.go) — the same dir the TUI uses.
@@ -49,20 +53,39 @@ func binaryNameFor(goos string) string {
 }
 
 // installDirFor is the install directory for a GOOS value:
-// %LOCALAPPDATA%\Programs\gopencode on Windows,
-// ~/.local/bin on anything else. Pure, so the per-OS
-// resolution is unit-testable on any platform.
-func installDirFor(goos, home, localAppData string) string {
+// %LOCALAPPDATA%\Programs\gopencode on Windows, $PREFIX/bin
+// on Termux (prefix set), ~/.local/bin on anything else.
+// Pure, so the per-OS resolution is unit-testable on any
+// platform.
+func installDirFor(goos, home, localAppData, prefix string) string {
 	if goos == "windows" {
 		return filepath.Join(localAppData, "Programs", "gopencode")
 	}
+	if prefix != "" {
+		return filepath.Join(prefix, "bin")
+	}
 	return filepath.Join(home, ".local", "bin")
+}
+
+// termuxPrefix is $PREFIX when it names a usable Termux
+// prefix (set, with an existing bin dir), "" otherwise — a
+// stray PREFIX without a bin dir falls back to ~/.local/bin
+// instead of installing somewhere unexpected.
+func termuxPrefix() string {
+	prefix := os.Getenv("PREFIX")
+	if prefix == "" {
+		return ""
+	}
+	if info, err := os.Stat(filepath.Join(prefix, "bin")); err != nil || !info.IsDir() {
+		return ""
+	}
+	return prefix
 }
 
 // InstallDir is the directory the binary is installed into on
 // this OS.
 func InstallDir() string {
-	return installDirFor(runtime.GOOS, homeDir(), localAppDataDir())
+	return installDirFor(runtime.GOOS, homeDir(), localAppDataDir(), termuxPrefix())
 }
 
 // BinaryPath is the full path of the installed binary.

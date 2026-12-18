@@ -155,7 +155,8 @@ gopencode --purge-data     # delete only the app data dir, then exit
 Ubicaciones de instalación (sin admin): Windows
 `%LOCALAPPDATA%\Programs\gopencode\gopencode.exe`, añadido al
 Path del usuario (registro `HKCU\Environment`); Linux/macOS
-`~/.local/bin/gopencode`. En Unix el instalador nunca edita un
+`~/.local/bin/gopencode`; Termux `$PREFIX/bin/gopencode`
+(ya está en PATH ahí). En Unix el instalador nunca edita un
 perfil de shell: cuando `~/.local/bin` no está en PATH imprime la
 línea exacta que hay que añadir.
 

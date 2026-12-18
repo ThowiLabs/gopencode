@@ -65,6 +65,13 @@ func ensureOnPath(out io.Writer) error {
 		fmt.Fprintf(out, "%s is already on PATH.\n", dir)
 		return nil
 	}
+	if prefix := os.Getenv("PREFIX"); prefix != "" && dir == filepath.Join(prefix, "bin") {
+		// Termux: $PREFIX/bin is on PATH in a normal Termux
+		// shell; this shell just lacks it. The ~/.local/bin
+		// line below would be the wrong instruction here.
+		fmt.Fprintf(out, "%s is not on PATH. Add this line to your shell profile:\n  export PATH=\"%s:$PATH\"\nThen restart your shell.\n", dir, dir)
+		return nil
+	}
 	profile, line := unixProfileFor(homeDir(), os.Getenv("SHELL"))
 	fmt.Fprintf(out, "%s is not on PATH. Add this line to %s:\n  %s\nThen restart your shell (or run: source %s).\n", dir, profile, line, profile)
 	return nil
@@ -76,6 +83,9 @@ func ensureOnPath(out io.Writer) error {
 // remove; the profiles are only edited when they hold the exact
 // line, and the edit is reported.
 func removeFromPath(out io.Writer) error {
+	if prefix := os.Getenv("PREFIX"); prefix != "" && InstallDir() == filepath.Join(prefix, "bin") {
+		return nil // Termux: no PATH line was ever printed or added.
+	}
 	home := homeDir()
 	removed := []string{}
 	for _, profile := range unixProfileFiles(home) {

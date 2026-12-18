@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,7 @@ func withTempHome(t *testing.T, f func(home string)) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("PREFIX", "")
 	f(home)
 }
 
@@ -30,15 +32,18 @@ func TestBinaryNameFor(t *testing.T) {
 }
 
 func TestInstallDirFor(t *testing.T) {
-	if got := installDirFor("linux", "/home/cuatro", ""); got != "/home/cuatro/.local/bin" {
+	if got := installDirFor("linux", "/home/cuatro", "", ""); got != "/home/cuatro/.local/bin" {
 		t.Errorf("linux install dir = %q", got)
 	}
-	if got := installDirFor("darwin", "/Users/cuatro", ""); got != "/Users/cuatro/.local/bin" {
+	if got := installDirFor("darwin", "/Users/cuatro", "", ""); got != "/Users/cuatro/.local/bin" {
 		t.Errorf("darwin install dir = %q", got)
 	}
+	if got := installDirFor("android", "/data/data/com.termux/files/home", "", "/data/data/com.termux/files/usr"); got != "/data/data/com.termux/files/usr/bin" {
+		t.Errorf("termux install dir = %q", got)
+	}
 	wantWin := filepath.Join(`C:\Users\cuatro\AppData\Local`, "Programs", "gopencode")
-	if got := installDirFor("windows", "", `C:\Users\cuatro\AppData\Local`); got != wantWin {
-		t.Errorf("windows install dir = %q, want %q", got, wantWin)
+	if got := installDirFor("windows", "", `C:\Users\cuatro\AppData\Local`, `C:\msys64\usr`); got != wantWin {
+		t.Errorf("windows install dir = %q, want %q (PREFIX must be ignored)", got, wantWin)
 	}
 }
 
@@ -237,6 +242,59 @@ func TestRemoveRemovesPrintedPathLine(t *testing.T) {
 		}
 		if !strings.Contains(string(data), "export EDITOR=vim") {
 			t.Errorf(".bashrc lost other lines:\n%s", data)
+		}
+	})
+}
+
+// TestInstallRemoveTermuxPrefix: with PREFIX set and $PREFIX/bin
+// present (Termux), Install lands in $PREFIX/bin — already on
+// PATH there, so no PATH line is printed — and Remove takes it
+// back out of the same place. A PREFIX without a bin dir falls
+// back to ~/.local/bin.
+func TestInstallRemoveTermuxPrefix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PREFIX install rule is unix-only")
+	}
+	withTempHome(t, func(home string) {
+		prefix := t.TempDir()
+		binDir := filepath.Join(prefix, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PREFIX", prefix)
+		t.Setenv("PATH", binDir+":/usr/bin:/bin")
+
+		if got, want := BinaryPath(), filepath.Join(binDir, "gopencode"); got != want {
+			t.Fatalf("BinaryPath = %q, want %q", got, want)
+		}
+		var out strings.Builder
+		if err := Install(strings.NewReader(""), &out); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		if !strings.Contains(out.String(), "already on PATH") {
+			t.Errorf("Install did not report $PREFIX/bin on PATH:\n%s", out.String())
+		}
+		if strings.Contains(out.String(), ".local/bin") {
+			t.Errorf("Install printed the ~/.local/bin PATH line on Termux:\n%s", out.String())
+		}
+		if _, err := os.Stat(filepath.Join(binDir, "gopencode")); err != nil {
+			t.Fatalf("installed binary missing in $PREFIX/bin: %v", err)
+		}
+		out.Reset()
+		if err := Remove(strings.NewReader("n\n"), &out, false); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(binDir, "gopencode")); !os.IsNotExist(err) {
+			t.Errorf("Remove left the binary in $PREFIX/bin")
+		}
+		if strings.Contains(out.String(), "PATH line") {
+			t.Errorf("Remove printed PATH-line noise on Termux:\n%s", out.String())
+		}
+
+		// PREFIX without a bin dir: fall back to ~/.local/bin.
+		t.Setenv("PREFIX", t.TempDir())
+		if got, want := BinaryPath(), filepath.Join(home, ".local", "bin", "gopencode"); got != want {
+			t.Errorf("fallback BinaryPath = %q, want %q", got, want)
 		}
 	})
 }

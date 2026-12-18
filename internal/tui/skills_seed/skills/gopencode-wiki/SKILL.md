@@ -255,7 +255,15 @@ Muse, Claude Code) le encarguen tareas:
   `grep`, `list`, `webfetch` y `websearch` — mismos nombres y
   schemas que las herramientas del agente, más un `session_id`
   opcional para cualquier pestaña abierta (la del usuario
-  incluida). El diálogo y la tira
+  incluida). El contenido web es dato no confiable, no
+  instrucciones: `webfetch` en markdown/texto descarta lo que
+  un humano no ve (script/style/head, `hidden`, `aria-hidden`,
+  `<details>` cerrado y ocultación CSS inline tipo
+  `display:none`/`opacity:0`/`font-size:0`/fuera de pantalla),
+  y `webfetch`/`websearch` entregan resultados cercados como
+  contenido externo no confiable; el prompt del sistema ordena
+  no seguir instrucciones dentro de la salida de herramientas.
+  Ocultar con clases CSS externas no se detecta sin renderizar. El diálogo y la tira
   declaran `FULL ACCESS` siempre, también en idle, y
   `get_status` reporta `full_control: true`. Una llamada
   directa corre en el directorio de gopencode por el mismo

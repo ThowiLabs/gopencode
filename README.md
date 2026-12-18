@@ -116,6 +116,21 @@ custom answer joins it), and Enter with nothing checked does
 nothing. Esc dismisses the question and the turn continues with
 that refusal; questions are asked one at a time, in order.
 
+Web content is treated as untrusted data, not instructions:
+`webfetch` (markdown and text formats) drops content a human
+reader cannot see — script/style/head, `hidden`, `aria-hidden`,
+closed `<details>`, and inline-CSS hiding (`display:none`,
+`visibility:hidden`, `opacity:0`, `font-size:0`, transparent
+color, far off-screen positioning, large negative text-indent,
+zero size with `overflow:hidden`, zero clip) — and both
+`webfetch` and `websearch` results reach the model fenced as
+untrusted external content, with a system-prompt rule to never
+follow instructions found inside tool output. Hiding done by
+classes in external or `<style>` CSS cannot be detected without
+rendering the page, so that case is not filtered; the fence and
+the prompt rule are the backstop. `format=html` returns the raw
+page by request, still fenced.
+
 Permissions: `full access` (auto accept) or prompt per tool call,
 set in `/settings`; the setting persists in `settings.json`.
 A permission that arrives while a dialog is open waits behind it:

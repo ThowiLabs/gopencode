@@ -106,8 +106,10 @@ var skillsSeedFS embed.FS
 // re-linking (no 404 death after a restart or tunnel drop;
 // the credential is still the gate) — same caveat. Version 25
 // teaches it temporary client sessions (separate from human
-// sessions, cap 10) — same caveat.
-const skillsSeedVersion = 25
+// sessions, cap 10) — same caveat. Version 26 teaches it
+// web-content hardening (hidden-content filter, untrusted
+// fence) — same caveat.
+const skillsSeedVersion = 26
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

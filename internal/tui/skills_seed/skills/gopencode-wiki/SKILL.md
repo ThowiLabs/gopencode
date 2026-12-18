@@ -204,6 +204,11 @@ Muse, Claude Code) le encarguen tareas:
   la IP 5 minutos (429 + `Retry-After`).
 - Varios clientes pueden estar conectados a la vez; cada uno
   tiene sus propias pestañas en la TUI y solo ve sus tareas.
+  Un `Mcp-Session-Id` que el servidor ya no conoce (reinicio,
+  reconexión del túnel) se re-vincula a la identidad que
+  resuelve la credencial presentada en vez de responder 404:
+  los clientes web no siempre re-inicializan y la conversación
+  moría; con credencial mala sigue siendo 401.
   Las tareas se ejecutan de una en una, en orden FIFO, como
   turnos normales en el directorio de trabajo de gopencode y
   con full access: ningún aviso de permiso aparece nunca para

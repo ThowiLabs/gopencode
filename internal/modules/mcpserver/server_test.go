@@ -748,11 +748,13 @@ func TestMCPServerAuthAndHandshake(t *testing.T) {
 	if info := result["serverInfo"].(map[string]any); info["name"] != "gopencode" {
 		t.Fatalf("serverInfo = %v", info)
 	}
-	// Unknown session id: 404 so the client re-initializes.
+	// Unknown session id with a valid credential: re-linked,
+	// not 404 (web clients do not reliably re-initialize; see
+	// session_relink_test.go).
 	cl.sessionID = "deadbeef"
 	resp, _ = cl.post(`{"jsonrpc":"2.0","id":9,"method":"ping"}`, true, nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown session: HTTP %d, want 404", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unknown session: HTTP %d, want 200 re-linked", resp.StatusCode)
 	}
 
 	// Query token works too (the ?token= URL form).

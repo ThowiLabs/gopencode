@@ -267,7 +267,11 @@ time, connecting or listing tools alone opens no tab, and after a relaunch
 the reconnecting client rebinds its restored tabs by their persisted origin.
 Two simultaneous connections with the same name and credential share one
 client's tabs until OAuth gives each its own subject; different names
-(ChatGPT, Claude, ...) stay separate. A created client is a
+(ChatGPT, Claude, ...) stay separate. A transport session id the server
+no longer knows (restart, tunnel reconnect) is re-linked to the identity
+the presented credential resolves to instead of answered 404 — web
+clients do not reliably re-initialize, and the conversation would die;
+the credential is still the only gate, so a bad one is 401 as before. A created client is a
 registry entry made ahead of time under a chosen name with
 its own generated PIN: the PIN authenticates as that entry
 directly, so the created name is the display name everywhere

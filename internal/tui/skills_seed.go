@@ -102,8 +102,10 @@ var skillsSeedFS embed.FS
 // caveat. Version 23 teaches it that full access covers every
 // session (no own-tab restriction: a client may act in the
 // user's own window; yours is information, not a boundary) —
-// same caveat.
-const skillsSeedVersion = 23
+// same caveat. Version 24 teaches it unknown-session-id
+// re-linking (no 404 death after a restart or tunnel drop;
+// the credential is still the gate) — same caveat.
+const skillsSeedVersion = 24
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

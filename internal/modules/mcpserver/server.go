@@ -1012,33 +1012,44 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 }
 
 // resolveClient finds the calling client: by Mcp-Session-Id when
-// sent (unknown id -> 404, so the client re-initializes; a
-// session issued to a different credential — a created
-// client's session presented with the global token or another
-// PIN, or the reverse — is the same unknown), else an
-// implicit identity for session-less callers: a created
-// client's PIN resolves to its registry entry directly, and a
-// global-token caller gets the User-Agent identity (the full
-// User-Agent, bounded, not the truncated display name, so
-// agents sharing a long prefix stay distinct) — stable across
-// calls like an initialized client's, and just as tab-less
-// until an action needs one.
+// sent, else an implicit identity for session-less callers: a
+// created client's PIN resolves to its registry entry
+// directly, and a global-token caller gets the User-Agent
+// identity (the full User-Agent, bounded, not the truncated
+// display name, so agents sharing a long prefix stay
+// distinct) — stable across calls like an initialized
+// client's, and just as tab-less until an action needs one.
+//
+// An Mcp-Session-Id this server does not know — issued before
+// a restart, a tunnel reconnect or an idle cleanup — is
+// re-linked instead of rejected: Streamable HTTP prescribes
+// 404 so the client re-initializes, but web clients do not
+// reliably do that and the conversation dies. Auth has
+// already passed when this runs, so the identity comes from
+// the credential on this very request (relinkClient), never
+// from the presented id, and the id is bound to that identity
+// so later calls keep working with tab, name and tasks
+// intact. The one 404 left: a session this server knows but
+// issued to a different credential — a created client's
+// session presented with the global token or another PIN, or
+// the reverse — is never re-bound under the caller.
 func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, auth authResult) (*client, bool) {
 	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
 		s.mu.Lock()
-		cl, ok := s.clients[sid]
-		if ok && !authOwnsClient(auth, cl) {
-			ok = false
-		}
-		if ok {
+		cl, known := s.clients[sid]
+		owned := known && authOwnsClient(auth, cl)
+		if owned {
 			cl.lastSeen = time.Now()
 		}
 		s.mu.Unlock()
-		if !ok {
+		if owned {
+			return cl, true
+		}
+		if known {
 			http.Error(w, "unknown session; re-initialize", http.StatusNotFound)
 			return nil, false
 		}
-		return cl, true
+		return s.relinkClient(r, auth, sid), true
 	}
 	name := sanitizeClientName(r.UserAgent())
 	if name == "" {
@@ -1104,6 +1115,112 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, auth auth
 	}
 	s.addClient(cl)
 	return cl, true
+}
+
+// relinkClient binds an unknown Mcp-Session-Id to the identity
+// the request's credential resolves to and returns that
+// client. A created client's PIN is its registry entry. The
+// global token resolves to the linked agent whose identity
+// this credential keys — the registry entry a previous
+// initialize created, matched by recomputing its stable id
+// from the reported name and this credential — so the client
+// keeps its name, tab and tasks across a restart; with
+// several linked agents on the one token, a User-Agent naming
+// one wins, else the most recently seen. No registry match
+// (never initialized) falls back to the session-less
+// User-Agent identity. The presented session id contributes
+// nothing to the identity: it is only the transport key the
+// client will keep presenting.
+func (s *server) relinkClient(r *http.Request, auth authResult, sid string) *client {
+	uaName := sanitizeClientName(r.UserAgent())
+	if uaName == "" {
+		uaName = "MCP client"
+	}
+	info := module.ClientInfo{Name: uaName, ReportedName: uaName, AuthMethod: auth.method, Kind: "mcp"}
+	if auth.created != nil {
+		info.ID = auth.created.ID
+		info.OriginID = auth.created.ID
+		info.Name = auth.created.displayName()
+		if auth.created.ReportedName != "" {
+			info.ReportedName = auth.created.ReportedName
+		}
+		info.Version = auth.created.Version
+	} else if rec, found := s.linkedAgentForCredential(auth.credential, r.UserAgent()); found {
+		info.ID = rec.ID
+		info.Name = rec.displayName()
+		info.ReportedName = rec.ReportedName
+		info.Version = rec.Version
+	} else {
+		identityName := strings.Join(strings.Fields(strings.ToLower(r.UserAgent())), " ")
+		if runes := []rune(identityName); len(runes) > 256 {
+			identityName = string(runes[:256])
+		}
+		if identityName == "" {
+			identityName = "mcp client"
+		}
+		info.ID = s.store.CanonicalClientID(stableClientID(identityName, auth.credential))
+		if rec, found := s.store.Agent(info.ID); found {
+			info.Name = rec.displayName()
+			info.ReportedName = rec.ReportedName
+		}
+	}
+	// A live connection of the same identity (another transport
+	// id, or the implicit one) carries the freshest display
+	// info; the re-linked entry shares it.
+	s.mu.Lock()
+	for _, other := range s.clients {
+		if other.info.ID == info.ID {
+			info = other.info
+			info.AuthMethod = auth.method
+			break
+		}
+	}
+	s.mu.Unlock()
+	cl := &client{
+		info:        info,
+		transportID: sid,
+		protocol:    mcpproto.NegotiateVersion(""),
+		connected:   time.Now(),
+		lastSeen:    time.Now(),
+	}
+	s.addClient(cl)
+	s.touch(module.ActivityClient)
+	return cl
+}
+
+// linkedAgentForCredential finds the linked (non-created)
+// registry entry whose stable identity this credential keys:
+// the entry a previous initialize with the global token
+// created. Several agents can share the one token under
+// different reported names; a User-Agent naming one of them
+// wins, else the most recently seen is the best guess — the
+// credential already grants full access either way, so this
+// only decides which of the user's own agents the re-linked
+// session continues as.
+func (s *server) linkedAgentForCredential(credential, userAgent string) (agentRecord, bool) {
+	ua := normalizeClientName(userAgent)
+	var best *agentRecord
+	for _, rec := range s.store.Agents() {
+		if rec.created() {
+			continue
+		}
+		candidate := s.store.CanonicalClientID(stableClientID(normalizeClientName(rec.ReportedName), credential))
+		if candidate != rec.ID {
+			continue
+		}
+		if ua != "" && normalizeClientName(rec.ReportedName) != "" &&
+			strings.Contains(ua, normalizeClientName(rec.ReportedName)) {
+			return rec, true
+		}
+		if best == nil || rec.LastSeen.After(best.LastSeen) {
+			found := rec
+			best = &found
+		}
+	}
+	if best == nil {
+		return agentRecord{}, false
+	}
+	return *best, true
 }
 
 // authOwnsClient reports whether the credential behind auth

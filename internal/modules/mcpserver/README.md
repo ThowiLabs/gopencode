@@ -177,6 +177,21 @@ ownership, tab ownership), so the same client reconnecting
 with the new URL is the same agent — custom name, tabs and
 tasks intact. Created clients never move.
 
+An `Mcp-Session-Id` the server no longer knows — issued
+before a restart, a tunnel reconnect or an idle cleanup — is
+deliberately re-linked instead of rejected. Streamable HTTP
+prescribes `404` there so the client re-initializes, but web
+clients do not reliably do that and the conversation dies
+("Session terminated") even though the credential is still
+valid. So, after auth passes, the unknown id is bound to the
+identity the credential on that very request resolves to —
+the created client for a PIN, the linked agent for the
+global token — and the call runs normally, keeping tab, name
+and tasks. The session id is never a credential: a bad
+credential is `401` exactly as before, and a session the
+server knows but issued to a different credential is never
+re-bound under the caller (that one stays `404`).
+
 Auth is the persistent static token or a created client's
 own PIN, as `Authorization: Bearer <credential>` or
 `?token=<credential>` (`auth_method` reads `token-header`/

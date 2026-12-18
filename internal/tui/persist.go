@@ -527,7 +527,7 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 		Model:       s.model,
 		Mode:        s.mode,
 		Directory:   s.dir,
-		Origin:      store.Origin{Kind: s.OriginKind, Client: s.OriginClient, Reported: s.OriginReported},
+		Origin:      store.Origin{Kind: s.OriginKind, Client: s.OriginClient, Reported: s.OriginReported, ID: s.OriginID},
 		Created:     s.created,
 		Updated:     time.Now(),
 	}
@@ -607,6 +607,7 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 		OriginClient:   row.Origin.Client,
 		OriginReported: row.Origin.Reported,
 		OriginKind:     row.Origin.Kind,
+		OriginID:       row.Origin.ID,
 		unseenActivity: row.Origin.Client != "",
 	}
 	for _, mr := range msgs {

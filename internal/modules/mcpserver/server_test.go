@@ -1001,12 +1001,24 @@ func TestMCPServerConfigAndStore(t *testing.T) {
 	if !strings.Contains(string(data), "futureOAuth") {
 		t.Fatal("unknown secrets keys were dropped")
 	}
-	if !store.Check(token) || store.Check("nope") || store.Check("") {
-		t.Fatal("Check misbehaves")
+	if _, isPIN, ok := store.Authenticate(token); !ok || isPIN {
+		t.Fatal("Authenticate rejected the global token")
+	}
+	if _, _, ok := store.Authenticate("nope"); ok {
+		t.Fatal("Authenticate accepted a wrong token")
+	}
+	if _, _, ok := store.Authenticate(""); ok {
+		t.Fatal("Authenticate accepted an empty token")
 	}
 	rotated, err := store.Rotate()
-	if err != nil || rotated == token || store.Check(token) || !store.Check(rotated) {
+	if err != nil || rotated == token {
 		t.Fatalf("rotate: %v", err)
+	}
+	if _, _, ok := store.Authenticate(token); ok {
+		t.Fatal("Authenticate accepted the rotated-out token")
+	}
+	if _, _, ok := store.Authenticate(rotated); !ok {
+		t.Fatal("Authenticate rejected the rotated token")
 	}
 	// Damaged secrets fail loud instead of minting over them.
 	_ = os.WriteFile(filepath.Join(storeDir, secretsFile), []byte(`{broken`), 0o600)

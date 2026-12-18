@@ -137,12 +137,34 @@ Muse, Claude Code) le encarguen tareas:
   Claude web, ChatGPT web o Muse web como conector MCP
   personalizado. Cambia en cada reconexión y expira (72 h–7 d);
   si el túnel falla, el servidor sigue en loopback y lo dice.
-  Todavía no hay OAuth: el acceso es con el token persistente,
-  como cabecera `Authorization: Bearer <token>` o como
-  `?token=<token>` en la URL. La URL con token se trata como
-  una contraseña: no la pegues en chats ni la subas a un repo.
-- `/start-mcp --rotate-token` genera un token nuevo e invalida
-  el anterior al instante. Los intentos de auth fallidos se
+  Todavía no hay OAuth: el acceso es con el token persistente
+  global o con el PIN propio de un cliente creado (abajo),
+  como cabecera `Authorization: Bearer <credencial>` o como
+  `?token=<credencial>` en la URL. La URL con token/PIN se
+  trata como una contraseña: no la pegues en chats ni la
+  subas a un repo.
+- `/start-mcp --rotate-token` genera un token global nuevo e
+  invalida el anterior al instante (los PIN de clientes
+  creados no se tocan). Un cliente creado es una entrada del
+  registro hecha de antemano con un nombre elegido y su PIN
+  propio generado por gopencode: el PIN autentica como esa
+  entrada directamente, así que el nombre creado es el que
+  se ve en todo (lista, título de pestaña, etiqueta verde
+  `Nombre · MCP`, tira, rastros, `name` en
+  `get_status`/`list_sessions`) reporte lo que reporte el
+  cliente al conectar (`reported_name` lo registra); sus
+  pestañas se re-vinculan tras reiniciar por su clave de
+  origen exacta, nunca a un cliente con token global que
+  reporte el mismo nombre ni al revés; y borrar la entrada
+  revoca el PIN al instante (sesión viva incluida)
+  conservando pestañas, tareas e historial. En la lista se
+  distinguen: `created · own PIN` frente a `linked · global
+  token`. Los nombres de display son únicos entre ambos:
+  tomar uno ocupado pide el segundo Enter de confirmación, y
+  un cliente creado desplazado se borra (su PIN deja de
+  funcionar) en vez de volver a un nombre reportado; un
+  cliente con token global cuyo nombre reportado está
+  ocupado se vincula como p. ej. `ChatGPT (linked)`. Los intentos de auth fallidos se
   cuentan por IP y se limitan: 10 fallos en 5 minutos bloquean
   la IP 5 minutos (429 + `Retry-After`).
 - Varios clientes pueden estar conectados a la vez; cada uno

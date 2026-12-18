@@ -58,6 +58,12 @@ type Session struct {
 	OriginClient   string
 	OriginReported string
 	OriginKind     string
+	// OriginID is the created client's authoritative origin
+	// key (module.ClientInfo.OriginID), persisted with the
+	// session: a restored tab carrying one rebinds only to
+	// that exact client, never by name. Empty is a local tab
+	// or a name-bound client tab.
+	OriginID       string
 	unseenActivity bool
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
 	// session is doing while running. "" is the default Waiting

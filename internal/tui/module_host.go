@@ -1236,12 +1236,14 @@ func stampSessionOrigin(s *Session, client module.ClientInfo) bool {
 		reported = name
 	}
 	kind := sanitizeClientName(client.Kind)
-	if s.OriginClient == name && s.OriginReported == reported && s.OriginKind == kind {
+	if s.OriginClient == name && s.OriginReported == reported && s.OriginKind == kind &&
+		s.OriginID == client.OriginID {
 		return false
 	}
 	s.OriginClient = name
 	s.OriginReported = reported
 	s.OriginKind = kind
+	s.OriginID = client.OriginID
 	return true
 }
 
@@ -2170,6 +2172,29 @@ func (m *Model) rebindClientSessions(client module.ClientInfo) {
 	first := ""
 	for i := range m.sessions {
 		s := &m.sessions[i]
+		// A tab stamped with an authoritative origin key
+		// (a created client) rebinds only to that exact
+		// client, and such a client rebinds only its own
+		// stamped tabs: name matching never crosses the
+		// boundary, so a created client reporting ChatGPT
+		// and ChatGPT on the global token keep separate
+		// tabs across a relaunch, in either connect order.
+		if s.OriginID != "" || client.OriginID != "" {
+			if s.OriginID == "" || s.OriginID != client.OriginID {
+				continue
+			}
+			if kind != "" && normalizeOriginName(s.OriginKind) != kind {
+				continue
+			}
+			if _, owned := state.sessionClients[s.id]; owned {
+				continue
+			}
+			m.bindClientSession(client, s.id)
+			if first == "" {
+				first = s.id
+			}
+			continue
+		}
 		originDisplay := normalizeOriginName(s.OriginClient)
 		originReported := normalizeOriginName(s.OriginReported)
 		matches := originDisplay == name ||

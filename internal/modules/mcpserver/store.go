@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -13,8 +14,9 @@ import (
 
 // Secrets live in ~/.gopencode/mcpserver.json, mode 0600, written
 // atomically: the persistent static token (rotatable with
-// /start-mcp --rotate-token), the linked-agents registry
-// (agents.go) and, later, the OAuth clients and hashed tokens.
+// /start-mcp --rotate-token), the registry (agents.go: linked
+// agents and created clients with their own PINs) and, later,
+// the OAuth clients and hashed tokens.
 // Unknown keys are preserved across writes so a newer
 // gopencode's fields survive an older binary. A damaged file
 // (bad JSON, a malformed agents value) is a visible error and
@@ -72,6 +74,15 @@ func loadStore(configDir string) (*secretStore, error) {
 	agents, err := parseAgents(s.doc["agents"])
 	if err != nil {
 		return nil, fmt.Errorf("%s is damaged (%v); fix or delete it", secretsFile, err)
+	}
+	for _, a := range agents {
+		if a.created() && s.token != "" && a.PIN == s.token {
+			// One credential cannot be both the global
+			// token and a created client's PIN: which
+			// identity it authenticates would be a coin
+			// flip. Damage, never overwritten.
+			return nil, fmt.Errorf("%s is damaged (a created client's PIN equals the global token); fix or delete it", secretsFile)
+		}
 	}
 	s.agents = agents
 	return s, nil
@@ -138,15 +149,41 @@ func (s *secretStore) Rotate() (string, error) {
 	return token, nil
 }
 
-// Check reports whether candidate is the current token, in
-// constant time.
-func (s *secretStore) Check(candidate string) bool {
+// Authenticate reports what candidate authenticates as: the
+// global token (created zero, ok), one created client's PIN
+// (that registry entry, ok), or nothing. Every credential is
+// compared as a SHA-256 digest in constant time and the scan
+// never exits early on a match, so timing reveals neither
+// which credential matched nor how much of it was right.
+// Auth reads the live registry: deleting a created client
+// revokes its PIN for the very next request.
+func (s *secretStore) Authenticate(candidate string) (created agentRecord, isPIN, ok bool) {
 	if candidate == "" {
-		return false
+		return agentRecord{}, false, false
 	}
+	digest := sha256.Sum256([]byte(candidate))
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
+	match := 0
+	if s.token != "" {
+		tokenDigest := sha256.Sum256([]byte(s.token))
+		match |= subtle.ConstantTimeCompare(digest[:], tokenDigest[:])
+	}
+	for _, a := range s.agents {
+		if !a.created() {
+			continue
+		}
+		pinDigest := sha256.Sum256([]byte(a.PIN))
+		if subtle.ConstantTimeCompare(digest[:], pinDigest[:]) == 1 {
+			created = a
+			isPIN = true
+			match = 1
+		}
+	}
+	if match != 1 {
+		return agentRecord{}, false, false
+	}
+	return created, isPIN, true
 }
 
 // saveLocked writes the document atomically with mode 0600.

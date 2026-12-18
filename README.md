@@ -228,10 +228,11 @@ it works on headless servers too, with a clip.exe fallback on
 Windows). The URL changes on every reconnect and expires (72 h–7
 d); if the tunnel fails, the server keeps working on loopback
 and says so, retrying in the background. Auth is a persistent
-static token, sent as an `Authorization: Bearer` header or as
+static token — or a created client's own PIN (below) — sent
+as an `Authorization: Bearer` header or as
 `?token=` in the URL — treat the token URL like a password;
-`/start-mcp --rotate-token` mints a new one and invalidates
-the old at once. No or invalid credential answers 401 with a
+`/start-mcp --rotate-token` mints a new global token and
+invalidates the old at once (created PINs are unaffected). No or invalid credential answers 401 with a
 `WWW-Authenticate` challenge; failed attempts are counted per
 source IP and rate-limited (10 failures in 5 minutes block the
 IP for 5 minutes with 429 + `Retry-After`). OAuth is a later
@@ -244,7 +245,22 @@ time, connecting or listing tools alone opens no tab, and after a relaunch
 the reconnecting client rebinds its restored tabs by their persisted origin.
 Two simultaneous connections with the same name and credential share one
 client's tabs until OAuth gives each its own subject; different names
-(ChatGPT, Claude, ...) stay separate.
+(ChatGPT, Claude, ...) stay separate. A created client is a
+registry entry made ahead of time under a chosen name with
+its own generated PIN: the PIN authenticates as that entry
+directly, so the created name is the display name everywhere
+(list, tab title, green `Name · MCP` label, strip, traces,
+`get_status`/`list_sessions` `name`) whatever the client
+reports on initialize (`reported_name` records that), its
+tabs rebind after a relaunch by its exact origin key — never
+to a same-reporting global-token client, or the reverse —
+and deleting the entry revokes the PIN at once while its
+tabs, tasks and history stay. Display names stay unique
+across created and linked entries: taking a held name needs
+the two-Enter confirmation, and a displaced created client
+is deleted (its PIN stops working) rather than renamed
+back, while a global-token client whose reported name is
+held links as e.g. `ChatGPT (linked)`.
 task execution serializes FIFO across clients. Tools:
 `start_task` (returns a `task_id` at once), `get_task`
 (long-poll, max 20 s), `cancel_task`, `get_status`,
@@ -382,8 +398,13 @@ stopped, without starting it. An agent links by connecting
 (no Add row, no auto-pruning); forgetting one (ctrl+d, two-step
 confirm) deletes only the registry entry, never its tabs,
 tasks or history, and reconnecting links it again as new.
-Enter on a row assigns a custom name (prefilled prompt;
-clearing it, or typing the reported name, reverts): display
+The list distinguishes created clients (`created · own
+PIN`, delete revokes the PIN) from linked agents (`linked ·
+global token`, forget only drops the entry). Enter on a row
+assigns a custom name (prefilled prompt; clearing it, or
+typing the reported name, reverts — a created client must
+keep a name, and typing its reported name renames instead
+of clearing): display
 only — identity, tabs and tasks never change — and it shows
 everywhere the reported name did (the list, the client's tab
 title, the green `Name · MCP` label, the strip, the traces),

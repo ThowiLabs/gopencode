@@ -169,7 +169,7 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 		t.Fatalf("agents list = %+v, want 2 rows, confirm-delete, no note while running", result.List)
 	}
 	row := result.List.Rows[0]
-	if row.Label != "ChatGPT" || row.Detail != "connected · edit name" ||
+	if row.Label != "ChatGPT" || row.Detail != "linked · connected · edit name" ||
 		row.Tone != module.RowToneSuccess || row.Muted ||
 		row.DeleteAction != "forget-agent" || row.DeleteLabel != "forget" ||
 		row.EnterAction != "rename-agent" || row.EnterLabel != "edit name" || row.CopyText != "" {
@@ -193,9 +193,9 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dialog.Rows[0].Detail != "connected · 2 tabs · edit name" ||
+	if dialog.Rows[0].Detail != "linked · connected · 2 tabs · edit name" ||
 		!strings.Contains(dialog.Rows[0].Description, "tabs: Fix the bug, Second tab") {
-		t.Errorf("row with tabs = %+v, want connected · 2 tabs · edit name and the titles", dialog.Rows[0])
+		t.Errorf("row with tabs = %+v, want linked · connected · 2 tabs · edit name and the titles", dialog.Rows[0])
 	}
 
 	// Restart: a fresh module with the server stopped still
@@ -222,7 +222,7 @@ func TestAgentsRegisterPersistAndListStopped(t *testing.T) {
 		t.Fatalf("stopped list = %+v, want the stopped note and 2 rows", dialog)
 	}
 	for _, r := range dialog.Rows {
-		if !r.Muted || r.Tone != module.RowToneMuted || !strings.HasPrefix(r.Detail, "last seen ") ||
+		if !r.Muted || r.Tone != module.RowToneMuted || !strings.HasPrefix(r.Detail, "linked · last seen ") ||
 			!strings.HasSuffix(r.Detail, "· edit name") || r.EnterAction != "rename-agent" {
 			t.Errorf("stopped row = %+v, want muted last-seen", r)
 		}

@@ -776,3 +776,70 @@ func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
 		t.Errorf("disambiguated title = %q, want plain Oficina once free", got)
 	}
 }
+
+// TestModuleCreatedClientExactOriginRebind: a restored tab
+// stamped with a created client's origin key rebinds only to
+// that exact client — a global-token client reporting the
+// same name connecting first gets its own tab and never
+// steals the created one, and the created client (renamed
+// while closed) still rebinds its tab by the key. The
+// reverse order holds too: a created client never rebinds a
+// name-bound tab.
+func TestModuleCreatedClientExactOriginRebind(t *testing.T) {
+	m, _ := testModelWithSettingsModule(t)
+	restored := func(id, title, display, reported, originID string) Session {
+		s := newSession(id, "", "build")
+		s.title = title
+		s.customTitle = true
+		s.dir = m.cwd
+		s.OriginClient = display
+		s.OriginReported = reported
+		s.OriginKind = "mcp"
+		s.OriginID = originID
+		return s
+	}
+	m.sessions = append(m.sessions,
+		restored("ses_created", "Trabajo", "Trabajo", "ChatGPT", "created:aaa"),
+		restored("ses_global", "ChatGPT", "ChatGPT", "ChatGPT", ""),
+	)
+
+	// Global ChatGPT first: rebinds its own name-bound tab,
+	// not the created client's.
+	global := module.ClientInfo{ID: "client:chatgpt:fp", Name: "ChatGPT", ReportedName: "ChatGPT", Kind: "mcp"}
+	s, err := m.ensureClientSession(global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.id != "ses_global" {
+		t.Fatalf("global rebind = %q, want ses_global (never the created tab)", s.id)
+	}
+	if m.ownedClientSession(global, "ses_created") != nil {
+		t.Fatal("global client owns the created client's tab")
+	}
+
+	// The created client, renamed while closed: rebinds by
+	// its origin key, title and origin follow the new name.
+	created := module.ClientInfo{ID: "created:aaa", Name: "Oficina", ReportedName: "ChatGPT", Kind: "mcp", OriginID: "created:aaa"}
+	s, err = m.ensureClientSession(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.id != "ses_created" || s.title != "Oficina" || s.OriginClient != "Oficina" || s.OriginID != "created:aaa" {
+		t.Fatalf("created rebind = %q title %q origin %q/%q, want ses_created/Oficina by key",
+			s.id, s.title, s.OriginClient, s.OriginID)
+	}
+	if m.ownedClientSession(created, "ses_global") != nil {
+		t.Fatal("created client owns the global client's tab")
+	}
+
+	// A different created client with the same reported name
+	// gets a fresh tab, stamped with its own key.
+	other := module.ClientInfo{ID: "created:bbb", Name: "Casa", ReportedName: "ChatGPT", Kind: "mcp", OriginID: "created:bbb"}
+	s, err = m.ensureClientSession(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.id == "ses_created" || s.id == "ses_global" || s.OriginID != "created:bbb" || s.title != "Casa" {
+		t.Fatalf("other created tab = %q title %q origin %q, want a fresh Casa tab", s.id, s.title, s.OriginID)
+	}
+}

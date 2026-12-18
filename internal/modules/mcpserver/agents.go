@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -42,19 +44,69 @@ import (
 // and history untouched. connected and tabs are computed
 // live, never persisted.
 
+// A created client is a registry entry the user made ahead
+// of time (like a provider added in /login, but for an MCP
+// client such as ChatGPT web): it carries its own PIN in the
+// "pin" field, generated here and stored only in this 0600
+// file. The PIN is a full credential of its own — presented
+// as Bearer or ?token= it authenticates as that entry
+// directly (store.go Authenticate), whatever name the client
+// reports on initialize: the created name (custom_name) is
+// the display name everywhere (list, tab title, green origin
+// label, strip, traces, get_status/list_sessions name), the
+// reported name is recorded alongside (reported_name) and
+// never takes over. The entry id is a random "created:..."
+// id, not a name/credential fingerprint, and it is also the
+// tab origin key (module.ClientInfo.OriginID), so a created
+// client's restored tabs rebind only to it — never to a
+// same-reporting global-token client, or the reverse.
+// Deleting a created entry revokes its PIN at once (auth
+// reads the registry live); its tabs, tasks and history are
+// untouched, exactly like forgetting a linked agent, except
+// that reconnecting cannot recreate it: the PIN is gone.
+// Entries without a pin are the auto-linked agents above:
+// they link by connecting with the global token. A legacy
+// registry (no pin fields anywhere) loads unchanged.
+//
+// Display names stay unique on their normalized form across
+// both kinds. Taking a held name (rename or create) arms
+// the two-Enter confirmation; confirmed, the holder is
+// displaced: a linked agent loses its custom name and falls
+// back to its reported name — or, when that fallback would
+// still collide (the name is its reported name) or the
+// holder is a created client (whose name is its identity,
+// with no fallback), the holder entry is deleted instead
+// (a created holder's PIN stops working; tabs, tasks and
+// history stay). The prompt's armed note says which. A
+// global-token client whose reported name is already held
+// (typically by a created client) links under a
+// distinguishing custom name ("ChatGPT (linked)") instead
+// of duplicating the display name, and clearing a custom
+// name back to a reported name that is now held is refused
+// in the prompt rather than duplicating it.
+
 var _ module.ListModule = (*Module)(nil)
 var _ module.PromptModule = (*Module)(nil)
 
-// agentRecord is one linked agent as persisted.
+// agentRecord is one registry entry as persisted: a linked
+// agent (no PIN, links by connecting with the global token)
+// or a created client (PIN set, created ahead of time under
+// its custom name; reported_name stays empty until it first
+// connects, last_seen zero until then).
 type agentRecord struct {
 	ID           string    `json:"id"`
 	ReportedName string    `json:"reported_name"`
 	CustomName   string    `json:"custom_name"`
+	PIN          string    `json:"pin,omitempty"`
 	Version      string    `json:"version"`
 	FirstSeen    time.Time `json:"first_seen"`
 	LastSeen     time.Time `json:"last_seen"`
 	TasksTotal   int       `json:"tasks_total"`
 }
+
+// created reports whether the entry is a created client: it
+// carries its own PIN, which is its credential and identity.
+func (r agentRecord) created() bool { return r.PIN != "" }
 
 // parseAgents decodes the "agents" value. Absent or null is a
 // legacy file: an empty registry. Anything malformed — not an
@@ -69,6 +121,7 @@ func parseAgents(raw json.RawMessage) ([]agentRecord, error) {
 		return nil, fmt.Errorf("agents: %v", err)
 	}
 	seen := map[string]bool{}
+	pins := map[string]bool{}
 	for _, a := range agents {
 		if a.ID == "" {
 			return nil, fmt.Errorf("agents: an entry has no id")
@@ -77,6 +130,19 @@ func parseAgents(raw json.RawMessage) ([]agentRecord, error) {
 			return nil, fmt.Errorf("agents: duplicated id %q", a.ID)
 		}
 		seen[a.ID] = true
+		if a.created() {
+			// A created client without its name, or two
+			// entries sharing one PIN, cannot authenticate
+			// as one identity: damage, never repaired by
+			// overwriting.
+			if a.CustomName == "" {
+				return nil, fmt.Errorf("agents: created client %q has no name", a.ID)
+			}
+			if pins[a.PIN] {
+				return nil, fmt.Errorf("agents: two created clients share one PIN")
+			}
+			pins[a.PIN] = true
+		}
 	}
 	return agents, nil
 }
@@ -141,65 +207,250 @@ func (s *secretStore) persistAgentsLocked(prev []agentRecord) error {
 	return err
 }
 
-// RegisterAgent records one initialize: a new identity is
-// appended (first seen now), a known one updates its reported
-// name, version (when reported) and last seen. The custom
-// name and task count survive. Saved atomically. It returns
-// the entry, so the caller can show the custom name (if any)
-// from the first action on.
+// displayHolderLocked returns the entry (other than exceptID)
+// whose display name normalizes to name's, or nil. The caller
+// holds s.mu.
+func (s *secretStore) displayHolderLocked(name, exceptID string) *agentRecord {
+	for i := range s.agents {
+		if s.agents[i].ID == exceptID {
+			continue
+		}
+		if normalizeClientName(s.agents[i].displayName()) == normalizeClientName(name) {
+			holder := s.agents[i]
+			return &holder
+		}
+	}
+	return nil
+}
+
+// displaceLocked removes a name holder's claim on its display
+// name after a confirmed take: a linked agent loses its
+// custom name and falls back to its reported name; a created
+// client (no fallback — the name is its identity) and a
+// linked agent whose reported name is the taken name are
+// deleted instead (a created holder's PIN is revoked; tabs,
+// tasks and history are the host's and stay). It reports the
+// holder as it stands after (or as it was, when deleted) and
+// whether it was deleted. The caller holds s.mu and persists.
+func (s *secretStore) displaceLocked(holderID, takenName string) (agentRecord, bool) {
+	for i := range s.agents {
+		if s.agents[i].ID != holderID {
+			continue
+		}
+		holder := s.agents[i]
+		if !holder.created() {
+			holder.CustomName = ""
+			if normalizeClientName(holder.displayName()) != normalizeClientName(takenName) {
+				s.agents[i] = holder
+				return holder, false
+			}
+		}
+		s.agents = append(s.agents[:i], s.agents[i+1:]...)
+		return holder, true
+	}
+	return agentRecord{}, false
+}
+
+// RegisterAgent records one initialize of a global-token
+// client: a new identity is appended (first seen now), a
+// known one updates its reported name, version (when
+// reported) and last seen. The custom name and task count
+// survive. When the display name would collide with another
+// entry's (a created client holding the reported name, say),
+// the agent links under a distinguishing custom name
+// ("ChatGPT (linked)", numbered when taken) instead of
+// duplicating the display name; an existing custom name is
+// never rewritten by this. Saved atomically. It returns the
+// entry, so the caller can show the display name from the
+// first action on.
 func (s *secretStore) RegisterAgent(id, reportedName, version string, now time.Time) (agentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := append([]agentRecord(nil), s.agents...)
 	now = now.UTC().Truncate(time.Second)
+	idx := -1
 	for i := range s.agents {
 		if s.agents[i].ID == id {
-			s.agents[i].ReportedName = reportedName
-			if version != "" {
-				s.agents[i].Version = version
-			}
-			s.agents[i].LastSeen = now
-			if err := s.persistAgentsLocked(prev); err != nil {
-				return agentRecord{}, err
-			}
-			return s.agents[i], nil
+			idx = i
+			break
 		}
 	}
-	rec := agentRecord{
-		ID:           id,
-		ReportedName: reportedName,
-		Version:      version,
-		FirstSeen:    now,
-		LastSeen:     now,
+	if idx < 0 {
+		s.agents = append(s.agents, agentRecord{ID: id, FirstSeen: now})
+		idx = len(s.agents) - 1
 	}
-	s.agents = append(s.agents, rec)
+	s.agents[idx].ReportedName = reportedName
+	if version != "" {
+		s.agents[idx].Version = version
+	}
+	s.agents[idx].LastSeen = now
+	if s.agents[idx].CustomName == "" &&
+		s.displayHolderLocked(s.agents[idx].displayName(), id) != nil {
+		base := reportedName + " (linked)"
+		name := base
+		for n := 2; s.displayHolderLocked(name, id) != nil; n++ {
+			name = fmt.Sprintf("%s (linked %d)", reportedName, n)
+		}
+		s.agents[idx].CustomName = name
+	}
 	if err := s.persistAgentsLocked(prev); err != nil {
 		return agentRecord{}, err
 	}
-	return rec, nil
+	return s.agents[idx], nil
+}
+
+// RegisterCreatedAgent records one initialize of a created
+// client, identified by its PIN's entry id: the reported
+// name and version are recorded alongside, last seen moves,
+// and the created name and PIN never change. It reports
+// found=false when the entry is gone (deleted while the
+// request was in flight): a deleted created client is never
+// recreated by connecting — its PIN is revoked.
+func (s *secretStore) RegisterCreatedAgent(id, reportedName, version string, now time.Time) (agentRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.agents {
+		if s.agents[i].ID != id || !s.agents[i].created() {
+			continue
+		}
+		prev := append([]agentRecord(nil), s.agents...)
+		s.agents[i].ReportedName = reportedName
+		if version != "" {
+			s.agents[i].Version = version
+		}
+		s.agents[i].LastSeen = now.UTC().Truncate(time.Second)
+		if err := s.persistAgentsLocked(prev); err != nil {
+			return agentRecord{}, false, err
+		}
+		return s.agents[i], true, nil
+	}
+	return agentRecord{}, false, nil
+}
+
+// createOutcome is what one CreateClient attempt did.
+type createOutcome struct {
+	agent            agentRecord  // the created client, when made
+	duplicate        *agentRecord // holder blocking an unconfirmed take
+	displaced        *agentRecord // holder that lost the name
+	displacedDeleted bool         // the holder was deleted, not renamed back
+}
+
+// mintClientID returns a fresh created-client entry id:
+// random, name- and credential-independent, so renaming the
+// client or rotating the global token never moves its tabs.
+func mintClientID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "created:" + hex.EncodeToString(buf), nil
+}
+
+// CreateClient makes a created client under name, with its
+// own freshly generated PIN, saved atomically. A name
+// another entry already displays is a duplicate: unconfirmed
+// it creates nothing and reports the holder, confirmed it
+// displaces the holder (displaceLocked: a linked agent falls
+// back to its reported name, a created holder or a
+// reported-name holder is deleted and its PIN, if any, stops
+// working) so no two entries ever display the same name.
+func (s *secretStore) CreateClient(name string, confirmed bool, now time.Time) (createOutcome, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out createOutcome
+	if holder := s.displayHolderLocked(name, ""); holder != nil {
+		if !confirmed {
+			out.duplicate = holder
+			return out, nil
+		}
+		prev := append([]agentRecord(nil), s.agents...)
+		displaced, deleted := s.displaceLocked(holder.ID, name)
+		out.displaced = &displaced
+		out.displacedDeleted = deleted
+		// Persist the displacement together with the new
+		// entry below, rolling both back on a write failure.
+		return s.createClientLocked(name, now, out, prev)
+	}
+	prev := append([]agentRecord(nil), s.agents...)
+	return s.createClientLocked(name, now, out, prev)
+}
+
+// createClientLocked appends the created entry and persists,
+// rolling back to prev on failure. The caller holds s.mu.
+func (s *secretStore) createClientLocked(name string, now time.Time, out createOutcome, prev []agentRecord) (createOutcome, error) {
+	id, err := mintClientID()
+	if err != nil {
+		s.agents = prev
+		return createOutcome{}, err
+	}
+	pin, err := mintToken()
+	if err != nil {
+		s.agents = prev
+		return createOutcome{}, err
+	}
+	for pin == s.token || s.pinTakenLocked(pin) {
+		if pin, err = mintToken(); err != nil {
+			s.agents = prev
+			return createOutcome{}, err
+		}
+	}
+	rec := agentRecord{
+		ID:         id,
+		CustomName: name,
+		PIN:        pin,
+		FirstSeen:  now.UTC().Truncate(time.Second),
+	}
+	s.agents = append(s.agents, rec)
+	if err := s.persistAgentsLocked(prev); err != nil {
+		return createOutcome{}, err
+	}
+	out.agent = rec
+	return out, nil
+}
+
+// pinTakenLocked reports whether a created entry already
+// carries pin. The caller holds s.mu.
+func (s *secretStore) pinTakenLocked(pin string) bool {
+	for _, a := range s.agents {
+		if a.PIN == pin && pin != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // renameOutcome is what one RenameAgent attempt did.
 type renameOutcome struct {
-	found     bool
-	changed   bool
-	prevName  string       // display name before the attempt
-	agent     agentRecord  // the renamed agent, after
-	duplicate *agentRecord // holder blocking an unconfirmed take
-	displaced *agentRecord // holder that lost its custom name
+	found            bool
+	changed          bool
+	prevName         string       // display name before the attempt
+	agent            agentRecord  // the renamed agent, after
+	duplicate        *agentRecord // holder blocking an unconfirmed take
+	displaced        *agentRecord // holder that lost the name
+	displacedDeleted bool         // the holder was deleted, not renamed back
+	refusal          string       // why the rename was refused (prompt error)
 }
 
 // RenameAgent assigns (custom != "") or clears (custom == "")
 // an agent's custom name, saved atomically. Rules: re-entering
 // the agent's own current display name (normalized) is a
-// no-op; typing its reported name clears the custom name
-// (revert); a name another linked agent already displays
-// (normalized — case and spacing variants collide) is a
-// duplicate: unconfirmed it changes nothing and reports the
-// holder, confirmed it takes the name and the holder loses
-// its custom name, falling back to its reported name. Only
-// custom_name fields move: ids, tabs, tasks and history are
-// untouched.
+// no-op; for a linked agent, typing its reported name clears
+// the custom name (revert) — or, when another entry displays
+// that name now, arms the duplicate take below and reverts
+// once the holder is displaced — and clearing (empty) back
+// to a reported name another entry displays is refused
+// rather than duplicating it; a created client must keep a name (empty
+// is refused — delete it instead) and typing its reported
+// name is an ordinary rename, never a clear, so the created
+// name stays in charge. A name another entry already
+// displays (normalized — case and spacing variants collide)
+// is a duplicate: unconfirmed it changes nothing and reports
+// the holder, confirmed it takes the name and displaces the
+// holder (displaceLocked: a linked holder falls back to its
+// reported name; a created holder, or one whose reported
+// name is the taken name, is deleted and its PIN, if any,
+// stops working). Ids, PINs, tabs, tasks and history of the
+// renamed entry are untouched.
 func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -215,34 +466,63 @@ func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutc
 	}
 	rec := s.agents[idx]
 	out := renameOutcome{found: true, prevName: rec.displayName(), agent: rec}
+	if rec.created() && custom == "" {
+		out.refusal = "A created client must keep a name. Delete it instead of clearing the name."
+		return out, nil
+	}
 	if custom == "" && rec.CustomName == "" {
 		return out, nil // clearing an unset name: no-op
 	}
 	if custom != "" && normalizeClientName(custom) == normalizeClientName(rec.displayName()) {
 		return out, nil // its own current name: no-op, no warning
 	}
-	if custom != "" && normalizeClientName(custom) == normalizeClientName(rec.ReportedName) {
-		custom = "" // typing the reported name reverts to it
+	revert := false
+	if !rec.created() && custom != "" &&
+		normalizeClientName(custom) == normalizeClientName(rec.ReportedName) {
+		if s.displayHolderLocked(custom, id) == nil {
+			custom = "" // typing the reported name reverts to it
+		} else {
+			// Another entry displays the reported name
+			// now: typing it is a take of that name (the
+			// two-Enter duplicate path below), and a
+			// confirmed take reverts to the reported
+			// name once the holder is displaced.
+			revert = true
+		}
+	}
+	if custom == "" {
+		// Clearing a linked agent back to its reported
+		// name: refused when another entry displays that
+		// name now, so the list never shows it twice.
+		if holder := s.displayHolderLocked(rec.ReportedName, id); holder != nil {
+			out.refusal = fmt.Sprintf("Name %q is already used by %s. Rename or delete that client first, or pick another name.",
+				rec.ReportedName, holder.displayName())
+			return out, nil
+		}
 	}
 	prev := append([]agentRecord(nil), s.agents...)
 	if custom != "" {
-		for i := range s.agents {
-			if i == idx {
-				continue
-			}
-			if normalizeClientName(s.agents[i].displayName()) != normalizeClientName(custom) {
-				continue
-			}
-			holder := s.agents[i]
+		if holder := s.displayHolderLocked(custom, id); holder != nil {
 			if !confirmed {
-				out.duplicate = &holder
+				out.duplicate = holder
 				return out, nil
 			}
-			s.agents[i].CustomName = ""
-			displaced := s.agents[i]
+			displaced, deleted := s.displaceLocked(holder.ID, custom)
 			out.displaced = &displaced
-			break
+			out.displacedDeleted = deleted
+			// Displacement may have shifted the renamed
+			// entry: find it again by id.
+			idx = -1
+			for i := range s.agents {
+				if s.agents[i].ID == id {
+					idx = i
+					break
+				}
+			}
 		}
+	}
+	if revert {
+		custom = ""
 	}
 	s.agents[idx].CustomName = custom
 	if err := s.persistAgentsLocked(prev); err != nil {
@@ -417,11 +697,17 @@ func lastSeenAgo(t, now time.Time) string {
 // two-step through ConfirmDelete.
 func agentRow(view agentView, now time.Time) module.ListRow {
 	rec := view.record
-	detail := "last seen " + lastSeenAgo(rec.LastSeen, now)
+	kind := "linked"
+	if rec.created() {
+		kind = "created"
+	}
+	detail := kind + " · last seen " + lastSeenAgo(rec.LastSeen, now)
 	tone := module.RowToneMuted
 	if view.connected {
-		detail = "connected"
+		detail = kind + " · connected"
 		tone = module.RowToneSuccess
+	} else if rec.created() && rec.LastSeen.IsZero() {
+		detail = kind + " · not connected yet"
 	}
 	if n := len(view.tabs); n == 1 {
 		detail += " · 1 tab"
@@ -430,9 +716,19 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 	}
 	detail += " · edit name"
 
-	info := "Reported: " + rec.ReportedName
-	if rec.CustomName != "" {
-		info += " · custom name"
+	var info string
+	if rec.created() {
+		info = "Created client · own PIN"
+		if rec.ReportedName != "" {
+			info += " · Reported: " + rec.ReportedName
+		} else {
+			info += " · not connected yet"
+		}
+	} else {
+		info = "Linked agent · global token · Reported: " + rec.ReportedName
+		if rec.CustomName != "" {
+			info += " · custom name"
+		}
 	}
 	if rec.Version != "" {
 		info += " · v" + rec.Version
@@ -447,8 +743,15 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 	}
 
 	desc := "First seen " + seenText(rec.FirstSeen) + " · last seen " + seenText(rec.LastSeen)
+	if rec.created() {
+		desc = "Created " + seenText(rec.FirstSeen) + " · last seen " + seenText(rec.LastSeen)
+	}
 	if len(view.tabs) > 0 {
 		desc += " · tabs: " + strings.Join(view.tabs, ", ")
+	}
+	deleteLabel := "forget"
+	if rec.created() {
+		deleteLabel = "delete"
 	}
 	return module.ListRow{
 		ID:           rec.ID,
@@ -459,7 +762,7 @@ func agentRow(view agentView, now time.Time) module.ListRow {
 		EnterAction:  "rename-agent",
 		EnterLabel:   "edit name",
 		DeleteAction: "forget-agent",
-		DeleteLabel:  "forget",
+		DeleteLabel:  deleteLabel,
 		Muted:        !view.connected,
 		Tone:         tone,
 	}
@@ -562,7 +865,7 @@ func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts modu
 			}, nil
 		}
 		return module.CommandResult{Prompt: &module.TextPrompt{
-			Title:   "Edit agent name",
+			Title:   editNameTitle(rec),
 			Initial: rec.displayName(),
 			RowID:   "rename-agent:" + rowID,
 		}}, nil
@@ -580,7 +883,9 @@ func (m *Module) ListAction(ctx context.Context, host module.TaskHost, opts modu
 			return module.CommandResult{}, err
 		}
 		result := module.CommandResult{List: dialog}
-		if found {
+		if found && gone.created() {
+			result.Message = "Deleted created client " + gone.displayName() + " — its PIN no longer works; its tabs and tasks stay."
+		} else if found {
 			result.Message = "Forgot linked agent " + gone.displayName() + " — reconnecting links it again as a new agent."
 		}
 		return result, nil
@@ -617,35 +922,74 @@ func parseCustomName(value string) (string, error) {
 	return name, nil
 }
 
+// editNameTitle is the rename prompt's title: a created
+// client is a client, a linked agent is an agent.
+func editNameTitle(rec agentRecord) string {
+	if rec.created() {
+		return "Edit client name"
+	}
+	return "Edit agent name"
+}
+
+// duplicateNameNote is the armed two-Enter note for taking a
+// held name: it says exactly what the second Enter does to
+// the holder — a linked agent with a custom name falls back
+// to its reported name; a created holder is deleted and its
+// PIN stops working; a holder whose reported name is the
+// taken name is forgotten (reconnecting links it again,
+// under a distinguishing name while the name stays held).
+func duplicateNameNote(name string, holder agentRecord) string {
+	switch {
+	case holder.created():
+		return fmt.Sprintf("Name %q is already used by created client %s. Press Enter again to confirm and replace it — that client will be deleted and its PIN will stop working (its tabs and tasks stay).",
+			name, holder.displayName())
+	case holder.CustomName == "":
+		return fmt.Sprintf("Name %q is already used by %s. Press Enter again to confirm and replace it — that linked agent will be forgotten (its tabs and tasks stay; reconnecting links it again).",
+			name, holder.displayName())
+	default:
+		return fmt.Sprintf("Name %q is already used by %s. Press Enter again to confirm and replace it.",
+			name, holder.displayName())
+	}
+}
+
 // renameAgent applies one rename submit: validation errors
 // and an unconfirmed duplicate keep the prompt open (Error /
 // armed Note); success, a clear and a no-op return to the
 // sub-list refreshed, with a transcript message when
 // something changed.
 func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value string, confirmed bool) (module.CommandResult, error) {
-	custom, err := parseCustomName(value)
-	if err != nil {
-		return module.CommandResult{Prompt: &module.TextPrompt{
-			Title: "Edit agent name", Initial: value, RowID: promptID,
-			Error: err.Error(),
-		}}, nil
-	}
 	store, err := m.agentsStore(opts)
 	if err != nil {
 		return module.CommandResult{}, err
 	}
+	title := "Edit agent name"
+	if rec, found := store.Agent(id); found {
+		title = editNameTitle(rec)
+	}
+	custom, err := parseCustomName(value)
+	if err != nil {
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: title, Initial: value, RowID: promptID,
+			Error: err.Error(),
+		}}, nil
+	}
 	out, err := store.RenameAgent(id, custom, confirmed)
 	if err != nil {
 		return module.CommandResult{}, err
+	}
+	if out.refusal != "" {
+		return module.CommandResult{Prompt: &module.TextPrompt{
+			Title: title, Initial: value, RowID: promptID,
+			Error: out.refusal,
+		}}, nil
 	}
 	if out.duplicate != nil {
 		// First Enter on a taken name: nothing replaced, the
 		// prompt stays open armed. The same text again
 		// (confirmed) replaces.
 		return module.CommandResult{Prompt: &module.TextPrompt{
-			Title: "Edit agent name", Initial: value, RowID: promptID,
-			Note: fmt.Sprintf("Name %q is already used by %s. Press Enter again to confirm and replace it.",
-				custom, out.duplicate.displayName()),
+			Title: title, Initial: value, RowID: promptID,
+			Note:    duplicateNameNote(custom, *out.duplicate),
 			Confirm: true,
 		}}, nil
 	}
@@ -660,14 +1004,22 @@ func (m *Module) renameAgent(opts module.StartOptions, promptID, id, value strin
 	case !out.changed:
 		// Its own current name (or clearing an unset one):
 		// a no-op, no warning, no message.
-	case out.agent.CustomName == "":
+	case out.displaced != nil && out.displacedDeleted && out.displaced.created():
 		m.refreshLiveClientNames(out.agent)
-		result.Message = "Cleared the custom name — " + out.agent.ReportedName + " shows under its reported name again."
+		result.Message = fmt.Sprintf("Renamed %s to %s; created client %s was deleted and its PIN no longer works.",
+			out.prevName, out.agent.displayName(), out.displaced.displayName())
+	case out.displaced != nil && out.displacedDeleted:
+		m.refreshLiveClientNames(out.agent)
+		result.Message = fmt.Sprintf("Renamed %s to %s; linked agent %s was forgotten.",
+			out.prevName, out.agent.displayName(), out.displaced.displayName())
 	case out.displaced != nil:
 		m.refreshLiveClientNames(out.agent, *out.displaced)
 		result.Message = fmt.Sprintf("Renamed %s to %s; %s lost the name and shows as %s again.",
 			out.prevName, out.agent.displayName(),
 			out.displaced.ReportedName, out.displaced.displayName())
+	case out.agent.CustomName == "":
+		m.refreshLiveClientNames(out.agent)
+		result.Message = "Cleared the custom name — " + out.agent.ReportedName + " shows under its reported name again."
 	default:
 		m.refreshLiveClientNames(out.agent)
 		result.Message = fmt.Sprintf("Renamed %s to %s.", out.prevName, out.agent.displayName())

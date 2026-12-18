@@ -105,6 +105,12 @@ type Origin struct {
 	Kind     string `json:"kind"`
 	Client   string `json:"client"`
 	Reported string `json:"reported,omitempty"`
+	// ID is the authoritative origin key of a created client
+	// (module.ClientInfo.OriginID): a tab carrying one
+	// rebinds only to that exact client after a relaunch,
+	// never by name. Empty on rows written before created
+	// clients and on name-bound clients.
+	ID string `json:"id,omitempty"`
 }
 
 // StoredImage is one attached image in a MessageRow, in the same

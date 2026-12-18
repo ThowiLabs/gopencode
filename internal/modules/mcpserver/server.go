@@ -36,8 +36,12 @@ import (
 // open_session, a direct call), never by initialize, tools/list,
 // get_status or list_sessions.
 //
-// Auth: the persistent static token, as an Authorization:
-// Bearer header or a ?token= query parameter. No or invalid
+// Auth: the persistent static token or a created client's
+// own PIN (agents.go), as an Authorization: Bearer header or
+// a ?token= query parameter. A PIN identifies its registry
+// entry directly — the created name is the display name
+// whatever the client reports — while the global token's
+// clients keep the name+fingerprint identity below. No or invalid
 // credential answers 401 with a WWW-Authenticate challenge
 // pointing at the protected-resource metadata, so the OAuth
 // phase can plug in without changing the endpoint. The token
@@ -536,25 +540,48 @@ func (s *server) touch(kind string) {
 	})
 }
 
-// authenticate checks the static token: Authorization: Bearer
-// first, then ?token=. It returns the auth method name and the
-// credential presented (for the identity fingerprint in
-// stableClientID; the raw value is hashed there and never
-// stored or logged).
-func (s *server) authenticate(r *http.Request) (string, string, bool) {
+// authResult is one authenticated request: how the credential
+// arrived ("token-header"/"token-query" for the global token,
+// "pin-header"/"pin-query" for a created client's PIN), the
+// credential itself (for the global identity fingerprint in
+// stableClientID; hashed there, never stored or logged), and
+// the created entry the PIN identified (nil for the global
+// token).
+type authResult struct {
+	method     string
+	credential string
+	created    *agentRecord
+}
+
+// authenticate checks the credential: Authorization: Bearer
+// first, then ?token=. Either the global token or a created
+// client's PIN authenticates (store.go Authenticate,
+// constant-time); a header that is present but wrong never
+// falls through to the query.
+func (s *server) authenticate(r *http.Request) (authResult, bool) {
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		if token, ok := strings.CutPrefix(auth, "Bearer "); ok {
 			token = strings.TrimSpace(token)
-			if s.store.Check(token) {
-				return "token-header", token, true
+			if created, isPIN, ok := s.store.Authenticate(token); ok {
+				return authResultFor("header", token, created, isPIN), true
 			}
 		}
-		return "", "", false
+		return authResult{}, false
 	}
-	if token := r.URL.Query().Get("token"); token != "" && s.store.Check(token) {
-		return "token-query", token, true
+	if token := r.URL.Query().Get("token"); token != "" {
+		if created, isPIN, ok := s.store.Authenticate(token); ok {
+			return authResultFor("query", token, created, isPIN), true
+		}
 	}
-	return "", "", false
+	return authResult{}, false
+}
+
+func authResultFor(via, credential string, created agentRecord, isPIN bool) authResult {
+	if isPIN {
+		rec := created
+		return authResult{method: "pin-" + via, credential: credential, created: &rec}
+	}
+	return authResult{method: "token-" + via, credential: credential}
 }
 
 // normalizeClientName is the identity form of a client-reported
@@ -602,7 +629,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeAuthRateLimited(w, retry)
 		return
 	}
-	authMethod, credential, ok := s.authenticate(r)
+	auth, ok := s.authenticate(r)
 	if !ok {
 		if retry, tripped := s.auth.fail(ip, time.Now()); tripped {
 			writeAuthRateLimited(w, retry)
@@ -623,7 +650,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error":             "unauthorized",
-			"error_description": "a valid token is required (Authorization: Bearer or ?token=)",
+			"error_description": "a valid token or client PIN is required (Authorization: Bearer or ?token=)",
 		})
 		return
 	}
@@ -664,19 +691,19 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	switch msg.Method {
 	case "initialize":
-		s.handleInitialize(w, r, msg, authMethod, credential)
+		s.handleInitialize(w, r, msg, auth)
 	case "ping":
-		if _, ok := s.resolveClient(w, r, authMethod, credential); !ok {
+		if _, ok := s.resolveClient(w, r, auth); !ok {
 			return
 		}
 		writeRPC(w, mcpproto.ResultMessage(msg.ID, map[string]any{}))
 	case "tools/list":
-		if _, ok := s.resolveClient(w, r, authMethod, credential); !ok {
+		if _, ok := s.resolveClient(w, r, auth); !ok {
 			return
 		}
 		writeRPC(w, mcpproto.ResultMessage(msg.ID, mcpproto.ToolsListResult{Tools: s.toolDefinitions()}))
 	case "tools/call":
-		cl, ok := s.resolveClient(w, r, authMethod, credential)
+		cl, ok := s.resolveClient(w, r, auth)
 		if !ok {
 			return
 		}
@@ -713,7 +740,7 @@ func writeRPC(w http.ResponseWriter, msg mcpproto.Message) {
 // tasks; no tab is created here — connecting, listing tools or
 // reading status opens nothing, the first action that needs a
 // tab creates or reuses it in the host.
-func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mcpproto.Message, authMethod, credential string) {
+func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mcpproto.Message, auth authResult) {
 	var params mcpproto.InitializeParams
 	_ = json.Unmarshal(msg.Params, &params)
 	name := sanitizeClientName(params.ClientInfo.Name)
@@ -725,14 +752,24 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, err.Error()))
 		return
 	}
+	identity := stableClientID(normalizeClientName(name), auth.credential)
+	originID := ""
+	if auth.created != nil {
+		// A PIN identifies its registry entry directly:
+		// the entry id is the identity (and the tab origin
+		// key), whatever name was reported.
+		identity = auth.created.ID
+		originID = auth.created.ID
+	}
 	cl := &client{
 		info: module.ClientInfo{
-			ID:           stableClientID(normalizeClientName(name), credential),
+			ID:           identity,
 			Name:         name,
 			ReportedName: name,
 			Version:      sanitizeClientName(params.ClientInfo.Version),
-			AuthMethod:   authMethod,
+			AuthMethod:   auth.method,
 			Kind:         "mcp",
+			OriginID:     originID,
 		},
 		transportID: id,
 		protocol:    mcpproto.NegotiateVersion(params.ProtocolVersion),
@@ -746,14 +783,33 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	// A registry write failure fails the initialize visibly
 	// instead of connecting an agent that silently is not
 	// remembered.
-	rec, err := s.store.RegisterAgent(cl.info.ID, name, cl.info.Version, cl.connected)
-	if err != nil {
-		writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, "recording linked agent: "+err.Error()))
-		return
+	var rec agentRecord
+	if auth.created != nil {
+		var found bool
+		rec, found, err = s.store.RegisterCreatedAgent(cl.info.ID, name, cl.info.Version, cl.connected)
+		if err != nil {
+			writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, "recording created client: "+err.Error()))
+			return
+		}
+		if !found {
+			// Deleted between auth and initialize: the PIN
+			// is revoked, and connecting never recreates a
+			// created client.
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	} else {
+		rec, err = s.store.RegisterAgent(cl.info.ID, name, cl.info.Version, cl.connected)
+		if err != nil {
+			writeRPC(w, mcpproto.ErrorMessage(msg.ID, mcpproto.CodeInternalError, "recording linked agent: "+err.Error()))
+			return
+		}
 	}
-	// The custom name, when the user assigned one, is the
-	// display name from the first action on; the reported
-	// name rides alongside for tab rebinds and reported_name.
+	// The display name — a created client's own name, or a
+	// linked agent's custom name when assigned — is what
+	// shows from the first action on; the reported name
+	// rides alongside for reported_name (and, for linked
+	// agents, tab rebinds).
 	cl.info.Name = rec.displayName()
 	s.addClient(cl)
 	w.Header().Set("Mcp-Session-Id", id)
@@ -768,7 +824,7 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 		"list_models and set_model choose the model of your own sessions; close_session and rename_session " +
 		"manage your tabs. You cannot touch the user's own tabs or another client's, and nothing you do " +
 		"steals their focus — every action is visible live in their terminal. " +
-		"FULL ACCESS: anyone with the URL and token has it — tasks run with full access (no permission " +
+		"FULL ACCESS: anyone with the URL and credential (the global token or a created client PIN) has it — tasks run with full access (no permission " +
 		"prompts, whatever the user's /settings mode says for their own turns; deny rules still win), " +
 		"and you may also call shell/read/write/edit/apply_patch/glob/grep/list/" +
 		"webfetch/websearch directly. A direct call runs at once in gopencode's working directory, visibly as a " +
@@ -797,17 +853,24 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 }
 
 // resolveClient finds the calling client: by Mcp-Session-Id when
-// sent (unknown id -> 404, so the client re-initializes), else
-// an implicit identity from the User-Agent and the credential
-// for session-less callers — stable across calls like an
-// initialized client's, and just as tab-less until an action
-// needs one. The identity uses the full User-Agent (bounded),
-// not the truncated display name, so agents sharing a long
-// prefix stay distinct.
-func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMethod, credential string) (*client, bool) {
+// sent (unknown id -> 404, so the client re-initializes; a
+// session issued to a different credential — a created
+// client's session presented with the global token or another
+// PIN, or the reverse — is the same unknown), else an
+// implicit identity for session-less callers: a created
+// client's PIN resolves to its registry entry directly, and a
+// global-token caller gets the User-Agent identity (the full
+// User-Agent, bounded, not the truncated display name, so
+// agents sharing a long prefix stay distinct) — stable across
+// calls like an initialized client's, and just as tab-less
+// until an action needs one.
+func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, auth authResult) (*client, bool) {
 	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
 		s.mu.Lock()
 		cl, ok := s.clients[sid]
+		if ok && !authOwnsClient(auth, cl) {
+			ok = false
+		}
 		if ok {
 			cl.lastSeen = time.Now()
 		}
@@ -818,43 +881,78 @@ func (s *server) resolveClient(w http.ResponseWriter, r *http.Request, authMetho
 		}
 		return cl, true
 	}
-	identityName := strings.Join(strings.Fields(strings.ToLower(r.UserAgent())), " ")
-	if runes := []rune(identityName); len(runes) > 256 {
-		identityName = string(runes[:256])
-	}
-	if identityName == "" {
-		identityName = "mcp client"
-	}
-	id := stableClientID(identityName, credential)
-	s.mu.Lock()
-	cl, ok := s.clients[id]
-	if ok {
-		cl.lastSeen = time.Now()
-		cl.info.AuthMethod = authMethod
-	}
-	s.mu.Unlock()
-	if ok {
-		return cl, true
-	}
 	name := sanitizeClientName(r.UserAgent())
 	if name == "" {
 		name = "MCP client"
 	}
+	var id, originID string
+	if auth.created != nil {
+		id = auth.created.ID
+		originID = auth.created.ID
+	} else {
+		identityName := strings.Join(strings.Fields(strings.ToLower(r.UserAgent())), " ")
+		if runes := []rune(identityName); len(runes) > 256 {
+			identityName = string(runes[:256])
+		}
+		if identityName == "" {
+			identityName = "mcp client"
+		}
+		id = stableClientID(identityName, auth.credential)
+	}
+	s.mu.Lock()
+	cl, ok := s.clients[id]
+	if ok {
+		cl.lastSeen = time.Now()
+		cl.info.AuthMethod = auth.method
+	}
+	s.mu.Unlock()
+	if ok {
+		// A created client renamed since its implicit
+		// connection cached shows its current name.
+		if auth.created != nil {
+			cl.info.Name = auth.created.displayName()
+			if auth.created.ReportedName != "" {
+				cl.info.ReportedName = auth.created.ReportedName
+			}
+		}
+		return cl, true
+	}
 	cl = &client{
-		info:        module.ClientInfo{ID: id, Name: name, ReportedName: name, AuthMethod: authMethod, Kind: "mcp"},
+		info:        module.ClientInfo{ID: id, Name: name, ReportedName: name, AuthMethod: auth.method, Kind: "mcp", OriginID: originID},
 		transportID: id,
 		connected:   time.Now(),
 		lastSeen:    time.Now(),
 	}
-	// A session-less caller is not linked (no initialize), but
-	// if its identity is a linked agent with a custom name,
-	// it still shows under that name.
-	if rec, found := s.store.Agent(id); found {
+	if auth.created != nil {
+		// A session-less PIN caller is the created client
+		// itself: its created name shows whatever the
+		// User-Agent says; linking (reported name, last
+		// seen) still happens on initialize only.
+		cl.info.Name = auth.created.displayName()
+		if auth.created.ReportedName != "" {
+			cl.info.ReportedName = auth.created.ReportedName
+		}
+	} else if rec, found := s.store.Agent(id); found {
+		// A session-less global-token caller is not linked
+		// (no initialize), but if its identity is a linked
+		// agent with a custom name, it still shows under
+		// that name.
 		cl.info.Name = rec.displayName()
 		cl.info.ReportedName = rec.ReportedName
 	}
 	s.addClient(cl)
 	return cl, true
+}
+
+// authOwnsClient reports whether the credential behind auth
+// is the one the session's client connected with: a created
+// client's sessions answer only to its own PIN, and a PIN
+// never answers for a global-token session.
+func authOwnsClient(auth authResult, cl *client) bool {
+	if auth.created != nil {
+		return cl.info.ID == auth.created.ID
+	}
+	return cl.info.OriginID == ""
 }
 
 // displayNameFor is the current display name of a client

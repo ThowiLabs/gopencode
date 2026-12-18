@@ -28,6 +28,23 @@ in visible tabs, one at a time in FIFO order, with full access
   refuses to start a disabled server. Edits persist into the
   `mcpServer` block of `settings.json`, preserving unknown keys;
   a damaged document is an error, never overwritten.
+- Created clients and PINs: a registry entry made ahead of
+  time under a chosen name carries its own generated PIN
+  (`pin` in `mcpserver.json`, 0600 with the rest). The PIN
+  authenticates as that entry directly (Bearer or
+  `?token=`, constant-time, same rate limit), so the created
+  name is the display name everywhere whatever the client
+  reports (`reported_name` records that), its identity is a
+  random `created:...` id that is also its tab origin key
+  (restored tabs rebind only to it, never to a
+  same-reporting global-token client or the reverse), and
+  deleting the entry revokes the PIN for the very next
+  request — live session included — while tabs, tasks and
+  history stay. Entries without a PIN are linked agents on
+  the global token; a legacy registry loads unchanged, and a
+  damaged one (a PIN equal to the global token, two entries
+  sharing a PIN, a PIN without a name) is a visible error,
+  never overwritten.
 - Linked agents: every client that connects (`initialize`) is
   remembered in the `agents` key of `mcpserver.json` (reported
   name, version, first/last seen, task count; the identity is
@@ -37,7 +54,10 @@ in visible tabs, one at a time in FIFO order, with full access
   opens the list, like `/login`: one row per agent in
   first-seen order, green when connected, muted with its
   last-seen time otherwise, tab count and titles, version,
-  auth method and task count in the selected row's info. With
+  auth method and task count in the selected row's info.
+  Created clients read `created · own PIN` (delete revokes
+  the PIN); linked agents read `linked · global token`
+  (forget drops only the entry). With
   the server stopped it shows the persisted registry and says
   so, without starting anything; an agent links by connecting,
   there is no Add row, and nothing is auto-pruned. Forgetting
@@ -59,8 +79,17 @@ in visible tabs, one at a time in FIFO order, with full access
   <agent>. Press Enter again to confirm and replace it.` —
   and only the second Enter on the same text replaces (the
   displaced agent loses its custom name and falls back to
-  its reported name, keeping tabs, tasks and history);
-  editing the text or Esc cancels the arming.
+  its reported name, keeping tabs, tasks and history; a
+  displaced created client — or a linked agent whose
+  reported name is the taken name — is deleted instead, its
+  PIN (if any) revoked, and the armed note says so);
+  editing the text or Esc cancels the arming. A created
+  client must keep a name (clearing is refused in the
+  prompt), clearing a linked agent back to a reported name
+  another entry displays is refused rather than duplicated,
+  and a global-token client whose reported name is held
+  links under a distinguishing name (`ChatGPT (linked)`),
+  so no two entries ever display the same name.
   `get_status`/`list_sessions` report each connected client
   with `name` (the display name) and `reported_name`.
 - The status strip shows the server while it runs; after
@@ -114,8 +143,10 @@ subject. Rotating the token changes the fingerprint, so the
 next connection is a new client with a fresh default tab (the
 old tabs stay until closed).
 
-Auth is the persistent static token, as
-`Authorization: Bearer <token>` or `?token=<token>`. No or
+Auth is the persistent static token or a created client's
+own PIN, as `Authorization: Bearer <credential>` or
+`?token=<credential>` (`auth_method` reads `token-header`/
+`token-query` or `pin-header`/`pin-query`). No or
 invalid credential answers `401` with a `WWW-Authenticate`
 challenge naming the protected-resource metadata, so OAuth
 discovery can plug in later. Treat the token URL like a

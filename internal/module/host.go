@@ -298,6 +298,18 @@ type ClientInfo struct {
 	Version      string
 	AuthMethod   string
 	Kind         string
+	// OriginID, when set, is the client's authoritative stable
+	// origin key: the host stamps it on the client's tabs and
+	// persists it with the session, and a restored tab carrying
+	// one rebinds only to the client presenting the same
+	// OriginID — never by display or reported name, so two
+	// clients reporting the same name (a created MCP client
+	// named Trabajo reporting ChatGPT, and ChatGPT itself on
+	// the global token) can never steal each other's tabs
+	// after a relaunch. It is a local registry id, not a
+	// credential, and is never reported to a client. Empty
+	// keeps the name-based rebind.
+	OriginID string
 }
 
 // TaskRequest is one unit of remote work: a prompt from a client.

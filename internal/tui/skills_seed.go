@@ -90,8 +90,11 @@ var skillsSeedFS embed.FS
 // forget in two steps, reported_name) — same caveat. Version
 // 18 teaches both skills custom agent names (Enter renames,
 // a taken name needs Enter again to replace, clearing
-// reverts) — same caveat.
-const skillsSeedVersion = 18
+// reverts) — same caveat. Version 19 teaches the wiki skill
+// created MCP clients and their per-client PINs (PIN auth,
+// created name in charge, exact tab origin, delete revokes)
+// — same caveat.
+const skillsSeedVersion = 19
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

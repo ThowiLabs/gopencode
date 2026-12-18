@@ -973,14 +973,17 @@ func (s *server) handleInitialize(w http.ResponseWriter, r *http.Request, msg mc
 	instructions := "gopencode runs coding tasks in the user's project, visibly in their terminal. " +
 		"Use start_task to queue a task (it returns a task_id at once), then poll get_task until it is done; " +
 		"tasks from several clients run one at a time in FIFO order. " +
-		"You have your own tabs in their terminal: start_task without session_id uses your default tab " +
-		"(created on first use, recreated if closed; reconnecting with the same client name reuses your tabs); " +
+		"You have your own temporary tabs in their terminal: start_task without session_id uses your default tab " +
+		"(created on first use, recreated if closed; reconnecting with the same client name reuses your live tabs). " +
+		"Client-created sessions are separate from the user's durable sessions: they are not saved, do not survive " +
+		"a gopencode restart, are discarded when closed, and are capped at 10 open per client identity — reuse or " +
+		"close one at the cap. Work you do in the user's own window persists with that human session. " +
 		"pass session_id to run in a specific tab — any tab from list_sessions, including the user's " +
 		"current window (yours:false) or another client's tab. You have full access to every session: " +
 		"yours:true only marks tabs bound to you, it is not a permission boundary, and you do not need " +
 		"to open a new session to act in the user's window. list_models and set_model choose the model " +
-		"of any session; close_session and rename_session manage any tab (open_session opens another " +
-		"of your own). Nothing you do steals their focus — every action is visible live in their " +
+		"of any session; close_session and rename_session manage any tab (open_session opens another temporary " +
+		"one of your own, subject to the cap). Nothing you do steals their focus — every action is visible live in their " +
 		"terminal, named as you, in whichever tab it lands. " +
 		"FULL ACCESS: anyone with the URL and credential (the global token or a created client PIN) has it — tasks run with full access (no permission " +
 		"prompts, whatever the user's /settings mode says for their own turns; deny rules still win), " +

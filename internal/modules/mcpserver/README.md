@@ -68,11 +68,10 @@ in visible tabs, one at a time in FIFO order, with full access
   name is the display name everywhere whatever the client
   reports (`reported_name` records that), its identity is a
   random `created:...` id that is also its tab origin key
-  (restored tabs rebind only to it, never to a
-  same-reporting global-token client or the reverse), and
-  deleting the entry revokes the PIN for the very next
-  request — live session included — while tabs, tasks and
-  history stay. Entries without a PIN are linked agents on
+  (live tabs bind only to it, never to a same-reporting
+  global-token client or the reverse), and deleting the entry
+  revokes the PIN for the very next request — live session
+  included — while live tabs and tasks stay until closed. Entries without a PIN are linked agents on
   the global token; a legacy registry loads unchanged, and a
   damaged one (a PIN equal to the global token, two entries
   sharing a PIN, a PIN without a name) is a visible error,
@@ -94,9 +93,9 @@ in visible tabs, one at a time in FIFO order, with full access
   so, without starting anything; an agent links by connecting,
   there is no Add row, and nothing is auto-pruned. Forgetting
   (ctrl+d or x, two-step: the row arms as "Press ctrl+d again
-  to confirm") deletes only the registry entry — tabs, tasks
-  and history are untouched, and reconnecting links the agent
-  again as new. Enter on a row opens the rename prompt
+  to confirm") deletes only the registry entry — live tabs and
+  tasks are untouched, and reconnecting links the agent again
+  as new. Enter on a row opens the rename prompt
   prefilled with the display name: a custom name is display
   only (identity, tabs and tasks never change), persists in
   the registry (also editable with the server stopped), and
@@ -111,7 +110,7 @@ in visible tabs, one at a time in FIFO order, with full access
   <agent>. Press Enter again to confirm and replace it.` —
   and only the second Enter on the same text replaces (the
   displaced agent loses its custom name and falls back to
-  its reported name, keeping tabs, tasks and history; a
+  its reported name, keeping its live tabs and tasks; a
   displaced created client — or a linked agent whose
   reported name is the taken name — is deleted instead, its
   PIN (if any) revoked, and the armed note says so);
@@ -143,9 +142,9 @@ in visible tabs, one at a time in FIFO order, with full access
   renaming it traces in that tab; closing one names itself on
   the strip and in another of the client's tabs when it has
   one. The origin (client name
-  snapshot) persists with the session and survives a relaunch;
-  exports name it (`## User (ChatGPT via MCP)`). Focus is
-  never stolen.
+  snapshot) marks the live tab and green rows left in a human
+  session; exports of that human session name it
+  (`## User (ChatGPT via MCP)`). Focus is never stolen.
 
 ## Endpoint and auth (localhost + token)
 
@@ -163,10 +162,15 @@ its tasks instead of piling up a new tab each time, and
 connecting, `tools/list`, `get_status` or `list_sessions`
 alone opens no tab — the first action that needs one
 (`start_task`, `open_session`, a direct call, a share) creates or
-reuses it. After a gopencode relaunch, the reconnecting
-client rebinds its restored tabs by their persisted origin
-(first in tab order becomes the default; extras stay owned),
-so no new tab spawns there either. Several clients connect at
+reuses it. Sessions created for a client are temporary and
+separate from the human's durable sessions: in memory only,
+never written to `sessions.db` or `openTabs`, never listed in
+`/sessions`, gone on close or gopencode exit, and capped at 10
+open per client identity. Client-origin rows written by older
+builds are hidden from restore/list, not deleted. Persistence
+of client sessions is planned later; for now the origin
+marking and restore machinery stay in place behind that
+policy. Several clients connect at
 once; different names (ChatGPT, Claude, ...) are different
 clients with separate tabs, while two simultaneous
 connections reporting the same name with the same credential
@@ -186,8 +190,9 @@ clients do not reliably do that and the conversation dies
 valid. So, after auth passes, the unknown id is bound to the
 identity the credential on that very request resolves to —
 the created client for a PIN, the linked agent for the
-global token — and the call runs normally, keeping tab, name
-and tasks. The session id is never a credential: a bad
+global token — and the call runs normally, keeping identity
+and name; any temporary tabs from before a restart are gone
+and recreate on first use. The session id is never a credential: a bad
 credential is `401` exactly as before, and a session the
 server knows but issued to a different credential is never
 re-bound under the caller (that one stays `404`).
@@ -235,25 +240,29 @@ call creates no tab and does not queue FIFO with tasks.
 
 ## Session controls (full access to every session)
 
-Each client holds a default tab (created by the first action
-that needs one, reused across reconnects, recreated by the
-next task after it closes) and may open more with
-`open_session {title?}`. `start_task` takes an explicit
+Each client holds a temporary default tab (created by the
+first action that needs one, reused across reconnects while
+gopencode stays running, recreated by the next task after it
+closes) and may open more with `open_session {title?}`, up to
+10 open per client identity; beyond the cap the call errors
+and tells the client to reuse or close one. `start_task` takes an explicit
 `session_id` to continue a specific tab; omit it for the
 default. `list_sessions` marks the caller's tabs
 `yours: true` — information, not a permission boundary:
 full access covers every session, so a client may run tasks
 and controls in any tab, including the local user's own
 window and other clients' tabs, without opening a new
-session first. `list_models` reports the selectable models
+session first; work in the human's window persists with that
+human session. `list_models` reports the selectable models
 (`provider/model` + provider, no keys/URLs) and which model
 each open session uses; `set_model` changes one session's
 model, validated against that catalog (unknown id = error
 with the valid list), never touching the user's
 selected/recent preferences — a running turn keeps its model,
 a queued task applies the new one at start. `close_session`
-closes a tab (its tasks are cancelled, the stored row
-persists); `rename_session` renames one. There is no focus
+closes a tab and cancels its tasks: a client-created temporary
+session and its history are discarded, while a human tab's
+stored row persists. `rename_session` renames one. There is no focus
 tool and no delete tool. Only a session that does not exist
 is refused as `unknown session`. Acting in a foreign tab
 never claims it: the tab keeps its owner and origin, and the

@@ -188,11 +188,11 @@ Muse, Claude Code) le encarguen tareas:
   `Nombre · MCP`, tira, rastros, `name` en
   `get_status`/`list_sessions`) reporte lo que reporte el
   cliente al conectar (`reported_name` lo registra); sus
-  pestañas se re-vinculan tras reiniciar por su clave de
-  origen exacta, nunca a un cliente con token global que
-  reporte el mismo nombre ni al revés; y borrar la entrada
-  revoca el PIN al instante (sesión viva incluida)
-  conservando pestañas, tareas e historial. En la lista se
+  pestañas vivas se vinculan por su clave de origen exacta,
+  nunca a un cliente con token global que reporte el mismo
+  nombre ni al revés; y borrar la entrada revoca el PIN al
+  instante (sesión viva incluida) conservando sus pestañas
+  vivas y tareas hasta que se cierren. En la lista se
   distinguen: `created · own PIN` frente a `linked · global
   token`. Los nombres de display son únicos entre ambos:
   tomar uno ocupado pide el segundo Enter de confirmación, y
@@ -219,13 +219,18 @@ Muse, Claude Code) le encarguen tareas:
   `cancel_task`, `get_status`, `list_sessions` y controles de
   sesión: `list_models`,
   `set_model`, `open_session`, `close_session` y
-  `rename_session`. Cada cliente tiene una pestaña por defecto
-  (se crea con la primera acción que la necesita — conectar o
-  listar herramientas no abre ninguna —, se reusa entre
-  reconexiones porque la identidad es estable por nombre +
-  huella de la credencial, y se recrea si se cierra y llega
-  otra tarea; tras reiniciar gopencode, el cliente recupera
-  sus pestañas restauradas) y puede abrir más; dos conexiones
+  `rename_session`. Cada cliente tiene una pestaña temporal
+  por defecto (se crea con la primera acción que la necesita
+  — conectar o listar herramientas no abre ninguna —, se
+  reusa entre reconexiones mientras gopencode siga corriendo
+  porque la identidad es estable por nombre + huella de la
+  credencial, y se recrea si se cierra y llega otra tarea) y
+  puede abrir más, hasta 10 abiertas por identidad; más allá
+  `open_session` da error y le dice que reutilice o cierre
+  una. Las sesiones creadas para un cliente están separadas
+  de las humanas: solo en memoria, nunca en `sessions.db` ni
+  `openTabs`, nunca en `/sessions`, y se descartan al cerrar
+  o salir de gopencode. dos conexiones
   con el mismo nombre y credencial comparten pestañas hasta
   que haya OAuth, y nombres distintos quedan separados.
   `start_task` acepta un
@@ -238,8 +243,10 @@ Muse, Claude Code) le encarguen tareas:
   abrir una sesión nueva primero; solo una sesión que no
   existe se rechaza como desconocida. Todo lo que haga en la
   ventana del usuario se ve allí en vivo, en verde y con su
-  nombre. No hay herramienta de focus ni de borrado
-  (cerrar conserva la sesión guardada). `set_model` cambia
+  nombre, y persiste con esa sesión humana. No hay
+  herramienta de focus ni de borrado: cerrar una sesión
+  temporal de cliente descarta su historial; cerrar una
+  pestaña humana conserva su sesión guardada. `set_model` cambia
   solo esa sesión, sin tocar las preferencias de modelo del
   usuario.
 - Full access (no es un ajuste: cualquiera con la URL y el
@@ -324,7 +331,7 @@ Muse, Claude Code) le encarguen tareas:
   con el servidor parado y sin arrancarlo. Un agente se vincula
   conectándose (sin fila Add, sin poda automática); olvidarlo
   con ctrl+d (confirmación en dos pasos) borra solo la entrada
-  del registro, nunca sus pestañas/tareas/historial, y al
+  del registro, nunca sus pestañas vivas ni tareas, y al
   reconectar se vincula de nuevo como nuevo. Enter en una fila
   asigna un nombre personalizado (prompt prellenado; solo
   display — identidad, pestañas y tareas no cambian — y se ve
@@ -336,7 +343,7 @@ Muse, Claude Code) le encarguen tareas:
   reemplaza al primer Enter — el prompt dice quién lo tiene y
   pide Enter otra vez para confirmar y reemplazarlo; el
   segundo Enter lo toma y el desplazado vuelve a su reportado
-  conservando pestañas/tareas/historial; editar el texto o Esc
+  conservando sus pestañas vivas y tareas; editar el texto o Esc
   cancela el armado. `get_status`/`list_sessions` reportan
   `name` (display) y `reported_name` por cliente conectado; la
   huella de la
@@ -368,9 +375,9 @@ Muse, Claude Code) le encarguen tareas:
   línea>`). Cancelar una tarea deja una fila system verde en
   su pestaña, y cada control de sesión también (abrir, cambiar
   modelo, renombrar; cerrar se nombra en la tira). El origen
-  persiste con la sesión y sobrevive a un reinicio; el export
-  lo nombra (`## User (ChatGPT via
-  MCP)`). Nunca roba el foco. Sin actividad, la fila pasa a
+  marca la pestaña viva y las filas verdes en una sesión
+  humana; el export de esa sesión lo nombra (`## User
+  (ChatGPT via MCP)`). Nunca roba el foco. Sin actividad, la fila pasa a
   idle estática y ningún tick queda armado.
 
 ## Túneles públicos para proyectos locales (/tunnels)

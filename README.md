@@ -263,8 +263,12 @@ own MCP session and its own tabs, seeing only its own tasks. Client identity
 is stable across reconnects (normalized client name + a fingerprint of the
 credential, never the raw token): a web client that reconnects per message
 reuses its default tab and its tasks instead of piling up a new tab each
-time, connecting or listing tools alone opens no tab, and after a relaunch
-the reconnecting client rebinds its restored tabs by their persisted origin.
+time, and connecting or listing tools alone opens no tab. Sessions created
+for a client are temporary and separate from the human's sessions: they live
+only in memory, are never written to `sessions.db` or `openTabs`, never
+appear in `/sessions`, do not come back after a relaunch, and are discarded
+when closed. A client may hold at most 10 open at once; beyond that
+`open_session` errors and tells it to reuse or close one.
 Two simultaneous connections with the same name and credential share one
 client's tabs until OAuth gives each its own subject; different names
 (ChatGPT, Claude, ...) stay separate. A transport session id the server
@@ -278,10 +282,10 @@ directly, so the created name is the display name everywhere
 (list, tab title, green `Name · MCP` label, strip, traces,
 `get_status`/`list_sessions` `name`) whatever the client
 reports on initialize (`reported_name` records that), its
-tabs rebind after a relaunch by its exact origin key — never
-to a same-reporting global-token client, or the reverse —
-and deleting the entry revokes the PIN at once while its
-tabs, tasks and history stay. Display names stay unique
+live tabs bind by its exact origin key — never to a
+same-reporting global-token client, or the reverse — and
+deleting the entry revokes the PIN at once while its live
+tabs and tasks stay until closed. Display names stay unique
 across created and linked entries: taking a held name needs
 the two-Enter confirmation, and a displaced created client
 is deleted (its PIN stops working) rather than renamed
@@ -318,8 +322,8 @@ task execution serializes FIFO across clients. Tools:
 host offers (the tunnels module's `tunnel_start`/`tunnel_list`/
 `tunnel_stop`/`tunnel_status` while it is enabled, dispatched
 through the host — the modules never import each other).
-A client holds a default tab (created on first use, recreated if closed) and may open
-more; `start_task` takes an explicit `session_id` to continue
+A client holds a temporary default tab (created on first use, recreated if
+closed) and may open more, up to 10 open per client identity; `start_task` takes an explicit `session_id` to continue
 a specific tab, and `list_sessions` marks the caller's own
 `yours: true` — information, not a permission boundary: full
 access covers every session, so controls, explicit-session
@@ -328,9 +332,10 @@ local user's own window and other clients' tabs, without
 opening a new session first; only a session that does not
 exist is refused as unknown. Everything the client does in
 the user's window shows there live in green, named as the
-client, exactly like in its own tab. There is no focus tool and no delete
-tool: closing a tab cancels its tasks and keeps its stored
-session. `set_model` validates against the known models
+client, exactly like in its own tab — and that work persists with the human
+session. There is no focus tool and no delete tool: closing a client-created
+tab cancels its tasks and discards its temporary history; closing a human
+tab keeps its stored session. `set_model` validates against the known models
 (unknown id = error with the valid list) and changes only
 that session — never the user's selected/recent preferences;
 a running turn keeps its model, a queued task applies the
@@ -421,9 +426,9 @@ changing its model or renaming it traces in that tab, closing
 one names itself on the strip (and in another of the client's
 tabs when it has one), all live and without stealing focus.
 The origin (client name snapshot, never the ephemeral
-connection id) persists with the session, so the green
-marking and tab dot survive a relaunch; exports name it
-(`## User (ChatGPT via MCP)`). Focus is never stolen. After
+connection id) marks the live tab and the green rows a client
+leaves in a human session; exports of that human session name
+it (`## User (ChatGPT via MCP)`). Focus is never stolen. After
 `idleSeconds`
 (default 60) with no task and no authenticated request the
 strip row goes static and no tick stays armed; the server
@@ -450,8 +455,8 @@ connected`) shows them green when connected, muted with
 last-seen otherwise, with their tabs — also with the server
 stopped, without starting it. An agent links by connecting
 (no Add row, no auto-pruning); forgetting one (ctrl+d, two-step
-confirm) deletes only the registry entry, never its tabs,
-tasks or history, and reconnecting links it again as new.
+confirm) deletes only the registry entry, never its live
+tabs or tasks, and reconnecting links it again as new.
 The list distinguishes created clients (`created · own
 PIN`, delete revokes the PIN) from linked agents (`linked ·
 global token`, forget only drops the entry). Enter on a row
@@ -468,7 +473,7 @@ linked agent holds does not replace on the first Enter — the
 prompt stays open saying who holds it and asking Enter again
 to confirm and replace it; the second Enter takes the name
 and the displaced agent falls back to its reported name,
-keeping its tabs, tasks and history. Re-entering an agent's
+keeping its live tabs and tasks. Re-entering an agent's
 own name is a no-op. `get_status`/`list_sessions` report
 `name` (the display name) and `reported_name` per connected
 client; the
@@ -566,22 +571,25 @@ parts is unverified server-side.
 
 ## Sessions, export, rewind
 
-Sessions persist in SQLite under the config dir (`sessions.db`);
-on startup the app always reopens only the tabs of the current
+Human sessions persist in SQLite under the config dir (`sessions.db`);
+on startup the app always reopens only the human tabs of the current
 directory that were open when it quit — launching from another
 directory reopens that project's own tabs, or a fresh chat when
 it has none; no setting changes this. A turn end registers its
 tab and the user's message is saved when sent, so an abrupt
 close loses nothing of a finished or running turn. Sessions
 stored before directories were recorded have no directory and
-are never reopened on startup. A tab closed before quitting
+are never reopened on startup. A human tab closed before quitting
 stays closed, while its session is still listed in the session
-list: the list shows every stored session of the current
+list: the list shows stored human sessions of the current
 directory, including untagged legacy ones, and opening one
 from there reopens it (and tags a legacy session with the
-directory). `/export` saves a conversation
+directory). Client-created MCP sessions are temporary and
+separate: never stored, listed or restored. Client-origin rows
+written by older builds are hidden from restore and `/sessions`,
+not deleted. `/export` saves a conversation
 to markdown or JSON (no `/import`).
-After the first exchange of a session, the model generates a
+After the first exchange of a human session, the model generates a
 short title for it, shown in the tab and the session list; a
 title set by renaming is never overwritten, and a failed title
 request silently keeps the default title.

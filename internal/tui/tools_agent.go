@@ -872,6 +872,10 @@ func todosForSession(sessionID string) []todoItem {
 func setTodosForSession(sessionID string, todos []todoItem) {
 	todoStore.Lock()
 	defer todoStore.Unlock()
+	if todos == nil {
+		delete(todoStore.bySession, sessionID)
+		return
+	}
 	todoStore.bySession[sessionID] = append([]todoItem(nil), todos...)
 }
 

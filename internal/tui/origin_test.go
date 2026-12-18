@@ -155,20 +155,22 @@ func TestOriginPersistRoundTrip(t *testing.T) {
 		t.Fatalf("message row origins = %+v / %+v", msgs[0].Origin, msgs[1].Origin)
 	}
 	back := rowsToSession(row, msgs)
-	if back.OriginClient != "ChatGPT" || back.OriginKind != "mcp" {
-		t.Fatalf("restored session origin = %q/%q", back.OriginClient, back.OriginKind)
+	if back.OriginClient != "ChatGPT" || back.OriginKind != "mcp" || !back.clientOwned {
+		t.Fatalf("mapped session origin = %q/%q clientOwned=%v", back.OriginClient, back.OriginKind, back.clientOwned)
 	}
 	if back.messages[0].OriginClient != "ChatGPT" || back.messages[1].OriginClient != "" {
 		t.Fatalf("restored message origins = %q / %q", back.messages[0].OriginClient, back.messages[1].OriginClient)
 	}
-	// A restored client tab starts unseen (green dot after a
-	// relaunch); a restored local tab does not.
+	// The row mapping preserves origin/clientOwned for the
+	// future persistence switch; a mapped client tab starts
+	// unseen, a local tab does not. Current restore/list
+	// policy keeps such rows hidden (persist.go).
 	if !back.unseenActivity {
-		t.Error("restored client tab is not marked unseen")
+		t.Error("mapped client tab is not marked unseen")
 	}
 	local := rowsToSession(store.SessionRow{ID: "ses_local", Title: "New session", Mode: "build"}, nil)
-	if local.unseenActivity || local.OriginClient != "" {
-		t.Error("restored local tab marked as client/unseen")
+	if local.unseenActivity || local.OriginClient != "" || local.clientOwned {
+		t.Error("mapped local tab marked as client/unseen")
 	}
 }
 

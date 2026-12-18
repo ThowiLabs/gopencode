@@ -46,8 +46,8 @@ import (
 // the permission/question panels are singleton, so two remote
 // turns at once could steal each other's prompt — but start_task
 // never fails busy: it queues. A remote turn is an ordinary turn
-// in that tab (startAgentLoopFor), so it is visible live,
-// persists like any session, and runs with full access — no
+// in that tab (startAgentLoopFor), so it is visible live and
+// runs with full access — no
 // permission panel ever appears for remote work, whatever
 // /settings says for local turns; the token is the only gate.
 // The deny rules still win, exactly like a local full-access
@@ -65,8 +65,12 @@ import (
 // renaming it leaves a green system row in that tab, closing
 // one names itself on the strip (and in another of the client's
 // tabs when it has one), and no control ever steals focus. The
-// origin is display-only and persists with the session; deleting a server
-// module leaves it inert (no client ever stamps it again).
+// origin is display-only. Sessions created for a client are
+// currently temporary and separate from human sessions (the
+// clientSessionsPersist policy in persist.go); acting in the
+// human's window still persists there, green rows included.
+// Deleting a server module leaves the marking inert (no client
+// ever stamps it again).
 //
 // Full access is not a setting: anyone with the URL and token
 // may call a bounded set of harness tools directly. The host
@@ -824,8 +828,8 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 		cmd = m.cancelDirectTool(req.directRec, "cancelled by the client")
 		reply.ok = true
 	case "list-sessions":
-		// Rebind restored tabs so they report as the caller's
-		// own after a relaunch; listing creates nothing. A
+		// Rebind any live unowned client tabs so they report
+		// as the caller's own; listing creates nothing. A
 		// fresh local tab still carries its legacy in-memory
 		// id ("s1"), which the first save would migrate —
 		// migrate it now so the id reported here is the id
@@ -852,7 +856,7 @@ func (m *Model) handleModuleHostRequest(req moduleHostRequest) tea.Cmd {
 // lands in the named tab when sessionID names one — an upload
 // lands in its client's tab even when the user is looking
 // elsewhere — and in the active tab otherwise, naming its
-// actor, persisted with that session.
+// actor; persistSession applies the client-session policy.
 func (m *Model) appendModuleTrace(trace string, actorInfo module.ClientInfo, sessionID string) {
 	if trace == "" || len(m.sessions) == 0 {
 		return
@@ -1126,8 +1130,8 @@ func (m *Model) touchServerActivity() {
 
 // clientDisplayName is the name to show for the client owning a
 // session: the live connection's display name (custom when the
-// user assigned one), else the origin snapshot persisted on
-// the tab, else a generic fallback.
+// user assigned one), else the origin snapshot on the tab,
+// else a generic fallback.
 func (m Model) clientDisplayName(sessionID string) string {
 	if m.moduleHost != nil {
 		if client, ok := m.moduleHost.sessionClients[sessionID]; ok && client.Name != "" {
@@ -1337,7 +1341,7 @@ func (m Model) moduleTaskQueuedIn(sessionID string) bool {
 // stampSessionOrigin records the client's origin (display-name
 // snapshot + reported name + channel kind) on its tab,
 // reporting whether it changed. The reported name rides along
-// so the tab rebinds after a relaunch by either name when the
+// so the tab rebinds by either name when the
 // user assigned a custom display name (rebindClientSessions);
 // a client that reports no separate name stamps its display
 // name as both.
@@ -1373,7 +1377,8 @@ func stampSessionOrigin(s *Session, client module.ClientInfo) bool {
 // (minted while another tab still held the plain name)
 // cleans up to the plain name once it is free. A tab the
 // client or user renamed to anything else keeps its title.
-// Reports whether anything changed; the caller persists.
+// Reports whether anything changed; the caller calls
+// persistSession, which applies the current policy.
 func (m *Model) refreshClientOrigin(s *Session, client module.ClientInfo) bool {
 	old := s.OriginClient
 	changed := stampSessionOrigin(s, client)
@@ -1400,7 +1405,7 @@ func (m *Model) refreshClientOrigin(s *Session, client module.ClientInfo) bool {
 // remote task leaves in its tab, so the history shows the
 // client cancelled it (a queued task's prompt never entered the
 // transcript, so the trace names its first line). The caller
-// persists the session.
+// calls persistSession, which applies the current policy.
 func (m *Model) appendCancelTrace(s *Session, rec *moduleTaskRecord, queued bool) {
 	if s == nil || rec == nil {
 		return
@@ -2437,34 +2442,51 @@ func (m *Model) unbindClientSession(sessionID string) {
 	}
 }
 
+// maxClientSessionsPerClient bounds how many tabs one client
+// identity may hold open at once (default plus extras). It is
+// a runaway-client guard, not a permission boundary: acting in
+// the human's or another client's tab does not count.
+const maxClientSessionsPerClient = 10
+
+// clientOpenSessions returns the client's open owned tabs in
+// tab order. Stale ids in the ownership set do not count.
+func (m *Model) clientOpenSessions(clientID string) []*Session {
+	state := m.ensureModuleHost()
+	set := state.clientSessions[clientID]
+	var out []*Session
+	for i := range m.sessions {
+		if set[m.sessions[i].id] {
+			out = append(out, &m.sessions[i])
+		}
+	}
+	return out
+}
+
 // normalizeOriginName is the comparison form of a client name
 // or kind for origin matching: sanitized, lower-cased,
 // whitespace collapsed — the same normalization the module
-// applies to its stable identity, so "ChatGPT" restored from
-// disk matches a reconnect reporting " chatgpt ".
+// applies to its stable identity, so "ChatGPT" on a live tab
+// matches a reconnect reporting " chatgpt ".
 func normalizeOriginName(name string) string {
 	return strings.Join(strings.Fields(strings.ToLower(sanitizeClientName(name))), " ")
 }
 
-// rebindClientSessions reattaches restored tabs to a
-// reconnecting client. Ownership (sessionClients) is in-memory
-// only, so after a relaunch the client's tabs come back with
-// their persisted origin (name snapshot + kind) but no owner;
-// without this, the first task would spawn yet another tab and
-// the restored ones would be unreachable. Every open tab whose
-// origin matches the client's normalized display or reported
-// name (a tab stamped before a rename, after it, or after the
-// name was cleared or taken by another client — the persisted
-// origin carries both names) and kind, when the client reports
-// one, and that no live client owns is bound
-// to this client — a tab another live client owns is never
-// stolen, and a local tab (empty origin) never matches. When
-// the client has no default yet, the first rebound tab in tab
-// order becomes it, deterministically; extra restored tabs
-// (explicitly opened, or pile-up from before stable identity)
-// stay owned extras the client can use or close. Rebinding
-// creates nothing, so read paths (list_sessions, list_models)
-// may call it freely.
+// rebindClientSessions reattaches live client tabs whose
+// ownership record is missing (for example after an identity
+// change that did not migrate it) to a reconnecting client.
+// While client sessions are temporary they are not restored
+// after a relaunch, so this only sees tabs still open in this
+// run; if persistence is enabled later, the same machinery
+// rebinds restored tabs by origin. Every open tab whose origin
+// matches the client's normalized display or reported name and
+// kind, when the client reports one, and that no live client
+// owns is bound to this client — a tab another live client
+// owns is never stolen, and a local tab (empty origin) never
+// matches. When the client has no default yet, the first
+// rebound tab in tab order becomes it, deterministically;
+// extra tabs stay owned extras the client can use or close.
+// Rebinding creates nothing, so read paths (list_sessions,
+// list_models) may call it freely.
 func (m *Model) rebindClientSessions(client module.ClientInfo) {
 	if client.ID == "" {
 		return
@@ -2487,7 +2509,7 @@ func (m *Model) rebindClientSessions(client module.ClientInfo) {
 		// stamped tabs: name matching never crosses the
 		// boundary, so a created client reporting ChatGPT
 		// and ChatGPT on the global token keep separate
-		// tabs across a relaunch, in either connect order.
+		// tabs, in either connect order.
 		if s.OriginID != "" || client.OriginID != "" {
 			if s.OriginID == "" || s.OriginID != client.OriginID {
 				continue
@@ -2533,9 +2555,9 @@ func (m *Model) rebindClientSessions(client module.ClientInfo) {
 
 // ownedClientSession resolves a session the client claims as
 // its own: the tab must be open and sessionClients must name
-// this client as its owner. Anything else is nil. A restored
-// tab of this client (origin persisted, owner lost in a
-// relaunch) rebinds first. On success the stored client
+// this client as its owner. Anything else is nil. A live
+// unowned tab of this client rebinds first. On success the
+// stored client
 // identity is refreshed (name/auth may have been re-reported
 // on reconnect). This is the default-tab resolver; acting in a
 // named tab goes through targetClientSession, which has no
@@ -2571,9 +2593,8 @@ func (m *Model) ownedClientSession(client module.ClientInfo, sessionID string) *
 // in: any open tab — its own, another client's, or the local
 // user's window. Full access has no ownership restriction;
 // only a session that is not open (closed or invented) is nil,
-// refused as "unknown session". The client's own restored tabs
-// rebind first, so its default/ownership bookkeeping survives
-// a relaunch, and acting in its own tab refreshes its stored
+// refused as "unknown session". The client's own live tabs
+// rebind first, and acting in its own tab refreshes its stored
 // identity like ownedClientSession. A foreign tab is returned
 // untouched: never rebound, never re-stamped with the acting
 // client's origin — the acting client is named on the rows and
@@ -2648,12 +2669,14 @@ func (m *Model) clientDisplayTitle(client module.ClientInfo, title string) strin
 }
 
 // createClientSession appends one new tab bound to the client,
-// without stealing focus: a normal session with a durable id,
-// the current model, build mode, the client's origin stamped,
-// persisted and registered as an open tab, titled as asked (a
-// custom title, so title generation never renames it away).
-// The caller decides whether it becomes the default tab and
-// what trace it carries.
+// without stealing focus: a client-owned session with a durable
+// id, the current model, build mode and the client's origin
+// stamped, titled as asked (a custom title, so title generation
+// never renames it away). persistSession/persistOpenTabs apply
+// the clientSessionsPersist policy: temporary and unregistered
+// for now, durable if that switch is enabled later. The caller
+// decides whether it becomes the default tab and what trace it
+// carries.
 func (m *Model) createClientSession(client module.ClientInfo, title string) *Session {
 	model := ""
 	if len(m.sessions) > 0 {
@@ -2663,6 +2686,7 @@ func (m *Model) createClientSession(client module.ClientInfo, title string) *Ses
 		model = m.resolveStartupModel()
 	}
 	s := newSession(NewDurableSessionID(), model, "build")
+	s.clientOwned = true
 	s.title = m.clientDisplayTitle(client, title)
 	s.customTitle = true
 	s.dir = m.cwd
@@ -2679,13 +2703,12 @@ func (m *Model) createClientSession(client module.ClientInfo, title string) *Ses
 
 // ensureClientSession creates or reuses the client's default
 // tab, without stealing focus: the live default first, then a
-// restored tab rebound by origin (relaunch + reconnect reuses
-// the same tab), and only then a new tab. Closing the default
-// tab (by the client or the local user) does not end the
-// client: the next ensure recreates a default, even while
-// extra tabs the client opened stay open — rebind only claims
-// unowned restored tabs, so it never promotes an extra over a
-// closed default.
+// live tab rebound by origin, and only then a new tab. Closing
+// the default tab (by the client or the local user) does not
+// end the client: the next ensure recreates a default while
+// extra tabs stay open, unless the client already holds the
+// per-client cap — then the first owned tab becomes the
+// default instead of creating an eleventh.
 func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) {
 	if client.ID == "" {
 		return nil, fmt.Errorf("client id is required")
@@ -2707,6 +2730,12 @@ func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) 
 		}
 		delete(state.clientDefault, client.ID)
 	}
+	if owned := m.clientOpenSessions(client.ID); len(owned) >= maxClientSessionsPerClient {
+		s := owned[0]
+		state.clientDefault[client.ID] = s.id
+		m.markClientActivity(s)
+		return s, nil
+	}
 	s := m.createClientSession(client, "")
 	state.clientDefault[client.ID] = s.id
 	return s, nil
@@ -2714,7 +2743,8 @@ func (m *Model) ensureClientSession(client module.ClientInfo) (*Session, error) 
 
 // appendClientTrace leaves the green system row a client's
 // session-control action leaves in a tab, so the history shows
-// what the client did. The caller persists the session.
+// what the client did while the tab lives. The caller calls
+// persistSession, which applies the current policy.
 func (m *Model) appendClientTrace(s *Session, client module.ClientInfo, body string) {
 	name := sanitizeClientName(client.Name)
 	if name == "" {
@@ -2745,16 +2775,20 @@ func (m *Model) noteClientControl(client module.ClientInfo, text string) {
 	m.resize()
 }
 
-// openClientSession opens one more tab for the client, without
-// stealing focus. The new tab says who opened it.
+// openClientSession opens one more temporary tab for the
+// client, without stealing focus, up to the per-client cap.
+// The new tab says who opened it.
 func (m *Model) openClientSession(client module.ClientInfo, title string) (*Session, error) {
 	if client.ID == "" {
 		return nil, fmt.Errorf("client id is required")
 	}
 	client.Name = sanitizeClientName(client.Name)
-	// Restored tabs rebind first, so opening an extra after a
-	// relaunch does not orphan them or lose the default.
+	// Live tabs rebind first, so the cap counts every tab this
+	// identity already holds.
 	m.rebindClientSessions(client)
+	if len(m.clientOpenSessions(client.ID)) >= maxClientSessionsPerClient {
+		return nil, fmt.Errorf("session limit reached: you already have %d open temporary sessions; reuse an existing session or close one before opening another", maxClientSessionsPerClient)
+	}
 	s := m.createClientSession(client, title)
 	name := client.Name
 	if name == "" {
@@ -2768,8 +2802,9 @@ func (m *Model) openClientSession(client module.ClientInfo, title string) (*Sess
 
 // closeClientSession closes one open tab the client named
 // (its own, another client's, or the user's — full access),
-// reusing closeSession: its remote tasks are cancelled, it
-// joins recently-closed, and its stored row persists (no
+// reusing closeSession: its remote tasks are cancelled. A
+// temporary client tab and its history are discarded; a human
+// tab joins recently-closed and its stored row persists (no
 // delete-row control exists). The closing tab's history and,
 // when the client has another tab, that tab both trace the
 // close; the strip names it either way. Focus never moves to
@@ -3144,7 +3179,7 @@ func (m *Model) tryStartNextModuleAction() tea.Cmd {
 		// connection): green bar, client label, white body —
 		// also in the user's window or another client's tab,
 		// where the tab's own origin is not who acted. The
-		// tab's persisted origin refreshes only when it is the
+		// tab's origin snapshot refreshes only when it is the
 		// acting client's own tab. The origin never reaches
 		// the model (agentHistory).
 		originClient, originKind := actingClientName(rec.client), sanitizeClientName(rec.client.Kind)
@@ -3505,7 +3540,7 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	// spinner, the client's origin label. No toolCallID: the
 	// agent never sees this call in its history.
 	// The row names the acting client, also in a tab it does
-	// not own; the tab's persisted origin refreshes only when
+	// not own; the tab's origin snapshot refreshes only when
 	// it is the acting client's own tab.
 	originClient, originKind := actingClientName(rec.client), sanitizeClientName(rec.client.Kind)
 	if owner, ok := state.sessionClients[s.id]; ok && owner.ID == rec.client.ID {
@@ -3693,8 +3728,9 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 	s := m.sessionByID(rec.sessionID)
 	if s == nil {
 		// The tab closed while the call ran: complete the row
-		// in the recently-closed copy so its stored history
-		// still shows the outcome.
+		// in the recently-closed copy so a human tab's stored
+		// history still shows the outcome. A temporary client
+		// tab is gone; the caller still gets the result.
 		for i := range m.closed {
 			if m.closed[i].id == rec.sessionID {
 				s = &m.closed[i]
@@ -3726,7 +3762,7 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 		s.busyTitle = ""
 		s.busyCmd = ""
 		if rec.share != nil && msg.share != nil {
-			// The persisted green trace of the share, next to
+			// The green trace of the share, next to
 			// its tool row: who shared what, and how long the
 			// temporary link lives. The link itself (with its
 			// per-file token) never lands in the transcript.
@@ -3738,7 +3774,7 @@ func (m *Model) handleModuleDirectDone(msg moduleDirectDoneMsg) tea.Cmd {
 				name, msg.share.Name, shareExpiryText(rec.share.ExpiresIn)))
 		}
 		if rec.upload != nil && msg.upload != nil {
-			// The persisted green trace of the upload
+			// The green trace of the upload
 			// request, next to its tool row: who asked for an
 			// upload URL, to where, and how long the link
 			// lives. The URL itself (with its per-upload

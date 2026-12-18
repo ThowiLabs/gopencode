@@ -104,8 +104,10 @@ var skillsSeedFS embed.FS
 // user's own window; yours is information, not a boundary) —
 // same caveat. Version 24 teaches it unknown-session-id
 // re-linking (no 404 death after a restart or tunnel drop;
-// the credential is still the gate) — same caveat.
-const skillsSeedVersion = 24
+// the credential is still the gate) — same caveat. Version 25
+// teaches it temporary client sessions (separate from human
+// sessions, cap 10) — same caveat.
+const skillsSeedVersion = 25
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

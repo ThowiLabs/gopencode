@@ -22,7 +22,7 @@ import (
 // An agent links by connecting with the URL and token; there
 // is no "add" — and no auto-pruning: forgetting is manual
 // (ctrl+d in the sub-list, two-step), deletes only the
-// registry entry (tabs, tasks and history are untouched), and
+// registry entry (live tabs and tasks are untouched), and
 // reconnecting after a forget recreates the entry as a new
 // agent.
 //
@@ -40,8 +40,8 @@ import (
 // normalized form (the identity normalization): taking a name
 // another linked agent holds arms a confirmation in the
 // prompt and only the second Enter replaces it, the displaced
-// agent falling back to its reported name with tabs, tasks
-// and history untouched. connected and tabs are computed
+// agent falling back to its reported name with live tabs and
+// tasks untouched. connected and tabs are computed
 // live, never persisted.
 
 // A created client is a registry entry the user made ahead
@@ -58,10 +58,10 @@ import (
 // never takes over. The entry id is a random "created:..."
 // id, not a name/credential fingerprint, and it is also the
 // tab origin key (module.ClientInfo.OriginID), so a created
-// client's restored tabs rebind only to it — never to a
+// client's live tabs bind only to it — never to a
 // same-reporting global-token client, or the reverse.
 // Deleting a created entry revokes its PIN at once (auth
-// reads the registry live); its tabs, tasks and history are
+// reads the registry live); its live tabs and tasks are
 // untouched, exactly like forgetting a linked agent, except
 // that reconnecting cannot recreate it: the PIN is gone.
 // Entries without a pin are the auto-linked agents above:
@@ -453,7 +453,7 @@ type renameOutcome struct {
 // holder (displaceLocked: a linked holder falls back to its
 // reported name; a created holder, or one whose reported
 // name is the taken name, is deleted and its PIN, if any,
-// stops working). Ids, PINs, tabs, tasks and history of the
+// stops working). Ids, PINs, live tabs and tasks of the
 // renamed entry are untouched.
 func (s *secretStore) RenameAgent(id, custom string, confirmed bool) (renameOutcome, error) {
 	s.mu.Lock()
@@ -575,7 +575,7 @@ func (s *secretStore) UncountAgentTask(id string) {
 }
 
 // ForgetAgent deletes one registry entry, saved atomically.
-// It reports the forgotten record; tabs, tasks and history
+// It reports the forgotten record; live tabs and tasks
 // are not touched (they are the host's, keyed by the same
 // identity, and a reconnect recreates the entry).
 func (s *secretStore) ForgetAgent(id string) (agentRecord, bool, error) {

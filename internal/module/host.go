@@ -350,7 +350,7 @@ type ClosableModule interface {
 // or a custom name the user assigned in the module's settings —
 // display only, identity and tab/task ownership never change
 // with it); ReportedName is what the client reported, kept
-// alongside so restored tabs rebind by either name after a
+// alongside so live tabs rebind by either name after a
 // rename ("" when it is the same as Name); Version is what the
 // client reported;
 // AuthMethod names how it authenticated ("token-header",
@@ -360,11 +360,12 @@ type ClosableModule interface {
 // messages, so the TUI can mark them without knowing which module
 // connected the client. The host keeps dedicated sessions per
 // client ID: one default tab, plus any extra tabs the client
-// opens for itself. Tabs restored from disk carry the persisted
-// origin but no live owner; the host rebinds them to a client
-// whose name and kind match that origin (never stealing a tab a
-// different live client owns), so a relaunch + reconnect reuses
-// the same tabs instead of spawning new ones.
+// opens for itself, capped by the host. Client-created
+// sessions are currently temporary and separate from human
+// sessions; the origin marking and restore machinery stay in
+// place so persistence can be enabled later by policy. Live
+// unowned tabs rebind by origin (never stealing a tab a
+// different live client owns).
 type ClientInfo struct {
 	ID           string
 	Name         string
@@ -373,14 +374,13 @@ type ClientInfo struct {
 	AuthMethod   string
 	Kind         string
 	// OriginID, when set, is the client's authoritative stable
-	// origin key: the host stamps it on the client's tabs and
-	// persists it with the session, and a restored tab carrying
-	// one rebinds only to the client presenting the same
-	// OriginID — never by display or reported name, so two
-	// clients reporting the same name (a created MCP client
-	// named Trabajo reporting ChatGPT, and ChatGPT itself on
-	// the global token) can never steal each other's tabs
-	// after a relaunch. It is a local registry id, not a
+	// origin key: the host stamps it on the client's tabs, and
+	// a tab carrying one rebinds only to the client presenting
+	// the same OriginID — never by display or reported name,
+	// so two clients reporting the same name (a created MCP
+	// client named Trabajo reporting ChatGPT, and ChatGPT
+	// itself on the global token) can never steal each other's
+	// tabs. It is a local registry id, not a
 	// credential, and is never reported to a client. Empty
 	// keeps the name-based rebind.
 	OriginID string
@@ -719,34 +719,39 @@ type RequestUploadResult struct {
 // modules. StartTask accepts work from any number of clients at
 // once; execution serializes FIFO behind the host, so StartTask
 // returns a queued handle instead of a busy error. Each task is a
-// normal turn in one of the client's tabs: visible live,
-// persisted like any session, run with full access (no
-// permission prompts, whatever /settings says for local turns)
+// normal turn in the target tab: visible live and run with
+// full access (no permission prompts, whatever /settings says
+// for local turns)
 // and governed by the same deny rules as a local turn.
 type TaskHost interface {
 	// EnsureClient creates (or reuses) the client's default
-	// tab without stealing focus: an existing default is
-	// reused, restored origin-matching tabs are rebound (the
-	// first in tab order becomes the default), and only then
-	// is a new tab created. It is for the first action that
-	// needs a tab — merely connecting, listing tools or
+	// temporary tab without stealing focus: an existing
+	// default is reused, live origin-matching tabs are rebound
+	// (the first in tab order becomes the default), and only
+	// then is a new tab created. It is for the first action
+	// that needs a tab — merely connecting, listing tools or
 	// reading status must not call it, or reconnecting clients
 	// pile up tabs. Closing the default tab does not end the
 	// client: the next EnsureClient or task without a session
-	// recreates it, even while extra tabs stay open.
+	// recreates it while extra tabs stay open, unless the
+	// per-client cap is already reached, in which case an
+	// existing owned tab becomes the default.
 	EnsureClient(ctx context.Context, client ClientInfo) (SessionInfo, error)
-	// OpenSession creates one more tab bound to the client,
-	// titled title (the client's name when empty), without
-	// stealing focus. The new tab is origin-stamped like the
-	// default one and carries a visible trace of who opened
-	// it. A client may hold several tabs at once; tasks name
-	// the tab they continue.
+	// OpenSession creates one more temporary tab bound to the
+	// client, titled title (the client's name when empty),
+	// without stealing focus. The new tab is origin-stamped
+	// like the default one and carries a visible trace of who
+	// opened it. A client may hold at most the host's cap of
+	// open tabs at once; beyond it OpenSession errors and the
+	// client must reuse or close one. Tasks name the tab they
+	// continue.
 	OpenSession(ctx context.Context, client ClientInfo, title string) (SessionInfo, error)
 	// CloseSession closes any open tab the client names — its
 	// own, another client's, or the local user's (full
-	// access): its queued/running remote tasks are cancelled,
-	// the tab joins the recently-closed list and its stored
-	// row persists (deleting a row is the local user's alone,
+	// access): its queued/running remote tasks are cancelled.
+	// A temporary client tab and its history are discarded; a
+	// human tab joins recently-closed and its stored row
+	// persists (deleting a row is the local user's alone,
 	// never a client's). Only a session that is not open is
 	// refused as unknown. The returned info describes the tab
 	// as it was when closed.
@@ -844,8 +849,8 @@ type TaskHost interface {
 	RequestUpload(ctx context.Context, req RequestUploadRequest) (RequestUploadResult, error)
 	// ListSessions reports every open tab, local and dedicated.
 	// The calling client (zero ClientInfo for none) first
-	// rebinds its restored origin-matching tabs, so they report
-	// as its own after a relaunch; listing never creates a tab.
+	// rebinds its live origin-matching tabs, so they report as
+	// its own; listing never creates a tab.
 	ListSessions(client ClientInfo) []SessionInfo
 	// Status reports the host side of a status answer.
 	Status() HostStatus

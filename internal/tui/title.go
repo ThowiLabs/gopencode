@@ -212,12 +212,14 @@ func sessionFirstUserMessage(s *Session) string {
 }
 
 // shouldGenerateTitle reports whether a session still needs an
-// automatic title: it has not been renamed by the user.
+// automatic title: it is durable and has not been renamed by
+// the user. Temporary client sessions keep the client/given
+// title; no model call is spent titling them.
 // Opencode's isUntitled checks the title against the exact
 // "New session - <ISO>" fallback; gopencode tracks the same
 // fact directly in Session.customTitle (set by renameSubmit).
 func shouldGenerateTitle(s *Session) bool {
-	return s != nil && !s.customTitle
+	return s != nil && !s.customTitle && !s.isTemporaryClientSession()
 }
 
 // applyGeneratedTitle stores a generated title on the session,
@@ -229,7 +231,7 @@ func shouldGenerateTitle(s *Session) bool {
 // TitleChanged guard drops a stale rename).
 func applyGeneratedTitle(s *Session, title string) bool {
 	title = strings.TrimSpace(title)
-	if s == nil || s.customTitle || title == "" || title == s.title {
+	if s == nil || s.customTitle || s.isTemporaryClientSession() || title == "" || title == s.title {
 		return false
 	}
 	s.title = title

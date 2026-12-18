@@ -26,8 +26,12 @@ import (
 // window: full access has no session-ownership restriction,
 // and only a session that is not open is refused as "unknown
 // session". There is no focus tool (a client never steals the
-// user's view) and no delete tool (closing a tab keeps its
-// stored session). Every control is visible live in the TUI:
+// user's view) and no delete tool. Sessions created for a
+// client are temporary and separate from the human's durable
+// sessions: not saved, not restored, capped at 10 open per
+// client identity, and discarded on close. Acting in the
+// human's window is different — that session persists, green
+// client rows included. Every control is visible live in the TUI:
 // a green trace row in the affected tab naming the acting
 // client, and the strip naming the client and the action.
 //
@@ -67,7 +71,9 @@ func baseToolDefinitions() []mcpproto.Tool {
 				"the user's current window (yours:false) or another client's tab: you have full " +
 				"access to every session and do not need to open a new session to act. Omit " +
 				"session_id to use your default tab, which is created on first use and recreated " +
-				"if you closed it.",
+				"if you closed it. Your own sessions are temporary: they are not saved, do not " +
+				"survive a gopencode restart, and are capped at 10 open per client identity. " +
+				"Work in the user's window persists with that human session.",
 			InputSchema: schema(`{"type":"object","properties":{` +
 				`"prompt":{"type":"string","description":"The task for the agent, in full."},` +
 				`"session_id":{"type":"string","description":"Optional: run in this tab (any session_id from list_sessions, including the user's window with yours:false — full access). Omit for your default tab."}},` +
@@ -106,7 +112,8 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Title: "Get gopencode status",
 			Description: "The server and application status: working directory, model, permission mode, " +
 				"full access for anyone with the URL (direct harness tools), connected clients, queued/running " +
-				"tasks and idle state.",
+				"tasks and idle state. Client-created sessions are temporary, separate from the user's " +
+				"durable sessions, and capped at 10 open per client identity.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
 			Annotations: &mcpproto.ToolAnnotations{
 				Title: "Get gopencode status", ReadOnlyHint: true, IdempotentHint: true,
@@ -116,8 +123,9 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Name:  "list_sessions",
 			Title: "List sessions",
 			Description: "Every open session/tab in gopencode, local and per-client, with model, mode and " +
-				"running state. yours:true marks tabs bound to you; yours:false tabs — the user's own " +
-				"window, other clients' tabs — are equally available to you: full access, no " +
+				"running state. yours:true marks temporary tabs bound to you (not saved, gone on " +
+				"restart, max 10 open for your identity); yours:false tabs — the user's own durable " +
+				"window, other clients' temporary tabs — are equally available to you: full access, no " +
 				"restriction. start_task, set_model, close_session and rename_session accept any " +
 				"session_id listed here.",
 			InputSchema: schema(`{"type":"object","properties":{},"additionalProperties":false}`),
@@ -154,9 +162,11 @@ func baseToolDefinitions() []mcpproto.Tool {
 		{
 			Name:  "open_session",
 			Title: "Open a session tab",
-			Description: "Open a new tab bound to you, next to your default tab, without taking the user's " +
-				"focus. Returns its session_id; pass it to start_task to run tasks there. You may hold " +
-				"several tabs at once. The new tab is visible in the user's terminal.",
+			Description: "Open a new temporary tab bound to you, next to your default tab, without taking " +
+				"the user's focus. Returns its session_id; pass it to start_task to run tasks there. " +
+				"Client sessions are not saved and do not survive a gopencode restart. You may hold " +
+				"at most 10 open sessions for your identity (default included); at the cap, reuse an " +
+				"existing session or close one first. The new tab is visible in the user's terminal.",
 			InputSchema: schema(`{"type":"object","properties":{` +
 				`"title":{"type":"string","description":"Optional tab title (your name when omitted)."}},` +
 				`"additionalProperties":false}`),
@@ -169,8 +179,9 @@ func baseToolDefinitions() []mcpproto.Tool {
 			Title: "Close a session tab",
 			Description: "Close any open tab (session_id from list_sessions — your own, another " +
 				"client's, or the user's window; full access): its queued/running tasks " +
-				"are cancelled and the tab leaves the strip, but its stored session is kept — this never " +
-				"deletes history. Closing your default tab is fine; your next task without session_id " +
+				"are cancelled and the tab leaves the strip. Closing a client-created temporary " +
+				"session discards its history; closing the user's human tab keeps its stored " +
+				"session. Closing your default tab is fine; your next task without session_id " +
 				"recreates it.",
 			InputSchema: schema(`{"type":"object","properties":{` +
 				`"session_id":{"type":"string","description":"The session to close (any session_id from list_sessions — full access)."}},` +

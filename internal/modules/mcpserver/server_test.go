@@ -1241,7 +1241,8 @@ func TestMCPServerSessionControls(t *testing.T) {
 	// self-refuse the user's window.
 	instructions, _ := initA["result"].(map[string]any)["instructions"].(string)
 	for _, want := range []string{"open_session", "list_sessions", "yours:true", "set_model", "close_session",
-		"full access to every session", "not a permission boundary", "do not need"} {
+		"full access to every session", "not a permission boundary", "do not need",
+		"temporary", "not saved", "restart", "10 open", "user's own window persists"} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions %q do not mention %q", instructions, want)
 		}

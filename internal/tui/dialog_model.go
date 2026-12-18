@@ -1254,9 +1254,12 @@ func (m *Model) renameSubmit() {
 			if m.sessions[i].id == m.renameTarget {
 				m.sessions[i].title = title
 				m.sessions[i].customTitle = true
-				// Keep the stored row in sync (persist.go); a
-				// session never saved yet has no row: no-op.
-				RenamePersistedSession(m.sessionStore, m.sessions[i].id, title)
+				// Keep a durable stored row in sync
+				// (persist.go); temporary client sessions and
+				// sessions never saved yet have no row.
+				if !m.sessions[i].isTemporaryClientSession() {
+					RenamePersistedSession(m.sessionStore, m.sessions[i].id, title)
+				}
 				break
 			}
 		}

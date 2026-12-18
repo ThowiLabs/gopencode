@@ -41,28 +41,34 @@ type Session struct {
 	// todowrite has completed in this session yet; an empty
 	// non-nil list means the model cleared it.
 	todos []todoItem
+	// clientOwned marks a tab created for an external client,
+	// as opposed to a human session the client merely acts in.
+	// It is identity, not the persistence policy: persist.go's
+	// clientSessionsPersist switch decides whether such tabs
+	// are currently temporary or durable.
+	clientOwned bool
 	// OriginClient/OriginKind: the external client this tab
 	// belongs to (display-name snapshot + channel, as on
-	// Message), stamped when the client's tab is ensured and
-	// persisted with the session, so the tab's green indicator
-	// survives a relaunch. OriginReported is the name the
-	// client reported, persisted alongside so the tab rebinds
-	// after a relaunch by either name when the user assigned
-	// a custom one (module_host.go). Empty is a local tab.
+	// Message), stamped when the client's tab is ensured.
+	// The marking stays on the session (and in the store row
+	// shape) even while client sessions are temporary, so
+	// enabling their persistence later is a policy switch,
+	// not a data-model rewrite. OriginReported is the name
+	// the client reported, kept alongside so a live tab can
+	// rebind by either name when the user assigned a custom
+	// one (module_host.go). Empty is a local tab.
 	// unseenActivity is the in-memory "the client did
-	// something here since you last
-	// looked" flag behind the tab's green dot: set by remote
-	// activity while another tab is active (and on restore of
-	// an origin tab), cleared when the tab is visited. Never
+	// something here since you last looked" flag behind the
+	// tab's green dot: set by remote activity while another
+	// tab is active, cleared when the tab is visited. Never
 	// persisted.
 	OriginClient   string
 	OriginReported string
 	OriginKind     string
 	// OriginID is the created client's authoritative origin
-	// key (module.ClientInfo.OriginID), persisted with the
-	// session: a restored tab carrying one rebinds only to
-	// that exact client, never by name. Empty is a local tab
-	// or a name-bound client tab.
+	// key (module.ClientInfo.OriginID): a tab carrying one
+	// rebinds only to that exact client, never by name.
+	// Empty is a local tab or a name-bound client tab.
 	OriginID       string
 	unseenActivity bool
 	// Busy phase (piece 8, ocd app/busy.rs Phase): what the
@@ -240,12 +246,14 @@ func (m *Model) switchSessionIndex(i int) bool {
 }
 
 // closeSession closes the tab at index i (ocd: middle-click on a
-// tab, or the tab menu's Close). The closed session is kept for the
-// "Recently closed tabs" menu. At least one session always remains:
-// closing the only tab opens a fresh empty one. The open-tab
-// record is updated, so the closed tab stays closed after a
-// restart (its row stays in the store, so /sessions still lists
-// it — close only drops the tab, delete drops the row).
+// tab, or the tab menu's Close). A human session is kept for the
+// "Recently closed tabs" menu; a currently temporary client
+// session is discarded with its history. At least one session
+// always remains: closing the only tab opens a fresh empty one.
+// The open-tab record is updated, so a closed human tab stays
+// closed after a restart (its row stays in the store, so
+// /sessions still lists it — close only drops the tab, delete
+// drops the row).
 func (m *Model) closeSession(i int) {
 	if i < 0 || i >= len(m.sessions) {
 		return
@@ -254,10 +262,16 @@ func (m *Model) closeSession(i int) {
 	// (module_host.go); its queued local steers go with it too.
 	m.discardInbox(&m.sessions[i])
 	m.cancelModuleTasksForSession(m.sessions[i].id)
+	if m.sessions[i].isTemporaryClientSession() {
+		deleteRewindSession(m.sessions[i].id)
+		setTodosForSession(m.sessions[i].id, nil)
+	}
 	if len(m.sessions) == 1 {
 		m.saveSession()
 		closed := m.sessions[0]
-		m.closed = appendClosed(m.closed, closed)
+		if !closed.isTemporaryClientSession() {
+			m.closed = appendClosed(m.closed, closed)
+		}
 		cur := m.sessions[0]
 		m.nextID++
 		m.sessions = []Session{newSession(fmt.Sprintf("s%d", m.nextID), cur.model, cur.mode)}
@@ -271,7 +285,9 @@ func (m *Model) closeSession(i int) {
 	if closingActive {
 		m.saveSession()
 	}
-	m.closed = appendClosed(m.closed, m.sessions[i])
+	if !m.sessions[i].isTemporaryClientSession() {
+		m.closed = appendClosed(m.closed, m.sessions[i])
+	}
 	m.sessions = append(m.sessions[:i], m.sessions[i+1:]...)
 	if i < m.active {
 		m.active--
@@ -285,9 +301,10 @@ func (m *Model) closeSession(i int) {
 }
 
 // closeOtherSessions closes every tab except the one at index
-// keep, via closeSession — so each closed tab joins the
-// recently-closed list and the open-tab record is updated the
-// same way as a single close.
+// keep, via closeSession — so each closed human tab joins the
+// recently-closed list, temporary client tabs are discarded,
+// and the open-tab record is updated the same way as a single
+// close.
 func (m *Model) closeOtherSessions(keep int) {
 	if keep < 0 || keep >= len(m.sessions) {
 		return
@@ -326,12 +343,17 @@ func (m *Model) deleteSession(id string) {
 	// (module_host.go); its queued local steers go with it too.
 	m.discardInbox(&m.sessions[idx])
 	m.cancelModuleTasksForSession(id)
-	// Deleting drops the stored row too, or the session would
-	// come back on the next startup (persist.go). A session that
-	// was never saved (legacy id) has no row: a silent no-op.
-	// Its rewind checkpoints go with it (rewind.go).
-	DeletePersistedSession(m.sessionStore, id)
+	// Deleting a durable session drops the stored row too, or
+	// it would come back on the next startup (persist.go). A
+	// currently temporary client session has no row to drop;
+	// deleting its tab must not reach into any pre-policy row
+	// that happens to share the id. Its rewind checkpoints go
+	// with it (rewind.go).
+	if !m.sessions[idx].isTemporaryClientSession() {
+		DeletePersistedSession(m.sessionStore, id)
+	}
 	deleteRewindSession(id)
+	setTodosForSession(id, nil)
 	m.deleteArmed = ""
 	if len(m.sessions) == 1 {
 		m.saveSession()

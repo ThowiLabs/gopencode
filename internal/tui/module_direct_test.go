@@ -177,7 +177,7 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 	}
 
 	// Rows: green origin, completed, no toolCallID (the agent
-	// history skips them), persisted with Detail/Patch.
+	// history skips them), live in the temporary tab only.
 	tab := m.sessionByID(aDefault.ID)
 	if tab == nil || tab.running {
 		t.Fatalf("client tab = %+v, want present and not faking a turn", tab)
@@ -206,18 +206,8 @@ func TestModuleDirectToolsRunVisible(t *testing.T) {
 			t.Fatalf("agent history carries a direct call: %+v", msg)
 		}
 	}
-	stored, err := LoadPersistedSession(m.sessionStore, aDefault.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	storedTools := 0
-	for _, msg := range stored.messages {
-		if msg.Role == "tool" && msg.OriginClient == "ChatGPT" && msg.Detail != "" {
-			storedTools++
-		}
-	}
-	if storedTools != 6 {
-		t.Fatalf("stored direct rows = %d, want 6 persisted", storedTools)
+	if _, err := LoadPersistedSession(m.sessionStore, aDefault.ID); err == nil {
+		t.Fatal("temporary client tab reached the store")
 	}
 	// The rendered tab shows the green label over the rows.
 	m.active = indexOfSession(m, aDefault.ID)

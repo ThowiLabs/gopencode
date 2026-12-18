@@ -727,7 +727,7 @@ func TestModuleListPromptRenameFlow(t *testing.T) {
 	}
 }
 
-// TestModuleClientRenameRebindAndRetitle: a restored tab
+// TestModuleClientRenameRebindAndRetitle: a live unowned tab
 // stamped with a custom display name rebinds to the client
 // reporting its reported name (name cleared or taken while
 // the app was closed), and the auto-title follows the current
@@ -742,6 +742,7 @@ func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
 		s.title = title
 		s.customTitle = true
 		s.dir = m.cwd
+		s.clientOwned = true
 		s.OriginClient = display
 		s.OriginReported = reported
 		s.OriginKind = "mcp"
@@ -753,7 +754,7 @@ func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
 		restored("ses_titled", "Research", "Trabajo", "ChatGPT"),
 	)
 
-	// Cleared while closed: display is the reported name
+	// Cleared while unowned: display is the reported name
 	// again; the tab rebinds by the persisted reported name
 	// and its auto-title reverts.
 	gpt := module.ClientInfo{ID: "stable-gpt", Name: "ChatGPT", ReportedName: "ChatGPT", Kind: "mcp"}
@@ -768,7 +769,7 @@ func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
 		t.Errorf("display name = %q, want ChatGPT", got)
 	}
 
-	// Renamed while closed, legacy origin (reported only):
+	// Renamed while unowned, legacy origin (reported only):
 	// rebinds by reported name, auto-title takes the custom
 	// name, origin restamps with both.
 	claude := module.ClientInfo{ID: "stable-claude", Name: "Claude trabajo", ReportedName: "Claude", Kind: "mcp"}
@@ -812,7 +813,7 @@ func TestModuleClientRenameRebindAndRetitle(t *testing.T) {
 	}
 }
 
-// TestModuleCreatedClientExactOriginRebind: a restored tab
+// TestModuleCreatedClientExactOriginRebind: a live unowned tab
 // stamped with a created client's origin key rebinds only to
 // that exact client — a global-token client reporting the
 // same name connecting first gets its own tab and never
@@ -827,6 +828,7 @@ func TestModuleCreatedClientExactOriginRebind(t *testing.T) {
 		s.title = title
 		s.customTitle = true
 		s.dir = m.cwd
+		s.clientOwned = true
 		s.OriginClient = display
 		s.OriginReported = reported
 		s.OriginKind = "mcp"
@@ -852,7 +854,7 @@ func TestModuleCreatedClientExactOriginRebind(t *testing.T) {
 		t.Fatal("global client owns the created client's tab")
 	}
 
-	// The created client, renamed while closed: rebinds by
+	// The created client, renamed while unowned: rebinds by
 	// its origin key, title and origin follow the new name.
 	created := module.ClientInfo{ID: "created:aaa", Name: "Oficina", ReportedName: "ChatGPT", Kind: "mcp", OriginID: "created:aaa"}
 	s, err = m.ensureClientSession(created)

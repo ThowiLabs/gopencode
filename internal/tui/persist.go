@@ -88,12 +88,56 @@ func CloseSessionStore(st *store.Store) error {
 // ("ses_" + descending identifier) for a new session tab.
 func NewDurableSessionID() string { return store.NewSessionID() }
 
+// clientSessionsPersist is the single policy switch for
+// sessions created for external clients. It is false for now:
+// those sessions are temporary and separate from the human's
+// durable sessions — never written to sessions.db, never put
+// in openTabs, never restored or listed in /sessions, and gone
+// when closed or when gopencode exits. Persistence is planned
+// later; the origin marking, store columns and restore/list
+// machinery deliberately stay intact so enabling it is this
+// switch (plus tests/docs), not a rewrite. A client acting in
+// the human's own window is unaffected either way: that human
+// session persists, green client rows included.
+const clientSessionsPersist = false
+
+// isClientSession reports whether s was created for an
+// external client. Origin fields count as well as clientOwned
+// so a pre-policy stored client row, if it ever reaches memory,
+// is classified the same way. A human session containing
+// green client messages has neither mark and stays human.
+func (s Session) isClientSession() bool {
+	return s.clientOwned || s.OriginClient != "" || s.OriginReported != "" ||
+		s.OriginKind != "" || s.OriginID != ""
+}
+
+// isTemporaryClientSession applies the current policy above.
+func (s Session) isTemporaryClientSession() bool {
+	return !clientSessionsPersist && s.isClientSession()
+}
+
+// storedClientOrigin is isClientSession for a store row: any
+// origin mark means the row was a client's session. Rows with
+// no origin (including legacy rows written before origin
+// existed) are the human's.
+func storedClientOrigin(origin store.Origin) bool {
+	return origin.Client != "" || origin.Reported != "" || origin.Kind != "" || origin.ID != ""
+}
+
+// storedSessionVisible applies the policy to restore/list:
+// while client sessions are temporary, pre-policy client rows
+// are hidden — never deleted — and human/origin-less rows
+// behave exactly as before.
+func storedSessionVisible(origin store.Origin) bool {
+	return clientSessionsPersist || !storedClientOrigin(origin)
+}
+
 // PersistSession saves one TUI session (row + full transcript) to
 // the store. Sessions with the old in-memory ids ("s1", "s2", …)
 // are skipped: they have no durable identity yet — the
 // integration step gives them one before the first save.
 func PersistSession(st *store.Store, s Session) error {
-	if st == nil || !isDurableSessionID(s.id) {
+	if st == nil || !isDurableSessionID(s.id) || s.isTemporaryClientSession() {
 		return nil
 	}
 	row, msgs := sessionToRows(s)
@@ -117,8 +161,10 @@ func LoadPersistedSession(st *store.Store, id string) (Session, error) {
 }
 
 // ListPersistedSessions returns every stored session, newest
-// updated first, with preview + message count (for the session
-// list dialog).
+// updated first, with preview + message count. Callers that
+// restore or list for the human apply storedSessionVisible;
+// the raw list stays complete so pre-policy client rows are
+// hidden, not destroyed.
 func ListPersistedSessions(st *store.Store) ([]store.SessionSummary, error) {
 	if st == nil {
 		return nil, nil
@@ -191,7 +237,11 @@ func (m *Model) openSessionStore(path string) {
 	pruneRewindSessions(keep)
 }
 
-// loadPersistedSessions rebuilds the tab strip from the store.
+// loadPersistedSessions rebuilds the human tab strip from the
+// store. While clientSessionsPersist is false, stored client
+// rows are skipped in both branches (hidden, not deleted), so
+// a relaunch never brings client tabs back.
+//
 // When the open-tab record exists (settings.json "openTabs",
 // prefs.go), only the tabs that were open at quit come back, in
 // strip order, with the recorded active tab active. A tab closed
@@ -228,7 +278,7 @@ func (m *Model) loadPersistedSessions() {
 		var loaded []Session
 		for _, id := range openIDs {
 			sum, exists := byID[id]
-			if !exists || sum.MessageCount == 0 {
+			if !exists || sum.MessageCount == 0 || !storedSessionVisible(sum.Origin) {
 				continue
 			}
 			if sessionDirMatches(sum.Directory, m.cwd) {
@@ -270,7 +320,7 @@ func (m *Model) loadPersistedSessions() {
 	}
 	var loaded []Session
 	for i := len(list) - 1; i >= 0; i-- { // oldest first
-		if list[i].MessageCount == 0 {
+		if list[i].MessageCount == 0 || !storedSessionVisible(list[i].Origin) {
 			continue
 		}
 		if !sessionDirMatches(list[i].Directory, m.cwd) {
@@ -304,23 +354,25 @@ type sessionListEntry struct {
 }
 
 // sessionListEntries builds the /sessions rows (dialog_model.go):
-// the restored tabs first, most recent first, then the stored
-// sessions of this directory that are not open as tabs — a tab
-// closed on purpose stays closed on startup, but it is still
-// listed here and can be reopened. A stored session with no
-// recorded directory (stored before directories were recorded)
-// is listed too: it predates directory tagging and could belong
-// to any directory. Stored sessions of other directories are
-// not listed. Sessions with no messages are skipped (ocd only
-// persists a session once it has a message). q is the typed
-// filter, already lower-cased: a row matches when its title or
-// message text contains it.
+// human sessions only while client sessions are temporary —
+// open human tabs first, most recent first, then stored human
+// sessions of this directory that are not open as tabs. A human
+// tab closed on purpose stays closed on startup, but it is
+// still listed here and can be reopened. A stored session with
+// no recorded directory (stored before directories were
+// recorded) is listed too: it predates directory tagging and
+// could belong to any directory. Stored sessions of other
+// directories are not listed, and pre-policy client-origin
+// rows are hidden without being deleted. Sessions with no
+// messages are skipped (ocd only persists a session once it has
+// a message). q is the typed filter, already lower-cased: a row
+// matches when its title or message text contains it.
 func (m *Model) sessionListEntries(q string) []sessionListEntry {
 	var out []sessionListEntry
 	seen := map[string]bool{}
 	for i := len(m.sessions) - 1; i >= 0; i-- {
 		s := m.sessions[i]
-		if len(s.messages) == 0 {
+		if len(s.messages) == 0 || s.isTemporaryClientSession() {
 			continue
 		}
 		if q != "" && !sessionMatchesQuery(s, q) {
@@ -338,7 +390,7 @@ func (m *Model) sessionListEntries(q string) []sessionListEntry {
 		return out
 	}
 	for _, sum := range list { // newest updated first
-		if seen[sum.ID] || sum.MessageCount == 0 {
+		if seen[sum.ID] || sum.MessageCount == 0 || !storedSessionVisible(sum.Origin) {
 			continue
 		}
 		// Another directory's session stays out; an
@@ -383,7 +435,9 @@ func (m *Model) openStoredSession(id string) bool {
 		return false
 	}
 	s, err := LoadPersistedSession(m.sessionStore, id)
-	if err != nil {
+	if err != nil || s.isTemporaryClientSession() {
+		// A pre-policy client row stays hidden while client
+		// sessions are temporary; it is not deleted.
 		return false
 	}
 	if s.dir == "" {
@@ -420,7 +474,7 @@ func sessionDirMatches(dir, cwd string) bool {
 // error is recorded as a discreet warning (m.persistWarn) and
 // cleared on the next successful save. A nil store is a no-op.
 func (m *Model) persistSession(s *Session) {
-	if m.sessionStore == nil {
+	if m.sessionStore == nil || s == nil || s.isTemporaryClientSession() {
 		return
 	}
 	// The session belongs to the directory it is saved from
@@ -458,8 +512,10 @@ func (m *Model) persistSession(s *Session) {
 	m.persistWarn = ""
 }
 
-// persistAllSessions saves every open tab with a transcript (ocd
-// only persists a session once it has a message). Used on quit.
+// persistAllSessions saves every durable open tab with a
+// transcript (ocd only persists a session once it has a
+// message); temporary client tabs are skipped by persistSession.
+// Used on quit.
 func (m *Model) persistAllSessions() {
 	for i := range m.sessions {
 		if len(m.sessions[i].messages) == 0 {
@@ -484,12 +540,12 @@ func (m *Model) persistOpenTabs() {
 	}
 	ids := []string{}
 	for i := range m.sessions {
-		if isDurableSessionID(m.sessions[i].id) {
+		if isDurableSessionID(m.sessions[i].id) && !m.sessions[i].isTemporaryClientSession() {
 			ids = append(ids, m.sessions[i].id)
 		}
 	}
 	active := ""
-	if isDurableSessionID(m.cur().id) {
+	if isDurableSessionID(m.cur().id) && !m.cur().isTemporaryClientSession() {
 		active = m.cur().id
 	}
 	saveOpenTabsForDir(m.cwd, ids, active)
@@ -599,16 +655,18 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 		mode:        row.Mode,
 		dir:         row.Directory,
 		created:     row.Created,
-		// A restored client tab starts with unseen activity:
-		// its green dot is back after a relaunch (the origin
-		// persisted), until the user visits the tab. The
+		clientOwned: storedClientOrigin(row.Origin),
+		// Origin is preserved in the mapping even while the
+		// policy keeps such rows out of restore/list, so the
+		// future persistence switch needs no remapping. If a
+		// client row is loaded then, it starts unseen; the
 		// restored active tab is cleared by loadSession /
 		// loadPersistedSessions.
 		OriginClient:   row.Origin.Client,
 		OriginReported: row.Origin.Reported,
 		OriginKind:     row.Origin.Kind,
 		OriginID:       row.Origin.ID,
-		unseenActivity: row.Origin.Client != "",
+		unseenActivity: storedClientOrigin(row.Origin),
 	}
 	for _, mr := range msgs {
 		s.messages = append(s.messages, rowToMessage(mr))

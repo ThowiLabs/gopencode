@@ -30,6 +30,46 @@ Cliente de streaming compatible con OpenAI (`internal/openai`, SSE con fragmento
 El render se mantiene rápido en chats largos: los mensajes ya cerrados se renderizan una sola vez (una caché por mensaje con clave de instantánea de campos, invalidada al cambiar el tamaño, el estado, al llegar un resultado, al rebobinar o al compactar), los bloques de markdown van en caché así una respuesta en streaming solo vuelve a renderizar su cola creciente, la ruta rápida de estilos produce bytes idénticos a lipgloss sin pagar su coste por llamada, el viewport de la transcripción guarda las líneas renderizadas directamente en vez de volver a dividir toda la transcripción en cada frame, y los deltas consecutivos se fusionan en una sola actualización para que un servidor rápido no encole un frame por token. Medido en la VM en una terminal de 160x45: un frame en streaming sobre una respuesta markdown de 62KB pasó de 179 ms a 2 ms, y sobre una transcripción de 900 mensajes (2,5MB, 20700 líneas) de 85 ms a 0,7 ms. Sin ningún cambio visual: el frame es byte-idéntico al de antes.
 
 `/init` crea (o actualiza) el `AGENTS.md` del proyecto: ejecuta un turno del agente que explora el repositorio y escribe sus convenciones en el `AGENTS.md` de la raíz del proyecto, para que los turnos posteriores las recojan por el descubrimiento de archivos de instrucciones. Necesita un proveedor configurado (primero `/login`) y fuerza el modo build para el turno, porque el modo plan no tiene herramientas de escritura. El texto extra tras `/init` se pasa al modelo como instrucciones adicionales.
+
+`/goal <misión>` inicia una misión en la sesión actual: el agente
+no se detiene hasta terminar de verdad. El texto de la misión
+queda fijado en la tira de estado y persistido con la sesión, y el
+agente trabaja bajo un contrato de misión: terminar cada parte y
+verificarla con evidencia, auditar el resultado contra la misión
+antes de declarar nada hecho. La finalización es explícita, nunca
+implícita: la misión solo termina cuando el modelo llama a la
+herramienta `goal_complete` (resumen + evidencia por criterio) o
+`goal_blocked` (la razón exacta). Una respuesta final normal sin
+ninguna de las dos llamadas se devuelve con un prompt de
+continuación — visible en la transcripción — y el bucle sigue
+trabajando; es el arreglo para un modelo que declara terminada
+una tarea grande por creencia. Mientras una misión está activa,
+el tope de rondas por turno (30) se convierte en un presupuesto
+de misión de 200 rondas, gastado entre turnos y renovado con
+`/goal resume`; iniciar una misión pide confirmación salvo que
+los permisos sean `full access`. Esc interrumpe el turno y pausa
+la misión en vez de borrarla; `/goal` muestra el estado,
+`/goal pause` y `/goal clear` la gestionan, y una misión activa
+al salir se restaura pausada. Las guardas anti-bucle pausan la
+misión y preguntan en vez de quemar el presupuesto: las mismas
+llamadas con los mismos resultados tres rondas seguidas, o tres
+respuestas normales seguidas sin actuar ni completar. La misión
+es estado de la sesión, así que los turnos MCP `start_task` en
+esa sesión corren bajo el mismo contrato, y la compactación no
+puede resumirla fuera (viaja en el system prompt, sobre el
+historial). Caché: la auditoría es el mismo agente en la misma
+sesión — sin verificador separado — el contrato y las
+continuaciones se añaden al historial existente, así que el
+prefijo cacheado queda byte-estable y la sesión conserva su
+caché KV de llama.cpp y su `id_slot`; `goal_complete` y
+`goal_blocked` se declaran en todo turno build, así que iniciar
+una misión nunca cambia la lista de herramientas a mitad de
+sesión. Un subagente `task` corre con su propio id de sesión,
+así que el módulo llama.cpp le deriva un `id_slot` distinto y no
+expulsa el slot de la sesión padre en un servidor multi-slot (en
+un servidor de un solo slot cualquier subagente puede expulsar
+la caché del padre — una razón más para que la auditoría de la
+misión se quede en la sesión).
 Una llamada a herramienta cuyos argumentos corta el límite de tokens de salida nunca se ejecuta, y el turno no termina: la llamada incompleta vuelve como un resultado de error, así el modelo la reemite con los argumentos completos. Lo mismo aplica cuando el proveedor rechaza los argumentos de la llamada como JSON inválido (un 500 de llama.cpp): el turno no termina — el modelo recibe una corrección y reemite la llamada, y solo falla tras tres rechazos seguidos. Un mensaje de asistente que una reducción del historial deja vacío tampoco mata la siguiente petición con el 400 del proveedor: el mensaje vaciado se descarta, y el cable nunca envía un mensaje de asistente sin contenido ni llamadas a herramientas. Una sesión guardada con llamadas a herramientas cuyos resultados nunca llegaron (un turno que murió a mitad de ronda) se cura sola al siguiente uso: antes de cada petición al proveedor — turno y resumen de compactación por igual — las llamadas huérfanas reciben un resultado de error sintético y los resultados huérfanos o duplicados se descartan, así la petición es válida en vez de que cada proveedor rechace la sesión con «Tool results are missing». Un resumen de compactación rechazado por demasiado grande (413) se reintenta con una transcripción menor en vez de fallar, las imágenes nunca viajan en una petición de resumen, y un fallo de compactación automática se aparta el resto del turno en vez de repetir el mismo fallo cada ronda.
 
 Herramientas (todas nativas de Go, con el comportamiento de opencode): read, write, edit, grep, glob, shell (la shell propia del sistema — bash en Linux/macOS, PowerShell o cmd en Windows — lanzada como proceso hijo, así `|`, `&&`, `cd` funcionan como los interpreta la shell real), task (subagentes), skill, todowrite, question, además de ayudantes de web fetch y LSP. La shell corre con una rueda en vivo y el tiempo transcurrido en la fila de la herramienta en ejecución. Una llamada todowrite completada muestra la lista de tareas de la sesión en la transcripción como un bloque `# Todos` (`[✓]` completada, `[•]` en curso en ámbar de aviso, `[ ]` pendiente, `[-]` cancelada tenue y tachada); cada llamada lo refresca, y la lista persiste con la sesión en `sessions.db`, así sigue ahí tras recargar. La herramienta question deja que el modelo te pregunte con opciones en un panel que reemplaza el compositor: `↑`/`↓` (o `j`/`k`) mueven, Enter o un dígito elige una opción, y una fila "Type your own answer" acepta texto libre. Con `multiple: true` las opciones llevan casillas: espacio o un dígito marca y desmarca, Enter envía el conjunto marcado (una respuesta escrita se suma a él), y Enter sin nada marcado no hace nada. Esc descarta la pregunta y el turno continúa con ese rechazo; las preguntas se hacen una a la vez, en orden.
@@ -142,6 +182,13 @@ entorno como alternativa (`GOPCODE_MODEL`, `GOPCODE_PROVIDER`,
 `GOPCODE_BASE_URL`); el flag gana a la variable, y la variable
 a la selección guardada. `--dir` ejecuta en ese directorio, así
 que la sesión queda bajo su ámbito como en la TUI.
+
+Una tarea que empieza con `/goal ` corre sin TUI como misión
+(sin flags nuevos): exit 0 solo con `goal_complete` y su
+evidencia; bloqueada, pausada (sin progreso) o con el
+presupuesto de 200 rondas gastado sale con exit 1 y la razón, y
+la misión se guarda con la sesión para que la TUI pueda
+`/goal resume`.
 
 Las ejecuciones sin TUI necesitan `permissionsMode` en
 `"full access"` en `settings.json` (o en `/settings`): un

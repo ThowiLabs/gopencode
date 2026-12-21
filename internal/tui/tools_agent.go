@@ -410,6 +410,21 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	sub.rewind = e.rewind
 	childSessionID := newSubagentSessionID()
 	sub.setSession(childSessionID)
+	// The subagent gets its own transport for its own session
+	// id when the turn provided the hook: per-session shaping
+	// (llama.cpp id_slot) then derives a distinct slot, so the
+	// subagent does not evict the parent session's KV cache on
+	// a multi-slot server. Without the hook (tests) it shares
+	// the parent's client, as before.
+	subClient := e.client
+	if e.clientForSession != nil {
+		subClient = e.clientForSession(childSessionID)
+	}
+	sub.setClient(subClient, e.model)
+	sub.setContextWindow(e.contextWindow)
+	sub.setLlamaCpp(e.llamaCpp)
+	sub.setTokenCounter(e.countTokens)
+	sub.clientForSession = e.clientForSession
 	// A subagent's background jobs belong to the parent turn:
 	// same registry, same session for the completion notice.
 	sub.bg = e.backgroundRegistry()
@@ -444,7 +459,7 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	if e.countTokens != nil {
 		loopOpts = append(loopOpts, withTokenCounter(e.countTokens))
 	}
-	runAgentLoop(ctx, e.client, e.model, e.contextWindow, e.llamaCpp, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
+	runAgentLoop(ctx, subClient, e.model, e.contextWindow, e.llamaCpp, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
 		[]openai.Message{first},
 		sub, func(ev agentEvent) {
 			switch ev.kind {

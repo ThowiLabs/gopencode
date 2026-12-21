@@ -307,6 +307,7 @@ const (
 	dialogRewindConfirm    // /rewind confirmation (TextDialog, plan + warnings)
 	dialogModules          // /modules list (Select, no filter; Enter: usage, ctrl+t: toggle)
 	dialogModuleAuth       // /auth paste-key prompt (PromptDialog, like rename)
+	dialogGoalConfirm      // /goal activation confirmation (TextDialog, mission + budget)
 )
 
 // dialogRow is one selectable row in a dialog.

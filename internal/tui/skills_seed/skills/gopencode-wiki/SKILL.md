@@ -484,6 +484,44 @@ siempre gana), el tamaño del prompt se cuenta exacto con el
 el modelo. Desactivar el módulo en `/modules` apaga todo el
 moldeado; borrarlo deja providers planos.
 
+## Misión /goal: no termina hasta terminar de verdad
+
+`/goal <misión>` fija una misión en la sesión actual (visible
+en la tira, persistida con la sesión) y el agente trabaja bajo
+contrato: terminar cada parte y verificarla con evidencia,
+auditar su propio resultado contra la misión antes de declarar
+nada hecho. La misión solo termina con la herramienta
+`goal_complete` (resumen + evidencia por criterio) o
+`goal_blocked` (razón exacta); una respuesta normal sin esas
+llamadas se devuelve con un prompt de continuación visible y
+el bucle sigue — es el arreglo para el modelo que "cree que ya
+terminó". Presupuesto: 200 rondas de herramientas para toda la
+misión (en vez del tope de 30 por turno), renovable con
+`/goal resume`. Iniciar pide confirmación salvo en
+`full access`. Esc interrumpe y pausa (no borra); `/goal`
+muestra estado, `/goal pause` y `/goal clear` gestionan; una
+misión activa al cerrar se restaura pausada. Guardas
+anti-bucle: mismas llamadas con mismos resultados 3 rondas
+seguidas, o 3 respuestas seguidas sin actuar ni completar,
+pausan la misión y preguntan. Vale igual para turnos locales
+y MCP `start_task` en esa sesión; headless:
+`gopencode run "/goal <misión>"` sale 0 solo con
+`goal_complete`, 1 si bloqueada/pausada/presupuesto gastado.
+
+Caché: la auditoría es el mismo agente en la misma sesión, sin
+verificador separado. El contrato viaja en el system prompt
+desde el primer turno de la misión y las continuaciones se
+añaden como mensajes nuevos, así que el prefijo cacheado queda
+byte-estable y la sesión conserva su KV cache y su `id_slot`
+de llama.cpp; `goal_complete`/`goal_blocked` se declaran en
+todo turno build, así que iniciar la misión no cambia la
+lista de herramientas a mitad de sesión. Un subagente `task`
+corre con su propio id de sesión y el módulo llama.cpp le
+deriva un `id_slot` distinto: no expulsa el slot del padre en
+un servidor multi-slot. En un servidor de un solo slot
+cualquier subagente puede expulsar la caché del padre — por
+eso la auditoría de la misión se queda en la sesión.
+
 ## Historial envenenado: se cura solo
 
 Si una sesión quedó guardada con llamadas a herramientas sin

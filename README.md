@@ -96,6 +96,43 @@ Render stays fast on long chats: settled messages render once (a per-message cac
 
 `/init` creates (or updates) the project's `AGENTS.md`: it runs an agent turn that explores the repository and writes its conventions to `AGENTS.md` in the project root, so later turns pick them up through the instruction-file discovery. It needs a configured provider (`/login` first) and forces build mode for the turn, since plan mode has no write tools. Extra text after `/init` is passed to the model as additional instructions.
 
+`/goal <mission>` starts a mission in the current session: the
+agent does not stop until it has really finished. The mission text
+is pinned in the status strip and persisted with the session, and
+the agent works under a mission contract — finish every part and
+verify it with evidence, audit the result against the mission
+before declaring anything done. Completion is explicit, never
+implied: the mission ends only when the model calls the
+`goal_complete` tool (summary + evidence per criterion) or
+`goal_blocked` (the exact reason). A plain final answer without
+either call is sent back with a continuation prompt — visible in
+the transcript — and the loop keeps working, which is the fix for
+a model that declares a big task done on belief. While a mission
+is active the per-turn tool-round cap (30) becomes a mission
+budget of 200 rounds, spent across turns and renewed by
+`/goal resume`; starting a mission asks for confirmation unless
+permissions are `full access`. Esc interrupts the turn and pauses
+the mission instead of deleting it; `/goal` shows status,
+`/goal pause` and `/goal clear` manage it, and a mission left
+active at quit restores paused. Anti-loop guards pause the
+mission and ask instead of burning the budget: the same tool
+calls returning the same results three rounds in a row, or three
+plain answers in a row without acting or completing. The mission
+is session state, so MCP `start_task` turns in that session run
+under the same contract, and compaction cannot summarize it away
+(it rides in the system prompt, above the history). Cache: the
+audit is the same agent in the same session — no separate
+verifier — the contract and the continuations append to the
+existing history, so the cached prefix stays byte-stable and the
+session keeps its llama.cpp KV cache and `id_slot`;
+`goal_complete`/`goal_blocked` are declared in every build turn,
+so starting a mission never changes the tool list mid-session. A
+`task` subagent runs under its own session id, so the llama.cpp
+module derives a distinct `id_slot` for it and it does not evict
+the parent session's slot on a multi-slot server (on a
+single-slot server any subagent can still evict the parent's
+cache — one more reason the mission audit stays in-session).
+
 Tools (all native Go, matching opencode behaviour): read, write,
 edit, grep, glob, shell (the system's own shell — bash on
 Linux/macOS, PowerShell or cmd on Windows — launched as a child
@@ -716,6 +753,12 @@ not saved. The same three have environment fallbacks
 (`GOPCODE_MODEL`, `GOPCODE_PROVIDER`, `GOPCODE_BASE_URL`); flag
 beats env beats the saved selection. `--dir` runs in that
 directory, so the session is scoped to it like the TUI.
+
+A task starting with `/goal ` runs headless as a mission (no new
+flags): exit 0 only on `goal_complete` with evidence; blocked,
+paused (no progress) or a spent 200-round budget exit 1 with the
+reason, and the mission is saved with the session so the TUI can
+`/goal resume` it.
 
 Headless runs need `permissionsMode` set to `"full access"` in
 `settings.json` (or `/settings`): a permission prompt cannot be

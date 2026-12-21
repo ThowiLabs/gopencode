@@ -446,6 +446,31 @@ func (m *Model) currentDialog() *listDialog {
 			footerTrail: true,
 			helpBody:    body,
 		}
+	case dialogGoalConfirm:
+		// /goal activation (goal.go): the permission panel for
+		// the long-task budget, shown when permissions are not
+		// full access. Enter starts the mission, Esc cancels.
+		var body []string
+		for _, line := range []string{
+			"Start this mission?",
+			"",
+			m.pendingGoal,
+			"",
+			"The agent works until it verifies every part and calls goal_complete with evidence, or reports goal_blocked. A plain answer does not end it.",
+			fmt.Sprintf("Budget: %d tool rounds (renewable with /goal resume). Esc interrupts and pauses the mission.", goalRoundBudget),
+		} {
+			body = append(body, wrapText(line, 88-5)...)
+		}
+		return &listDialog{
+			title: "Mission", titleWhite: true,
+			headerRight: "esc", indent: 4, width: 88,
+			footer: &dialogFooter{
+				left:  []footerPart{{text: "start mission"}, {text: " enter", muted: true}},
+				right: []footerPart{{text: "cancel"}, {text: " esc", muted: true}},
+			},
+			footerTrail: true,
+			helpBody:    body,
+		}
 	}
 	return nil
 }
@@ -1089,6 +1114,11 @@ func (m *Model) runSlashCommandArgs(name string, args []string) (bool, tea.Cmd) 
 		m.newSessionTab()
 	case "init":
 		return true, m.runInitCommand(args)
+	case "goal":
+		// Mission mode (goal.go): /goal <mission> pins the
+		// mission and starts it; pause/resume/clear/show
+		// manage it. No flags, the text is the mission.
+		return true, m.runGoalCommand(args)
 	case "clear":
 		m.cur().messages = nil
 		m.resize()

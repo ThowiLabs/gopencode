@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -90,8 +91,17 @@ Output:
   final result event with success, exit_code and the answer.
   Diagnostics go to stderr.
 
+A task starting with "/goal " runs as a mission (no new flags):
+the agent works until it verifies every part and calls
+goal_complete with evidence, or reports goal_blocked; a plain
+answer is sent back instead of ending the run. The round cap
+becomes the mission budget (200 tool rounds). Exit 0 only on
+goal_complete; blocked, paused (no progress) or a spent budget
+exit 1 with the reason. The mission is saved with the session,
+so the TUI can /goal resume it.
+
 Exit codes:
-  0  the turn ended with a final answer
+  0  the turn ended with a final answer (a mission: goal_complete)
   1  the turn failed, was interrupted, or timed out
   2  usage error, or an unknown provider/model
 
@@ -335,8 +345,19 @@ func (r *headlessRun) run() int {
 	s.dir = abs
 	// The user message is saved before the turn starts (submit
 	// semantics, 86e5862): an abrupt stop mid-turn still keeps
-	// it, and /sessions lists the run afterwards.
-	s.messages = append(s.messages, Message{Role: "user", Body: r.opts.task})
+	// it, and /sessions lists the run afterwards. A task
+	// starting with "/goal " is a mission (goal.go): the
+	// mission pins on the session and the contract is the
+	// user message, exactly like the TUI's /goal.
+	if mission, ok := strings.CutPrefix(r.opts.task, "/goal "); ok && strings.TrimSpace(mission) != "" {
+		mission = strings.TrimSpace(mission)
+		s.goal = &goalState{Text: mission, Status: "active", Budget: goalRoundBudget}
+		s.messages = append(s.messages,
+			Message{Role: "system", Body: fmt.Sprintf("Mission started (budget: %d tool rounds, renewable with /goal resume). It ends only through goal_complete with evidence, or goal_blocked.", goalRoundBudget)},
+			Message{Role: "user", Body: goalContract(mission)})
+	} else {
+		s.messages = append(s.messages, Message{Role: "user", Body: r.opts.task})
+	}
 	m.persistSession(s)
 	code := r.execute(&m, s)
 	// The turn ended (any outcome): save the session and close
@@ -403,12 +424,17 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	// gate, which has no consumer without the TUI. Task
 	// subagents inherit the mark.
 	exec.headless = true
+	mission := s.goal.active()
+	exec.goalActive = mission
 	enh, _ := m.enhancementFor(p, s.id)
 	exec.setClient(client, reqModel)
 	exec.setContextWindow(window)
 	exec.setLlamaCpp(p.isLlamaCpp())
 	exec.setTokenCounter(enh.CountTokens)
 	exec.setSession(s.id)
+	exec.clientForSession = func(sessionID string) module.ChatTransport {
+		return m.clientForProvider(p, sessionID)
+	}
 	m.finalizeRewindTurn(s)
 	s.rewindTurn = newRewindTurn(s.id, m.cwd, rewindUserText(s), len(s.messages))
 	exec.rewind = s.rewindTurn
@@ -420,6 +446,13 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	sysPrompts := agentSystemPromptParts("build", agentPromptInfo{
 		ModelName: reqModel, ProviderID: p.ID, ModelID: reqModel, Workdir: m.cwd, SkillMode: s.skillMode,
 	})
+	maxSteps := loadMaxSteps()
+	if mission {
+		// The contract rides in the system prompt, above the
+		// history compaction swaps (goal.go).
+		sysPrompts = append(sysPrompts, goalContract(s.goal.Text))
+		maxSteps = goalRoundBudget
+	}
 	history := m.agentHistory(s)
 	client.SetOnRetry(func(re openai.RetryEvent) {
 		r.emit(m, s, agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli(), retryPatient: re.Patient})
@@ -456,7 +489,10 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	if enh.CountTokens != nil {
 		loopOpts = append(loopOpts, withTokenCounter(enh.CountTokens))
 	}
-	runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), "build", sysPrompts, loadMaxSteps(), history, exec, func(ev agentEvent) {
+	if mission {
+		loopOpts = append(loopOpts, withGoal(s.goal.Text))
+	}
+	runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), "build", sysPrompts, maxSteps, history, exec, func(ev agentEvent) {
 		r.emit(m, s, ev)
 	}, loopOpts...)
 	s.running = false
@@ -610,6 +646,12 @@ func (r *headlessRun) emit(m *Model, s *Session, ev agentEvent) {
 			s.messages = append(s.messages, Message{Role: "system", Body: "Context was compacted, but the transcript changed meanwhile so the checkpoint was not applied."})
 		}
 		r.reportCompacted(ev)
+	case "goalContinuation":
+		// A mission send-back: visible in the transcript and
+		// on stderr, so a harness watching progress sees the
+		// mission refusing a plain answer.
+		s.messages = append(s.messages, Message{Role: "system", Body: ev.text})
+		fmt.Fprintf(r.stderr, "%s\n", ev.text)
 	case "continued":
 		s.messages = append(s.messages, Message{Role: "assistant", Body: ""})
 	case "usage":
@@ -637,11 +679,33 @@ func (r *headlessRun) emit(m *Model, s *Session, ev agentEvent) {
 		if ev.notice != "" {
 			s.messages = append(s.messages, Message{Role: "system", Body: ev.notice})
 		}
+		m.applyGoalOutcomeAppend(s, ev, func(msg Message) { s.messages = append(s.messages, msg) })
 		s.messages = append(s.messages, Message{Role: "footer", Body: m.modelNameFor(s)})
 		r.done = true
-		r.success = true
 		r.answer = ev.text
 		r.notice = ev.notice
+		// A mission run succeeds only on goal_complete:
+		// blocked/paused/budget are failures with the reason,
+		// so a harness cannot mistake them for done.
+		switch ev.goalOutcome {
+		case "", "complete":
+			r.success = true
+			if ev.goalOutcome == "complete" {
+				r.answer = "Mission complete: " + ev.goalSummary
+				for _, e := range ev.goalEvidence {
+					r.answer += "\nEvidence: " + e
+				}
+			}
+		case "blocked":
+			r.success = false
+			r.errText = "mission blocked: " + ev.goalSummary
+		case "paused":
+			r.success = false
+			r.errText = "mission paused: " + ev.goalSummary
+		case "budget":
+			r.success = false
+			r.errText = fmt.Sprintf("mission paused: the %d-round budget is spent (/goal resume in the TUI renews it)", goalRoundBudget)
+		}
 	case "error":
 		collapseThinking(s)
 		collapseToolRows(s)
@@ -655,6 +719,7 @@ func (r *headlessRun) emit(m *Model, s *Session, ev agentEvent) {
 		clearExecutingToolRows(s)
 		m.dropEmptyStreamingAssistant(s)
 		s.messages = append(s.messages, Message{Role: "system", Body: "Agent error: " + errText})
+		m.accountGoalInterruptAppend(s, ev, "the turn failed", func(msg Message) { s.messages = append(s.messages, msg) })
 		r.done = true
 		r.success = false
 		r.errText = errText
@@ -669,10 +734,12 @@ func (r *headlessRun) emit(m *Model, s *Session, ev agentEvent) {
 		failPendingToolRows(s, reason)
 		clearExecutingToolRows(s)
 		s.messages = append(s.messages, Message{Role: "system", Body: reason})
+		m.accountGoalInterruptAppend(s, ev, "the turn was interrupted", func(msg Message) { s.messages = append(s.messages, msg) })
 		r.done = true
 		r.success = false
 		r.errText = reason
 	default: // "cancelled" and anything unknown: stop quietly.
+		m.accountGoalInterruptAppend(s, ev, "interrupted", func(msg Message) { s.messages = append(s.messages, msg) })
 		collapseThinking(s)
 		collapseToolRows(s)
 		failPendingToolRows(s, "interrupted")

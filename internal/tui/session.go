@@ -41,6 +41,18 @@ type Session struct {
 	// todowrite has completed in this session yet; an empty
 	// non-nil list means the model cleared it.
 	todos []todoItem
+	// goal is the session's /goal mission (goal.go): pinned
+	// text, status and round budget, persisted with the human
+	// session so it survives a restart. Nil means no mission.
+	// An active mission gates every turn in this session —
+	// local or MCP start_task — until goal_complete or
+	// goal_blocked ends it.
+	goal *goalState
+	// goalLiveRounds is the running mission turn's round
+	// count so far (from usage events), so an Esc interrupt —
+	// whose cancelled event is dropped as stale — still
+	// charges the budget for the rounds already spent.
+	goalLiveRounds int
 	// clientOwned marks a tab created for an external client,
 	// as opposed to a human session the client merely acts in.
 	// It is identity, not the persistence policy: persist.go's

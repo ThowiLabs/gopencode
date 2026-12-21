@@ -108,8 +108,11 @@ var skillsSeedFS embed.FS
 // teaches it temporary client sessions (separate from human
 // sessions, cap 10) — same caveat. Version 26 teaches it
 // web-content hardening (hidden-content filter, untrusted
-// fence) — same caveat.
-const skillsSeedVersion = 30
+// fence) — same caveat. Version 31 teaches the wiki skill
+// mission mode (/goal: explicit goal_complete/goal_blocked,
+// 200-round budget, cache-preserving in-session audit,
+// subagents on their own llama.cpp slot) — same caveat.
+const skillsSeedVersion = 31
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

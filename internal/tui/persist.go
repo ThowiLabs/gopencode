@@ -590,6 +590,14 @@ func sessionToRows(s Session) (store.SessionRow, []store.MessageRow) {
 	for _, t := range todos {
 		row.Todos = append(row.Todos, store.Todo{Content: t.Content, Status: t.Status})
 	}
+	if s.goal != nil {
+		row.Goal = &store.Goal{
+			Text: s.goal.Text, Status: s.goal.Status, Budget: s.goal.Budget,
+			RoundsUsed: s.goal.RoundsUsed, Continuations: s.goal.Continuations,
+			Summary: s.goal.Summary, Evidence: s.goal.Evidence,
+			BlockReason: s.goal.BlockReason,
+		}
+	}
 	msgs := make([]store.MessageRow, 0, len(s.messages))
 	for _, m := range s.messages {
 		msgs = append(msgs, messageToRow(m))
@@ -677,6 +685,21 @@ func rowsToSession(row store.SessionRow, msgs []store.MessageRow) Session {
 	restoreTodoSnapshots(s.messages)
 	for _, t := range row.Todos {
 		s.todos = append(s.todos, todoItem{Content: t.Content, Status: t.Status})
+	}
+	if row.Goal != nil {
+		s.goal = &goalState{
+			Text: row.Goal.Text, Status: row.Goal.Status, Budget: row.Goal.Budget,
+			RoundsUsed: row.Goal.RoundsUsed, Continuations: row.Goal.Continuations,
+			Summary: row.Goal.Summary, Evidence: row.Goal.Evidence,
+			BlockReason: row.Goal.BlockReason,
+		}
+		// A mission stored as active was interrupted by the
+		// restart (no turn is running now): it restores paused,
+		// so /goal resume is the explicit way back in and a
+		// normal message is not silently gated.
+		if s.goal.Status == "active" {
+			s.goal.Status = "paused"
+		}
 	}
 	if len(s.todos) == 0 {
 		// No list on the row: a session stored before todos

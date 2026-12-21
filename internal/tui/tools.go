@@ -855,6 +855,20 @@ type realToolExecutor struct {
 	// subagent's question fails the same way. The TUI never
 	// sets it.
 	headless bool
+	// goalActive marks a mission turn (/goal, goal.go): only
+	// then may goal_complete/goal_blocked be called. Task
+	// subagents do NOT inherit it — a subagent cannot end the
+	// parent session's mission.
+	goalActive bool
+	// clientForSession builds a chat transport for another
+	// session identity on the same provider (set by
+	// startAgentLoopFor / headless execute). A task subagent
+	// uses it with its own session id, so provider shaping
+	// that derives per-session affinity (the llamacpp
+	// module's id_slot) gives the subagent a distinct slot
+	// instead of evicting the parent session's KV cache.
+	// Nil in tests: the subagent shares the parent's client.
+	clientForSession func(sessionID string) module.ChatTransport
 	// rewind is the running turn's checkpoint tracker (rewind.go);
 	// nil when the turn does not snapshot (tests, stage-1 echo).
 	// Task subagents inherit the parent's tracker (tools_agent.go).

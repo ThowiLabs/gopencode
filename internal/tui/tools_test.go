@@ -34,6 +34,7 @@ import (
 // plan=true, no shell, no MCP tools.
 var wantBuildTools = []string{
 	"read", "shell",
+	"goal_complete", "goal_blocked",
 	"task", "question", "todowrite", "skill",
 	"edit", "write", "glob", "grep", "list", "apply_patch",
 	"lsp_hover", "lsp_definition", "lsp_diagnostics",

@@ -507,3 +507,54 @@ func TestOriginRoundTripAndOldSchemaMigration(t *testing.T) {
 		t.Fatalf("after re-save = %+v / %+v, err = %v, want the origin back", got.Origin, loaded, err)
 	}
 }
+
+func TestGoalRoundTripAndOldSchemaMigration(t *testing.T) {
+	st := openTestStore(t)
+	goal := &Goal{
+		Text: "adapt the template", Status: "paused", Budget: 200,
+		RoundsUsed: 12, Continuations: 2, Summary: "", BlockReason: "waiting",
+	}
+	row, err := st.CreateSession(SessionRow{
+		Title: "Mission", Model: "fake/test", Mode: "build", Goal: goal,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msgs := []MessageRow{{Role: "user", Body: "go"}}
+	if err := st.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	got, _, err := st.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if got.Goal == nil || got.Goal.Text != goal.Text || got.Goal.RoundsUsed != 12 || got.Goal.BlockReason != "waiting" {
+		t.Fatalf("loaded goal = %+v, want the mission back", got.Goal)
+	}
+	// A database from before the goal column existed (drop it,
+	// reopen): Open must add the column back and old sessions
+	// must keep loading with no mission recorded.
+	if _, err := st.db.Exec(`ALTER TABLE sessions DROP COLUMN goal`); err != nil {
+		t.Fatalf("drop goal column: %v", err)
+	}
+	st.Close()
+	st2, err := Open(st.path)
+	if err != nil {
+		t.Fatalf("Open migrated database: %v", err)
+	}
+	defer st2.Close()
+	got, _, err = st2.LoadSession(row.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after migration: %v", err)
+	}
+	if got.Goal != nil {
+		t.Fatalf("loaded goal after migration = %+v, want none", got.Goal)
+	}
+	if err := st2.SaveSession(row, msgs); err != nil {
+		t.Fatalf("SaveSession after migration: %v", err)
+	}
+	got, _, err = st2.LoadSession(row.ID)
+	if err != nil || got.Goal == nil || got.Goal.Text != goal.Text {
+		t.Fatalf("after re-save = %+v, err = %v, want the mission back", got.Goal, err)
+	}
+}

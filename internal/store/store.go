@@ -44,6 +44,7 @@ type SessionRow struct {
 	Mode        string // "build" or "plan"
 	Directory   string // working directory the session belongs to ("" = recorded before directories were stored)
 	Todos       []Todo // the session's current todo list (the latest completed todowrite)
+	Goal        *Goal  // the session's /goal mission, nil when none
 	Origin      Origin // external client that owns the tab (zero = local user)
 	Created     time.Time
 	Updated     time.Time
@@ -55,6 +56,23 @@ type SessionRow struct {
 type Todo struct {
 	Content string `json:"content"`
 	Status  string `json:"status"` // "pending" | "in_progress" | "completed" | "cancelled"
+}
+
+// Goal is a session's /goal mission, in the same JSON shape as
+// the TUI's goalState (kept here so the store does not depend on
+// the TUI package; the TUI adapter converts). Stored as JSON in
+// a goal column, so the shape can grow without another
+// migration; rows written before the column existed hold empty
+// and load as no mission.
+type Goal struct {
+	Text          string   `json:"text"`
+	Status        string   `json:"status"` // "active" | "paused" | "blocked" | "done"
+	Budget        int      `json:"budget"` // total tool rounds granted
+	RoundsUsed    int      `json:"roundsUsed"`
+	Continuations int      `json:"continuations"`
+	Summary       string   `json:"summary,omitempty"`
+	Evidence      []string `json:"evidence,omitempty"`
+	BlockReason   string   `json:"blockReason,omitempty"`
 }
 
 // DiffFile is one file of an edit/patch tool message's file list
@@ -165,6 +183,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   mode         TEXT NOT NULL DEFAULT 'build',
   directory    TEXT NOT NULL DEFAULT '',
   todos        TEXT NOT NULL DEFAULT '[]',
+  goal         TEXT NOT NULL DEFAULT '',
   origin       TEXT NOT NULL DEFAULT '',
   created      INTEGER NOT NULL,
   updated      INTEGER NOT NULL
@@ -233,6 +252,10 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateAddOriginColumns(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateAddGoalColumn(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -376,6 +399,66 @@ func migrateAddOriginColumns(db *sql.DB) error {
 	return nil
 }
 
+// migrateAddGoalColumn adds the goal column to databases
+// created before it existed (CREATE TABLE IF NOT EXISTS never
+// touches an existing table). Old rows keep goal empty — no
+// mission — so legacy sessions load intact.
+func migrateAddGoalColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return fmt.Errorf("store: migrate goal column: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return fmt.Errorf("store: migrate goal column: %w", err)
+		}
+		if name == "goal" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: migrate goal column: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN goal TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("store: migrate goal column: %w", err)
+	}
+	return nil
+}
+
+// marshalGoal is a mission as the stored JSON ("" for no
+// mission, never "null").
+func marshalGoal(g *Goal) (string, error) {
+	if g == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(g)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// unmarshalGoal reads a stored goal JSON back. An empty field
+// (a row written before the column existed) is no mission. A
+// malformed value also reads as no mission: losing the mission
+// marker must never lose the session.
+func unmarshalGoal(s string) *Goal {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var g Goal
+	if err := json.Unmarshal([]byte(s), &g); err != nil || g.Text == "" {
+		return nil
+	}
+	return &g
+}
+
 // marshalOrigin is an origin as the stored JSON ("" for the
 // local user, never "{}").
 func marshalOrigin(o Origin) (string, error) {
@@ -514,11 +597,15 @@ func (s *Store) CreateSession(row SessionRow) (SessionRow, error) {
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
 	}
+	goal, err := marshalGoal(row.Goal)
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
+	}
 	_, err = s.db.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, origin, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, goal, origin, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Directory, todos, origin, row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, todos, goal, origin, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: create session: %w", err)
@@ -554,22 +641,26 @@ func (s *Store) SaveSession(row SessionRow, msgs []MessageRow) error {
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
 	}
+	goal, err := marshalGoal(row.Goal)
+	if err != nil {
+		return fmt.Errorf("store: save session: %w", err)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(
-		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, origin, created, updated)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO sessions(id, title, custom_title, model, mode, directory, todos, goal, origin, created, updated)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   title=excluded.title, custom_title=excluded.custom_title,
 		   model=excluded.model, mode=excluded.mode,
 		   directory=excluded.directory, todos=excluded.todos,
-		   origin=excluded.origin,
+		   goal=excluded.goal, origin=excluded.origin,
 		   created=excluded.created, updated=excluded.updated`,
 		row.ID, row.Title, boolInt(row.CustomTitle), row.Model, row.Mode,
-		row.Directory, todos, origin, row.Created.UnixMilli(), row.Updated.UnixMilli(),
+		row.Directory, todos, goal, origin, row.Created.UnixMilli(), row.Updated.UnixMilli(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save session: %w", err)
@@ -666,11 +757,11 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 	var row SessionRow
 	var custom int
 	var created, updated int64
-	var todosJSON, originJSON string
+	var todosJSON, goalJSON, originJSON string
 	err := s.db.QueryRow(
-		`SELECT id, title, custom_title, model, mode, directory, todos, origin, created, updated
+		`SELECT id, title, custom_title, model, mode, directory, todos, goal, origin, created, updated
 		   FROM sessions WHERE id = ?`, id,
-	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &row.Directory, &todosJSON, &originJSON, &created, &updated)
+	).Scan(&row.ID, &row.Title, &custom, &row.Model, &row.Mode, &row.Directory, &todosJSON, &goalJSON, &originJSON, &created, &updated)
 	if err == sql.ErrNoRows {
 		return SessionRow{}, ErrNotFound
 	}
@@ -682,6 +773,7 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 		return SessionRow{}, fmt.Errorf("store: get session: bad todos JSON: %w", err)
 	}
 	row.Todos = todos
+	row.Goal = unmarshalGoal(goalJSON)
 	row.Origin = unmarshalOrigin(originJSON)
 	row.CustomTitle = custom != 0
 	row.Created = time.UnixMilli(created)
@@ -695,7 +787,7 @@ func (s *Store) getSession(id string) (SessionRow, error) {
 // session has no user message yet.
 func (s *Store) ListSessions() ([]SessionSummary, error) {
 	rows, err := s.db.Query(
-		`SELECT id, title, custom_title, model, mode, directory, todos, origin, created, updated,
+		`SELECT id, title, custom_title, model, mode, directory, todos, goal, origin, created, updated,
 		        (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = sessions.id),
 		        (SELECT body FROM session_messages m
 		          WHERE m.session_id = sessions.id AND m.role = 'user'
@@ -711,9 +803,9 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 		var custom int
 		var created, updated int64
 		var preview sql.NullString
-		var todosJSON, originJSON string
+		var todosJSON, goalJSON, originJSON string
 		if err := rows.Scan(&sum.ID, &sum.Title, &custom, &sum.Model, &sum.Mode,
-			&sum.Directory, &todosJSON, &originJSON, &created, &updated, &sum.MessageCount, &preview); err != nil {
+			&sum.Directory, &todosJSON, &goalJSON, &originJSON, &created, &updated, &sum.MessageCount, &preview); err != nil {
 			return nil, fmt.Errorf("store: list sessions: %w", err)
 		}
 		todos, err := unmarshalTodos(todosJSON)
@@ -721,6 +813,7 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 			return nil, fmt.Errorf("store: list sessions: bad todos JSON: %w", err)
 		}
 		sum.Todos = todos
+		sum.Goal = unmarshalGoal(goalJSON)
 		sum.Origin = unmarshalOrigin(originJSON)
 		sum.CustomTitle = custom != 0
 		sum.Created = time.UnixMilli(created)

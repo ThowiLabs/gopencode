@@ -314,6 +314,10 @@ type Model struct {
 	rewindPlan     *rewindPlan
 	rewindCkpt     *rewindCheckpoint
 	rewindEscAt    time.Time
+	// pendingGoal is the mission text awaiting the activation
+	// dialog's approval (/goal in ask permission mode,
+	// goal.go); "" when none is pending.
+	pendingGoal string
 	// Permission prompt state (piece 4): a pending dock panel.
 	permission  *permissionRequest
 	permOutcome string // last resolved choice ("once"/"always"/"reject"/"auto")
@@ -1439,6 +1443,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
+			// The /goal activation dialog (goal.go): Enter
+			// starts the approved mission, Esc cancels it.
+			if m.dialog.kind == dialogGoalConfirm {
+				switch msg.String() {
+				case "esc":
+					m.pendingGoal = ""
+					m.closeDialog()
+					return m, nil
+				case "enter":
+					return m, m.confirmGoal()
+				}
+				return m, nil
+			}
 			// The rename prompt is a text input, not a list:
 			// typing edits the value, Enter submits, Esc cancels.
 			if m.dialog.kind == dialogRename {
@@ -1784,6 +1801,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// "cancelled", which the event handler
 					// applies quietly.
 					m.cancelAgent(m.cur().id)
+					// Esc pauses an active mission (goal.go)
+					// instead of deleting it: the cancelled
+					// event is dropped as stale, so the pause
+					// and the rounds already spent land here.
+					if m.cur().goal.active() {
+						m.cur().goal.RoundsUsed += m.cur().goalLiveRounds
+						m.pauseGoalOnInterrupt(m.cur(), "interrupted with Esc")
+						m.persistSession(m.cur())
+					}
 					// A remote task running in this tab ends
 					// cancelled here: cancelAgent bumped the
 					// generation, so its cancelled event is
@@ -3259,6 +3285,12 @@ func (m Model) statusStrip() []string {
 	// static once idle. With no server running the strip is
 	// byte-identical to ocd's.
 	serverRows := m.serverStatusRows()
+	// The pinned mission row (/goal, goal.go) rides with the
+	// server rows: visible in every frame while a mission
+	// exists, absent (byte-identical strip) without one.
+	if gr := m.goalStripRow(); gr != "" {
+		serverRows = append([]string{gr}, serverRows...)
+	}
 	// A direct call executing in the shown tab
 	// gets the busy strip too (phase phrase, shell detail,
 	// elapsed), without an interrupt hint — there is no turn

@@ -353,6 +353,19 @@ type agentEvent struct {
 	sumStart int
 	sumEnd   int
 	sumKind  string
+	// goalOutcome is a mission turn's end (goal.go, on done):
+	// "complete", "blocked", "paused" (an anti-loop guard) or
+	// "budget" (the round budget is spent); "" is a normal
+	// turn end. goalSummary carries the completion summary,
+	// the block reason or the pause reason; goalEvidence the
+	// completion evidence. goalRounds/goalContinuations count
+	// what this turn spent, on every terminal event, so the
+	// session's budget accounting survives interrupts.
+	goalOutcome       string
+	goalSummary       string
+	goalEvidence      []string
+	goalRounds        int
+	goalContinuations int
 }
 
 // agentEventMsg carries one agent event into Update.
@@ -466,6 +479,11 @@ func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) erro
 // provider-enhancer seam can add (exact token counting today).
 type agentLoopOptions struct {
 	countTokens func(ctx context.Context, text string) (int, error)
+	// goal marks a mission turn (/goal, goal.go): plain
+	// answers are sent back with a continuation prompt, only
+	// goal_complete/goal_blocked end the mission, and the
+	// anti-loop guards pause it instead of burning forever.
+	goal *goalLoop
 }
 
 type agentLoopOption func(*agentLoopOptions)
@@ -583,9 +601,18 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// whole history each round, so adding them would count the
 	// same prompt many times over.
 	turnTokens := 0
+	// Mission state (goal.go): rounds and continuations this
+	// turn spent, the plain-answer streak (answers that neither
+	// acted nor completed) and the repeated-round signature
+	// streak. All zero on a normal turn.
+	goalRounds := 0
+	goalContinuations := 0
+	goalPlainStreak := 0
+	goalLastSignature := ""
+	goalSignatureStreak := 0
 	for iter := 0; iter < maxSteps; iter++ {
 		if err := ctx.Err(); err != nil {
-			emit(agentEvent{kind: "cancelled"})
+			emit(agentEvent{kind: "cancelled", goalRounds: goalRounds, goalContinuations: goalContinuations})
 			return
 		}
 		// Automatic compaction (opencode's session-compaction
@@ -814,7 +841,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		}()
 		if err != nil {
 			if ctx.Err() != nil {
-				emit(agentEvent{kind: "cancelled"})
+				emit(agentEvent{kind: "cancelled", goalRounds: goalRounds, goalContinuations: goalContinuations})
 				return
 			}
 			// A stream failure after calls were already
@@ -832,7 +859,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			roundWg.Wait()
 			roundCancel()
 			if denied := denied(); denied != nil {
-				emit(agentEvent{kind: "interrupted", err: denied})
+				emit(agentEvent{kind: "interrupted", err: denied, goalRounds: goalRounds, goalContinuations: goalContinuations})
 				return
 			}
 			// Context overflow (opencode compacts on overflow):
@@ -872,7 +899,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 					emit(agentEvent{kind: "learnedWindow", learnedWindow: rejectedSize})
 				}
 				if overflowAttempts >= maxOverflowRecoveries {
-					emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request is still too long for this model's context window after compacting the conversation %d times. Shorten the conversation or switch models.", maxOverflowRecoveries)})
+					emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: fmt.Errorf("context overflow: the request is still too long for this model's context window after compacting the conversation %d times. Shorten the conversation or switch models.", maxOverflowRecoveries)})
 					return
 				}
 				appendRoundMessages(resp.Text, reasoningFromResponse(resp))
@@ -889,9 +916,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				newMessages, summary, dropped, changed, cerr := recoverFromOverflow(ctx, client, model, messages, sysLen, window, threshold, keepStep, target, llama)
 				if !changed {
 					if cerr != nil {
-						emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request exceeded this model's context window and compacting the conversation failed (%v)", cerr)})
+						emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: fmt.Errorf("context overflow: the request exceeded this model's context window and compacting the conversation failed (%v)", cerr)})
 					} else {
-						emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request exceeded this model's context window and there is nothing left to compact: %w", err)})
+						emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: fmt.Errorf("context overflow: the request exceeded this model's context window and there is nothing left to compact: %w", err)})
 					}
 					return
 				}
@@ -920,7 +947,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// result.
 			if isBadToolCallJSONError(err) {
 				if badJSONAttempts >= maxBadToolCallJSONRecoveries {
-					emit(agentEvent{kind: "error", err: err})
+					emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: err})
 					return
 				}
 				appendRoundMessages(resp.Text, reasoningFromResponse(resp))
@@ -929,7 +956,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				emit(agentEvent{kind: "continued"})
 				continue
 			}
-			emit(agentEvent{kind: "error", err: err})
+			emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: err})
 			return
 		}
 		// A round completed: a later overflow in this turn gets
@@ -942,7 +969,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// nothing is shown (busy.go only renders it when > 0).
 		if resp.CompletionTokens > 0 {
 			turnTokens += resp.CompletionTokens
-			emit(agentEvent{kind: "usage", tokens: float64(turnTokens)})
+			emit(agentEvent{kind: "usage", tokens: float64(turnTokens), goalRounds: goalRounds, goalContinuations: goalContinuations})
 		}
 		if len(resp.IncompleteToolCalls) > 0 {
 			// Opencode's tool.input-incomplete
@@ -960,11 +987,11 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			roundWg.Wait()
 			roundCancel()
 			if ctx.Err() != nil {
-				emit(agentEvent{kind: "cancelled"})
+				emit(agentEvent{kind: "cancelled", goalRounds: goalRounds, goalContinuations: goalContinuations})
 				return
 			}
 			if denied := denied(); denied != nil {
-				emit(agentEvent{kind: "interrupted", err: denied})
+				emit(agentEvent{kind: "interrupted", err: denied, goalRounds: goalRounds, goalContinuations: goalContinuations})
 				return
 			}
 			// A length-cut incomplete call is a length
@@ -993,14 +1020,14 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 					}
 					lastIncompleteArgs = argsLen
 					if llamaNoProgress >= maxLlamaNoProgressContinuations || llamaContinuations > maxLlamaLengthContinuations {
-						emit(agentEvent{kind: "error", err: llamaOutputLimitError(window, llamaContinuations, true)})
+						emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: llamaOutputLimitError(window, llamaContinuations, true)})
 						return
 					}
 					iter--
 				} else {
 					lengthStreak++
 					if lengthStreak >= maxLengthContinuations {
-						emit(agentEvent{kind: "error", err: errors.New("output-limit: tool call arguments still incomplete after 3 truncated responses in a row (stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+						emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: errors.New("output-limit: tool call arguments still incomplete after 3 truncated responses in a row (stop reason: length). Try a shorter reply or a model with a larger output limit.")})
 						return
 					}
 				}
@@ -1061,7 +1088,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		roundWg.Wait()
 		roundCancel()
 		if err := ctx.Err(); err != nil {
-			emit(agentEvent{kind: "cancelled"})
+			emit(agentEvent{kind: "cancelled", goalRounds: goalRounds, goalContinuations: goalContinuations})
 			return
 		}
 		if denied := denied(); denied != nil {
@@ -1073,7 +1100,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// calls that did finish keep their results in
 			// the transcript (their toolResult events already
 			// went out); the denied call shows as declined.
-			emit(agentEvent{kind: "interrupted", err: denied})
+			emit(agentEvent{kind: "interrupted", err: denied, goalRounds: goalRounds, goalContinuations: goalContinuations})
 			return
 		}
 		if len(roundCalls) > 0 {
@@ -1094,6 +1121,43 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			llamaContinuations = 0
 			llamaNoProgress = 0
 			lastIncompleteArgs = 0
+			if loopOpts.goal != nil {
+				goalRounds++
+				goalPlainStreak = 0
+				// A valid goal_complete/goal_blocked ends the
+				// mission here: the round's calls and results
+				// are already in the history, so the next
+				// turn replays them. An invalid call is not
+				// an outcome — its result told the model why.
+				if outcome, summary, evidence := goalOutcomeOfRound(roundCalls); outcome != "" {
+					roundCancel()
+					emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp),
+						goalOutcome: outcome, goalSummary: summary, goalEvidence: evidence,
+						goalRounds: goalRounds, goalContinuations: goalContinuations})
+					return
+				}
+				// No-progress guard: the same calls with the
+				// same results three rounds in a row is a
+				// loop, not work. Pause and ask instead of
+				// burning the mission budget.
+				roundMu.Lock()
+				signature := goalRoundSignature(roundCalls, roundResults)
+				roundMu.Unlock()
+				if signature == goalLastSignature {
+					goalSignatureStreak++
+				} else {
+					goalLastSignature = signature
+					goalSignatureStreak = 1
+				}
+				if goalSignatureStreak >= maxGoalRepeatedRounds {
+					roundCancel()
+					emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp),
+						goalOutcome: "paused",
+						goalSummary: "the same tool calls returned the same results three rounds in a row (no progress)",
+						goalRounds:  goalRounds, goalContinuations: goalContinuations})
+					return
+				}
+			}
 			continue
 		}
 		// Output limit (opencode's runner/llm.ts
@@ -1123,7 +1187,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				}
 				if llamaNoProgress >= maxLlamaNoProgressContinuations || llamaContinuations > maxLlamaLengthContinuations {
 					roundCancel()
-					emit(agentEvent{kind: "error", err: llamaOutputLimitError(window, llamaContinuations, false)})
+					emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: llamaOutputLimitError(window, llamaContinuations, false)})
 					return
 				}
 				iter--
@@ -1131,7 +1195,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				lengthStreak++
 				if lengthStreak >= maxLengthContinuations {
 					roundCancel()
-					emit(agentEvent{kind: "error", err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+					emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
 					return
 				}
 			}
@@ -1158,6 +1222,34 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			}
 			messages = append(messages, openai.Message{Role: "user", Content: prompt})
 			roundCancel()
+			emit(agentEvent{kind: "continued"})
+			continue
+		}
+		if loopOpts.goal != nil {
+			// A plain answer does not end a mission: it goes
+			// back with the continuation prompt and the loop
+			// keeps working. The send-back is visible in the
+			// transcript (goalContinuation), never silent.
+			// Repeated plain answers — the model declaring
+			// done without acting or completing — pause the
+			// mission and ask instead of looping.
+			goalContinuations++
+			goalPlainStreak++
+			if goalPlainStreak >= maxGoalPlainContinuations || goalContinuations > maxGoalContinuations {
+				roundCancel()
+				emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp),
+					goalOutcome: "paused",
+					goalSummary: "the model answered without acting or calling goal_complete/goal_blocked repeatedly",
+					goalRounds:  goalRounds, goalContinuations: goalContinuations})
+				return
+			}
+			if strings.TrimSpace(resp.Text) != "" {
+				r := reasoningFromResponse(resp)
+				messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ReasoningContent: r.content, ReasoningField: r.field, ReasoningDetails: r.details, ReasoningOpaque: r.opaque})
+			}
+			messages = append(messages, openai.Message{Role: "user", Content: goalContinuationPrompt})
+			roundCancel()
+			emit(agentEvent{kind: "goalContinuation", text: fmt.Sprintf("Mission not complete: the answer was sent back (%d). The agent must verify each criterion with evidence, then call goal_complete or goal_blocked.", goalContinuations)})
 			emit(agentEvent{kind: "continued"})
 			continue
 		}
@@ -1193,18 +1285,27 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			emit(agentEvent{kind: "cancelled"})
+			emit(agentEvent{kind: "cancelled", goalRounds: goalRounds, goalContinuations: goalContinuations})
 			return
 		}
-		emit(agentEvent{kind: "error", err: fmt.Errorf("agent reached the maximum of %d tool rounds without a final answer (maximum steps reached): %w", maxSteps, err)})
+		emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: fmt.Errorf("agent reached the maximum of %d tool rounds without a final answer (maximum steps reached): %w", maxSteps, err)})
 		return
 	}
 	if strings.TrimSpace(resp.Text) == "" {
-		emit(agentEvent{kind: "error", err: fmt.Errorf("agent stopped after %d tool rounds without a final answer (maximum steps reached)", maxSteps)})
+		emit(agentEvent{kind: "error", goalRounds: goalRounds, goalContinuations: goalContinuations, err: fmt.Errorf("agent stopped after %d tool rounds without a final answer (maximum steps reached)", maxSteps)})
 		return
 	}
 	turnTokens += resp.CompletionTokens
-	emit(agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp)})
+	done := agentEvent{kind: "done", text: resp.Text, tokens: float64(turnTokens), notice: resp.Notice, reasoning: reasoningFromResponse(resp)}
+	if loopOpts.goal != nil {
+		// The mission's round budget is spent: the summary
+		// above is a report, not a completion. The mission
+		// pauses; /goal resume renews the budget.
+		done.goalOutcome = "budget"
+		done.goalRounds = goalRounds
+		done.goalContinuations = goalContinuations
+	}
+	emit(done)
 }
 
 // --- TUI wiring ------------------------------------------------------------
@@ -1536,6 +1637,22 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 		Workdir:    m.cwd,
 		SkillMode:  s.skillMode,
 	})
+	// Mission (/goal, goal.go): an active mission pins its
+	// contract into every turn of this session — local or MCP
+	// start_task — above the history, so compaction (which
+	// swaps only the history) can never summarize it away.
+	// The turn's round cap becomes the mission's remaining
+	// budget instead of the per-turn maxSteps.
+	mission := s.goal.active()
+	maxSteps := loadMaxSteps()
+	if mission {
+		sysPrompts = append(sysPrompts, goalContract(s.goal.Text))
+		if left := s.goal.roundsLeft(); left > 0 {
+			maxSteps = left
+		} else {
+			maxSteps = 1
+		}
+	}
 	// Step 2: the turn's tools. The override hook (tests) wins;
 	// otherwise a real executor is built for this turn with the
 	// turn's permission gate and the turn's ask function — the
@@ -1578,6 +1695,10 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 		re.setLlamaCpp(p.isLlamaCpp())
 		re.setTokenCounter(enh.CountTokens)
 		re.setSession(s.id)
+		re.goalActive = mission
+		re.clientForSession = func(sessionID string) module.ChatTransport {
+			return m.clientForProvider(p, sessionID)
+		}
 		re.rewind = s.rewindTurn
 		// Background shell jobs (background.go) are shared with
 		// the Model, so they outlive the turn and /background
@@ -1614,6 +1735,7 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 
 	s.running = true
 	s.busySecs = 0
+	s.goalLiveRounds = 0
 	s.interruptArmed = false
 	s.busyPatient = p.isLlamaCpp()
 	s.busyHealth = ""
@@ -1640,7 +1762,10 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	if enh.CountTokens != nil {
 		loopOpts = append(loopOpts, withTokenCounter(enh.CountTokens))
 	}
-	go runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), mode, sysPrompts, loadMaxSteps(), history, exec, emit, loopOpts...)
+	if mission {
+		loopOpts = append(loopOpts, withGoal(s.goal.Text))
+	}
+	go runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), mode, sysPrompts, maxSteps, history, exec, emit, loopOpts...)
 	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitAgentEventCmd(s.id, ch), waitPermAskCmd(gate))
 }
 
@@ -2406,6 +2531,17 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		m.appendToSession(s, Message{Role: "system", Body: reason})
 		refresh()
 		return next()
+	case "goalContinuation":
+		// A mission send-back (goal.go): the model answered
+		// in plain text without goal_complete/goal_blocked,
+		// so the loop returned the answer with the
+		// continuation prompt. The row makes every
+		// continuation visible in the transcript; the
+		// "continued" event right after opens the fresh
+		// assistant message the next round fills.
+		m.appendToSession(s, Message{Role: "system", Body: ev.text})
+		refresh()
+		return next()
 	case "continued":
 		// The reply was cut by the output token limit and the
 		// loop continues it (opencode's
@@ -2423,6 +2559,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		if ev.tokens > 0 {
 			s.busyTokens = ev.tokens
 		}
+		s.goalLiveRounds = ev.goalRounds
 		refresh()
 		return next()
 	case "done":
@@ -2466,6 +2603,10 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		if ev.notice != "" {
 			m.appendToSession(s, Message{Role: "system", Body: ev.notice})
 		}
+		// Mission outcome (goal.go): complete/blocked/paused/
+		// budget lands on the session before the save below,
+		// with its visible transcript row.
+		m.applyGoalOutcome(s, ev)
 		m.appendToSession(s, Message{Role: "footer", Body: m.modelNameFor(s)})
 		m.dropAgentStream(s.id)
 		// The turn ended cleanly: save the session, then steer
@@ -2524,6 +2665,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		}
 		m.dropEmptyStreamingAssistant(s)
 		m.appendToSession(s, Message{Role: "system", Body: "Agent error: " + ev.err.Error()})
+		m.accountGoalInterrupt(s, ev, "the turn failed")
 		m.dropAgentStream(s.id)
 		// Files may have changed before the error: the turn's
 		// checkpoint finalizes so /rewind can undo them.
@@ -2561,6 +2703,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		failPendingToolRows(s, reason)
 		clearExecutingToolRows(s)
 		m.appendToSession(s, Message{Role: "system", Body: reason})
+		m.accountGoalInterrupt(s, ev, "the turn was interrupted")
 		m.dropAgentStream(s.id)
 		// Files may have changed before the refusal: the turn's
 		// checkpoint finalizes so /rewind can undo them.
@@ -2572,6 +2715,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 	default: // "cancelled" (and anything unknown): stop quietly.
 		s.running = false
 		s.busyPhase = ""
+		m.accountGoalInterrupt(s, ev, "interrupted")
 		collapseThinking(s)
 		collapseToolRows(s)
 		failPendingToolRows(s, "interrupted")

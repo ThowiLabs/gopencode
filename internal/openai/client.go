@@ -467,6 +467,22 @@ type Client struct {
 	// first update; the completed call still arrives through
 	// onToolCall. Nil means no early updates.
 	OnToolCallUpdate func(ToolCallUpdateEvent)
+	// WaitBudget, when positive, puts the client in patient
+	// mode for a local server that may take a very long time
+	// to answer one request — a detected llama.cpp server
+	// processing a giant context (the TUI sets 3 hours). The
+	// budget covers the whole request, attempts and waits
+	// included: the first-token and idle stall timers stretch
+	// to whatever budget remains, and every retryable failure
+	// (connection refused/reset, EOF, cut stream, 429, 5xx,
+	// empty reply) is retried with backoff capped at
+	// PatientRetryMaxDelay until the budget runs out — there
+	// is no retry count. Failures the identical request can
+	// never fix (auth, quota, content policy, invalid
+	// request, context overflow) still fail at once.
+	// Cancelling ctx aborts at any point, backoff included.
+	// Zero means the normal timeouts and retry policy above.
+	WaitBudget time.Duration
 	// ExtraBody is the provider's free-form request-body overlay
 	// (providers.json "extraBody"): merged into every
 	// chat-completions request body in streamOnce (see
@@ -662,7 +678,12 @@ type streamChunk struct {
 // auth failures (401/403), quota, content policy, invalid
 // requests and context overflow are not retried. OnRetry is
 // called before each retry. Once retries are exhausted the
-// classified *ProviderError is returned. A failed attempt's
+// classified *ProviderError is returned. With WaitBudget set
+// (patient mode, a detected llama.cpp server) the retry count
+// is replaced by that budget: stall timers stretch to the
+// remaining budget and every retryable failure — plus an empty
+// reply — retries until the budget runs out; the deterministic
+// rejections above still fail at once. A failed attempt's
 // deltas were already delivered through onDelta as they arrived,
 // so after a mid-reply retry the TUI holds the failed attempt's
 // partial text plus the new attempt's: the agent loop drops the
@@ -706,6 +727,17 @@ func (c *Client) ChatCompletionStreamWithToolCalls(ctx context.Context, req Chat
 		req.MaxTokens = OutputLimit(req.ModelLimits, req.InputTokens)
 	}
 	policy := c.resolveRetryPolicy()
+	// Patient mode (WaitBudget, a detected llama.cpp server):
+	// one deadline for the whole request replaces the retry
+	// count, and the backoff gap may grow to
+	// PatientRetryMaxDelay. deadline stays zero in normal mode.
+	var deadline time.Time
+	if c.WaitBudget > 0 {
+		deadline = time.Now().Add(c.WaitBudget)
+		if policy.maxDelay < PatientRetryMaxDelay {
+			policy.maxDelay = PatientRetryMaxDelay
+		}
+	}
 	// delivered tracks the tool calls onToolCall already got, so
 	// a retried attempt cannot deliver (and execute) the same
 	// call twice. It lives for the whole request, across
@@ -713,7 +745,20 @@ func (c *Client) ChatCompletionStreamWithToolCalls(ctx context.Context, req Chat
 	// from scratch.
 	delivered := map[string]bool{}
 	for attempt := 0; ; attempt++ {
-		resp, err := c.streamOnce(ctx, req, onDelta, onToolCall, delivered, attempt)
+		resp, err := c.streamOnce(ctx, req, onDelta, onToolCall, delivered, attempt, deadline)
+		if err == nil && !deadline.IsZero() && emptyReply(resp) && time.Until(deadline) > 0 {
+			// A patient-mode server that answers with an
+			// empty reply (no text, no tool calls) has not
+			// answered at all — a slot that was not ready,
+			// a template hiccup. Retry it like any other
+			// failure while budget remains. A "length"
+			// finish is the agent loop's continuation case,
+			// never an empty-reply retry.
+			err = &ProviderError{
+				Class:   ClassUnknown,
+				Message: "the server returned an empty reply",
+			}
+		}
 		if err == nil {
 			return resp, nil
 		}
@@ -722,19 +767,57 @@ func (c *Client) ChatCompletionStreamWithToolCalls(ctx context.Context, req Chat
 			return Response{}, ctx.Err()
 		}
 		perr, ok := err.(*ProviderError)
-		if !ok || !perr.Retryable() || attempt >= policy.maxRetries {
+		if !ok || !perr.Retryable() {
 			return Response{}, err
 		}
-		delay := policy.delay(attempt, perr.RetryAfter)
+		var delay time.Duration
+		if deadline.IsZero() {
+			if attempt >= policy.maxRetries {
+				return Response{}, err
+			}
+			delay = policy.delay(attempt, perr.RetryAfter)
+		} else {
+			// Patient mode: retry until the budget is spent.
+			// The gap never undercuts patientMinGap (a
+			// refused connection must not spin) and never
+			// overruns the deadline.
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return Response{}, err
+			}
+			delay = policy.delay(attempt, perr.RetryAfter)
+			if delay < patientMinGap {
+				delay = patientMinGap
+			}
+			if delay > remaining {
+				delay = remaining
+			}
+		}
 		if c.OnRetry != nil {
-			c.OnRetry(RetryEvent{Attempt: attempt + 1, Delay: delay, RetryAt: time.Now().Add(delay), Err: perr})
+			c.OnRetry(RetryEvent{Attempt: attempt + 1, Delay: delay, RetryAt: time.Now().Add(delay), Err: perr, Patient: !deadline.IsZero()})
 		}
 		select {
 		case <-ctx.Done():
 			return Response{}, ctx.Err()
 		case <-time.After(delay):
 		}
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			// The wait spent the last of the budget: report
+			// the failure that caused it instead of starting
+			// an attempt with no time to run.
+			return Response{}, err
+		}
 	}
+}
+
+// emptyReply reports whether a finished stream carried no
+// answer at all: no text, no tool calls (complete or
+// incomplete). A "length" finish reason is excluded — the
+// agent loop continues those itself.
+func emptyReply(resp Response) bool {
+	return strings.TrimSpace(resp.Text) == "" &&
+		len(resp.ToolCalls) == 0 && len(resp.IncompleteToolCalls) == 0 &&
+		resp.FinishReason != "length"
 }
 
 // mergeExtraBody merges a provider's extraBody overlay into a
@@ -801,7 +884,7 @@ func mergeExtraValue(client, extra any) any {
 // calls onToolCall already got (see
 // ChatCompletionStreamWithToolCalls): a call delivered in an
 // earlier attempt is not delivered again.
-func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(string), onToolCall func(ToolCallEvent), delivered map[string]bool, attempt int) (Response, error) {
+func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(string), onToolCall func(ToolCallEvent), delivered map[string]bool, attempt int, deadline time.Time) (Response, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Response{}, fmt.Errorf("could not encode the chat request: %w", err)
@@ -902,6 +985,19 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 	idleTimeout := c.IdleTimeout
 	if idleTimeout <= 0 {
 		idleTimeout = DefaultIdleTimeout
+	}
+	if !deadline.IsZero() {
+		// Patient mode: both stall waits stretch to whatever
+		// budget remains — prompt processing of a giant
+		// context before the first token, and a long pause
+		// mid-generation, are both legitimate. The budget,
+		// not a per-gap cap, is the limit.
+		remaining := time.Until(deadline)
+		if remaining < time.Second {
+			remaining = time.Second
+		}
+		firstTokenTimeout = remaining
+		idleTimeout = remaining
 	}
 	// reasoning accumulates the stream's reasoning deltas for
 	// the replay on the next request (see reasoning.go). It is
@@ -1169,6 +1265,17 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 			if _, ferr := flush(); ferr != nil && ferr != io.EOF {
 				// ignore: deliver the partial reply anyway
 			}
+			if !deadline.IsZero() && !started && strings.TrimSpace(out.Text) == "" && len(order) == 0 {
+				// Patient mode spent its whole budget with
+				// no reply at all: that is a failure, not an
+				// empty truncated reply. The retry loop sees
+				// the budget is gone and returns this error.
+				dbg.logf("!! turn end: wait budget spent with no reply")
+				return Response{}, &ProviderError{
+					Class:   ClassNetwork,
+					Message: fmt.Sprintf("no reply from the server within %s — it may still be loading the model or processing the context", c.WaitBudget.Round(time.Second)),
+				}
+			}
 			out.Truncated = true
 			// A tool call left pending when the stream stalls
 			// never got its closing boundary: it is
@@ -1176,9 +1283,9 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onDelta func(s
 			// arguments look finished already.
 			failPendingAsIncomplete()
 			if started {
-				out.Notice = fmt.Sprintf("Stream stalled: no data for %s — the provider may still be loading. Showing the partial reply.", idleTimeout)
+				out.Notice = fmt.Sprintf("Stream stalled: no data for %s — the provider may still be loading. Showing the partial reply.", idleTimeout.Round(time.Second))
 			} else {
-				out.Notice = fmt.Sprintf("No reply from the provider after %s — it may still be loading the model.", firstTokenTimeout)
+				out.Notice = fmt.Sprintf("No reply from the provider after %s — it may still be loading the model.", firstTokenTimeout.Round(time.Second))
 			}
 			return finish()
 		case res, ok := <-lines:

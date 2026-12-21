@@ -53,3 +53,35 @@ func TestRetryBackoffOffPersistsAndAppliesToClient(t *testing.T) {
 		t.Error("client.NoRetryBackoff = false, want true (backoff off)")
 	}
 }
+
+func TestClientForProviderPatientWaitOnlyForLlamaCpp(t *testing.T) {
+	isolateConfigDir(t)
+	m := New("/tmp/gopencode-work")
+	yes, no := true, false
+	cases := []struct {
+		name string
+		p    customProvider
+		want bool // patient wait expected
+	}{
+		{"detected llama.cpp", customProvider{ID: "llama", BaseURL: "http://localhost:8080/v1", LlamaCpp: &yes}, true},
+		{"legacy ServerCtx", customProvider{ID: "llama", BaseURL: "http://localhost:8080/v1", ServerCtx: 32768}, true},
+		{"probed not llama", customProvider{ID: "acme", BaseURL: "http://localhost:9/v1", LlamaCpp: &no}, false},
+		{"unknown", customProvider{ID: "acme", BaseURL: "http://localhost:9/v1"}, false},
+	}
+	for _, tc := range cases {
+		tr := m.clientForProvider(&tc.p, "sess-1")
+		client, ok := tr.(*openai.Client)
+		if !ok {
+			t.Fatalf("%s: clientForProvider = %T, want *openai.Client", tc.name, tr)
+		}
+		if tc.want && client.WaitBudget != llamaWaitBudget {
+			t.Errorf("%s: WaitBudget = %s, want %s", tc.name, client.WaitBudget, llamaWaitBudget)
+		}
+		if !tc.want && client.WaitBudget != 0 {
+			t.Errorf("%s: WaitBudget = %s, want 0 (normal timeouts)", tc.name, client.WaitBudget)
+		}
+	}
+	if llamaWaitBudget.Hours() != 3 {
+		t.Errorf("llamaWaitBudget = %s, want 3h", llamaWaitBudget)
+	}
+}

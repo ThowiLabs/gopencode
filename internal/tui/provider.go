@@ -73,6 +73,18 @@ type customProvider struct {
 	// when the probe answers, so a failed probe never wipes
 	// the last known value.
 	ServerCtx int
+	// LlamaCpp is the /props detection result: true when the
+	// endpoint answered GET {base}/props like a llama.cpp
+	// server, false when it definitively did not (404, or a
+	// JSON reply without llama.cpp's fields), nil when never
+	// probed or the probe was inconclusive (server down or
+	// still loading — that must never clear a known true).
+	// Persisted in providers.json as "llamaCpp". A detected
+	// llama.cpp provider gets the patient wait (transport.go:
+	// up to 3 hours per request, retrying any transient
+	// error); an unknown one keeps the normal timeouts until
+	// a model-list refresh probes it.
+	LlamaCpp *bool
 	// LastRefresh is when the model list was last fetched
 	// successfully (persisted in providers.json as
 	// "lastRefresh"): the background refresh (below) trusts the
@@ -134,6 +146,18 @@ func (p customProvider) ContextWindowFor(modelID string) int {
 		}
 	}
 	return 0
+}
+
+// isLlamaCpp reports whether this provider is a detected
+// llama.cpp server: the /props probe said so, or — providers
+// saved before the detection field existed — it once reported
+// a running context from /props (ServerCtx), which only
+// llama.cpp serves. Module providers never are.
+func (p customProvider) isLlamaCpp() bool {
+	if p.ModuleID != "" {
+		return false
+	}
+	return p.ServerCtx > 0 || (p.LlamaCpp != nil && *p.LlamaCpp)
 }
 
 // defaultUnknownWindow is the context window assumed when
@@ -262,6 +286,7 @@ func loadCustomProviders() ([]customProvider, error) {
 			ContextWindow int             `json:"contextWindow"`
 			ModelCtx      map[string]int  `json:"modelCtx"`
 			ServerCtx     int             `json:"serverCtx"`
+			LlamaCpp      *bool           `json:"llamaCpp"`
 			ExtraBody     json.RawMessage `json:"extraBody"`
 		} `json:"provider"`
 	}
@@ -283,7 +308,7 @@ func loadCustomProviders() ([]customProvider, error) {
 			ID: id, Name: p.Name, BaseURL: p.Options.BaseURL,
 			APIKey: p.APIKey, Models: p.Models, LastRefresh: lr,
 			ContextWindow: p.ContextWindow, ModelCtx: p.ModelCtx,
-			ServerCtx: p.ServerCtx, ExtraBody: extra,
+			ServerCtx: p.ServerCtx, LlamaCpp: p.LlamaCpp, ExtraBody: extra,
 		})
 	}
 	// Deterministic order: by display name (ocd sorts the models
@@ -339,6 +364,9 @@ func saveCustomProviders(providers []customProvider) {
 		}
 		if p.ServerCtx > 0 {
 			entry["serverCtx"] = p.ServerCtx
+		}
+		if p.LlamaCpp != nil {
+			entry["llamaCpp"] = *p.LlamaCpp
 		}
 		if len(p.ExtraBody) > 0 {
 			entry["extraBody"] = p.ExtraBody
@@ -581,22 +609,27 @@ func fetchOpenAIModelsDetailedTimeout(baseURL, apiKey string, timeout time.Durat
 	return infos, nil
 }
 
-// fetchServerContext probes GET {base}/props for the server's
-// running context window (llama.cpp: the --ctx-size it was
-// started with). It returns 0 when the server has no /props,
-// does not answer, or reports nothing usable — the caller
-// keeps the previous value, never wipes it. Verified against
-// the llama.cpp server API (2026-12-06): /props has NO
+// probeServerProps probes GET {base}/props, llama.cpp's server
+// properties endpoint. It returns the server's running context
+// window (the --ctx-size it was started with, 0 when unusable)
+// and the llama.cpp detection: true when /props answers with
+// llama.cpp's fields, false when the server definitively is
+// not llama.cpp (404, or a JSON reply without those fields),
+// nil when the probe is inconclusive — unreachable, timeout,
+// 401/503, non-JSON — so a server that is down or still
+// loading never clears a known detection. The caller keeps
+// the previous values for whatever came back 0/nil. Verified
+// against the llama.cpp server API (2026-12-06): /props has NO
 // total_context field; the running context is
 // default_generation_settings.n_ctx, with a top-level n_ctx
 // fallback. /v1/models is NOT a substitute: current llama.cpp
 // builds report meta.n_ctx_train there (the model's trained
 // max, e.g. 262144), not the context the server is running
 // with — using it would repeat the 170k-window mistake.
-func fetchServerContext(baseURL, apiKey string, timeout time.Duration) int {
+func probeServerProps(baseURL, apiKey string, timeout time.Duration) (nctx int, llama *bool) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" || (!strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://")) {
-		return 0
+		return 0, nil
 	}
 	// /props lives at the server root, not under /v1 (the
 	// base URL may already end in /v1, ocd's convention).
@@ -605,36 +638,50 @@ func fetchServerContext(baseURL, apiKey string, timeout time.Duration) int {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/props", nil)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	req.Header.Set("Accept", "application/json")
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return 0
+	if err != nil {
+		return 0, nil
 	}
 	defer resp.Body.Close()
-	var doc struct {
-		NCtx int `json:"n_ctx"`
-		DefaultGenerationSettings struct {
-			NCtx int `json:"n_ctx"`
-		} `json:"default_generation_settings"`
+	if resp.StatusCode == http.StatusNotFound {
+		no := false
+		return 0, &no
 	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, nil
+	}
+	var doc map[string]json.RawMessage
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return 0
+		return 0, nil
 	}
-	if doc.DefaultGenerationSettings.NCtx > 0 {
-		return doc.DefaultGenerationSettings.NCtx
+	_, hasGen := doc["default_generation_settings"]
+	rawNCtx, hasNCtx := doc["n_ctx"]
+	if !hasGen && !hasNCtx {
+		no := false
+		return 0, &no
 	}
-	if doc.NCtx > 0 {
-		return doc.NCtx
+	yes := true
+	if hasGen {
+		var gen struct {
+			NCtx int `json:"n_ctx"`
+		}
+		if err := json.Unmarshal(doc["default_generation_settings"], &gen); err == nil && gen.NCtx > 0 {
+			return gen.NCtx, &yes
+		}
 	}
-	return 0
+	if hasNCtx {
+		var n int
+		if err := json.Unmarshal(rawNCtx, &n); err == nil && n > 0 {
+			return n, &yes
+		}
+	}
+	return 0, &yes
 }
 
 // fetchModelsMsg is the result of the /v1/models fetch. gen drops
@@ -647,10 +694,10 @@ type fetchModelsMsg struct {
 
 // fetchCustomModelsCmd fetches the provider's model list (and
 // each model's reported context window) for the form submit.
-// It also probes /props for the server's running context
-// (fetchServerContext): a probe that answers replaces
-// ServerCtx, one that does not leaves the carried-over value
-// (an edit keeps the old one) untouched.
+// It also probes /props (probeServerProps): a probe that
+// answers replaces ServerCtx and the llama.cpp detection, an
+// inconclusive one leaves the carried-over values (an edit
+// keeps the old ones) untouched.
 func fetchCustomModelsCmd(p customProvider, gen int) tea.Cmd {
 	return func() tea.Msg {
 		infos, err := fetchOpenAIModelsDetailed(p.BaseURL, p.APIKey)
@@ -666,8 +713,12 @@ func fetchCustomModelsCmd(p customProvider, gen int) tea.Cmd {
 					p.ModelCtx[info.ID] = info.Context
 				}
 			}
-			if nctx := fetchServerContext(p.BaseURL, p.APIKey, modelsRefreshTimeout); nctx > 0 {
+			nctx, llama := probeServerProps(p.BaseURL, p.APIKey, modelsRefreshTimeout)
+			if nctx > 0 {
 				p.ServerCtx = nctx
+			}
+			if llama != nil {
+				p.LlamaCpp = llama
 			}
 		}
 		return fetchModelsMsg{gen: gen, provider: p, err: err}
@@ -702,22 +753,23 @@ const modelsRefreshTimeout = 5 * time.Second
 // refresh. gen is per provider (m.refreshGen): a result from a
 // fetch superseded by a newer one — or by an edit save, which
 // bumps the generation — is dropped. modelCtx carries the
-// endpoint's reported context window per model; serverCtx
-// carries the server's running context from /props (0 when the
-// probe did not answer — the old value is kept then).
+// endpoint's reported context window per model; serverCtx and
+// llama carry the /props probe (0/nil when inconclusive — the
+// old values are kept then).
 type modelsRefreshMsg struct {
 	gen        int
 	providerID string
 	models     []string
 	modelCtx   map[string]int
 	serverCtx  int
+	llama      *bool
 	err        error
 }
 
 // refreshProviderCmd fetches one provider's model list in the
 // background, and probes /props for the server's running
-// context (best-effort: a server without /props just reports
-// serverCtx 0 and keeps its old value).
+// context and llama.cpp detection (best-effort: an
+// inconclusive probe keeps the old values).
 func refreshProviderCmd(p customProvider, gen int) tea.Cmd {
 	return func() tea.Msg {
 		infos, err := fetchOpenAIModelsDetailedTimeout(p.BaseURL, p.APIKey, modelsRefreshTimeout)
@@ -735,8 +787,9 @@ func refreshProviderCmd(p customProvider, gen int) tea.Cmd {
 				modelCtx[info.ID] = info.Context
 			}
 		}
+		nctx, llama := probeServerProps(p.BaseURL, p.APIKey, modelsRefreshTimeout)
 		return modelsRefreshMsg{gen: gen, providerID: p.ID, models: models, modelCtx: modelCtx,
-			serverCtx: fetchServerContext(p.BaseURL, p.APIKey, modelsRefreshTimeout)}
+			serverCtx: nctx, llama: llama}
 	}
 }
 
@@ -805,17 +858,20 @@ func (m *Model) openModelsDialog() tea.Cmd {
 // applyRefreshedModels replaces a provider's model list with a
 // freshly fetched one (and its per-model context windows, when
 // the endpoint reported any), stamps the refresh time, clears
-// the failure note and saves. serverCtx replaces the server's
-// running context only when the /props probe answered (> 0);
-// a silent probe keeps the previous value. A selected model
-// that vanished falls back to the first available model (or to
-// no model when the list is empty); a selected model that is
-// still there is untouched.
-func (m *Model) applyRefreshedModels(p *customProvider, models []string, modelCtx map[string]int, serverCtx int) {
+// the failure note and saves. serverCtx and llama replace the
+// /props values only when the probe answered (> 0 / non-nil);
+// an inconclusive probe keeps the previous values. A selected
+// model that vanished falls back to the first available model
+// (or to no model when the list is empty); a selected model
+// that is still there is untouched.
+func (m *Model) applyRefreshedModels(p *customProvider, models []string, modelCtx map[string]int, serverCtx int, llama *bool) {
 	p.Models = models
 	p.ModelCtx = modelCtx
 	if serverCtx > 0 {
 		p.ServerCtx = serverCtx
+	}
+	if llama != nil {
+		p.LlamaCpp = llama
 	}
 	p.LastRefresh = time.Now()
 	p.refreshErr = ""
@@ -1013,6 +1069,7 @@ func (m *Model) customFormSubmit() tea.Cmd {
 		if old := m.findCustomProvider(f.editID); old != nil {
 			p.ModelCtx = old.ModelCtx
 			p.ServerCtx = old.ServerCtx
+			p.LlamaCpp = old.LlamaCpp
 		}
 	}
 	f.err = ""

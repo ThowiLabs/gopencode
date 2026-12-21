@@ -419,7 +419,7 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	})
 	history := m.agentHistory(s)
 	client.SetOnRetry(func(re openai.RetryEvent) {
-		r.emit(m, s, agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli()})
+		r.emit(m, s, agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli(), retryPatient: re.Patient})
 	})
 	// The streaming reply message (startAgentLoopFor appends the
 	// same one): appended directly, with no viewport refresh —
@@ -906,6 +906,10 @@ func (r *headlessRun) reportRetry(ev agentEvent) {
 	secs := (ev.retryAt - time.Now().UnixMilli() + 999) / 1000
 	if secs < 0 {
 		secs = 0
+	}
+	if ev.retryPatient {
+		fmt.Fprintf(r.stderr, "Waiting for llama.cpp — retrying in %ds (attempt %d)…\n", secs, ev.retryAttempt)
+		return
 	}
 	fmt.Fprintf(r.stderr, "Retrying in %ds (attempt %d)…\n", secs, ev.retryAttempt)
 }

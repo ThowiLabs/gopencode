@@ -326,8 +326,10 @@ type agentEvent struct {
 	notice string  // done: why the stream ended early ("" when clean)
 	// retry: the attempt that just failed (1-based) and the epoch
 	// ms the next attempt starts, from the client's RetryEvent.
+	// retryPatient marks a llama.cpp patient wait.
 	retryAttempt int
 	retryAt      int64
+	retryPatient bool
 	// learnedWindow is a "learnedWindow" event: the effective
 	// context window this turn learned from a context-full
 	// rejection — the estimated size of the request the server
@@ -1390,12 +1392,13 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	// clear it — the phase can never stick on "retrying" past
 	// the turn.
 	client.SetOnRetry(func(re openai.RetryEvent) {
-		emit(agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli()})
+		emit(agentEvent{kind: "retry", retryAttempt: re.Attempt, retryAt: re.RetryAt.UnixMilli(), retryPatient: re.Patient})
 	})
 
 	s.running = true
 	s.busySecs = 0
 	s.interruptArmed = false
+	s.busyPatient = p.isLlamaCpp()
 	s.busyPhase = ""
 	s.busyTitle = ""
 	s.busyMore = 0
@@ -2022,6 +2025,7 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.busyPhase = "retrying"
 		s.busyRetryAt = ev.retryAt
 		s.busyRetryAttempt = int64(ev.retryAttempt)
+		s.busyPatient = ev.retryPatient
 		refresh()
 		return next()
 	case "learnedWindow":

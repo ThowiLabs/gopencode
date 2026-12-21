@@ -257,8 +257,12 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) int {
 			p.ModelCtx[info.ID] = info.Context
 		}
 	}
-	if nctx := fetchServerContext(opts.baseURL, opts.apiKey, modelsRefreshTimeout); nctx > 0 {
+	nctx, llama := probeServerProps(opts.baseURL, opts.apiKey, modelsRefreshTimeout)
+	if nctx > 0 {
 		p.ServerCtx = nctx
+	}
+	if llama != nil {
+		p.LlamaCpp = llama
 	}
 	if conflict != nil {
 		// --force: replace the conflicting entry in place,

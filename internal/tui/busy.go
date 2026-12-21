@@ -185,10 +185,19 @@ func (s Session) busyPhrase(nowMs int64) string {
 	case "retrying":
 		// Whole seconds left, rounded up: a retry due in 5 s
 		// reads "5s" right after it is scheduled, then counts
-		// down to 0 (ocd's countdown).
+		// down to 0 (ocd's countdown). A llama.cpp patient
+		// wait names the server: the wait can run for hours,
+		// and the elapsed time in the details says how long
+		// it has run so far.
 		secs := (s.busyRetryAt - nowMs + 999) / 1000
 		if secs < 0 {
 			secs = 0
+		}
+		if s.busyPatient {
+			if secs > 0 {
+				return fmt.Sprintf("Waiting for llama.cpp — retrying in %ds (attempt %d)…", secs, s.busyRetryAttempt)
+			}
+			return fmt.Sprintf("Waiting for llama.cpp (attempt %d)…", s.busyRetryAttempt)
 		}
 		if secs > 0 {
 			return fmt.Sprintf("Retrying in %ds (attempt %d)…", secs, s.busyRetryAttempt)
@@ -228,7 +237,14 @@ func (m Model) busyLine(width int, interruptKey string) string {
 	s := m.cur()
 	phrase := s.busyPhrase(time.Now().UnixMilli())
 	if phrase == "" {
-		phrase = "Waiting for " + strings.Title(m.modelName()) + "…"
+		if s.busyPatient {
+			// The first token of a giant context can take
+			// very long: name the server being waited on
+			// (the elapsed time rides in the details).
+			phrase = "Waiting for llama.cpp…"
+		} else {
+			phrase = "Waiting for " + strings.Title(m.modelName()) + "…"
+		}
 	}
 	warning := s.busyWarning()
 	elapsed := formatElapsed(int64(s.busySecs) * 1000)

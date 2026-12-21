@@ -437,6 +437,30 @@ conectado sí tiene herramientas de túneles (abajo).
   estado sale solo del cliente del túnel, sin última
   comprobación ni latencia.
 
+## llama.cpp: espera paciente de hasta 3 horas
+
+Un proveedor personalizado que es un servidor llama.cpp se
+detecta solo: gopencode sondea `GET {base}/props` al añadirlo
+y en cada refresco de la lista de modelos, y guarda el
+resultado en `providers.json` (`"llamaCpp"`). No hay que
+configurar nada.
+
+Con un llama.cpp detectado, una petición puede tardar hasta
+3 horas (intentos y esperas incluidos): el procesado de un
+contexto gigante antes del primer token y las pausas largas
+a mitad de generación no cortan el turno, y cualquier error
+transitorio — conexión rechazada mientras el servidor carga
+el modelo, reset, stream cortado, 429, 5xx, respuesta vacía
+— se reintenta con backoff de hasta 60 s hasta agotar las
+3 horas. Los errores que la misma petición no puede arreglar
+(auth, cuota, política de contenido, petición inválida,
+contexto desbordado) fallan al instante. La tira muestra
+`Waiting for llama.cpp…` con el tiempo transcurrido y el
+intento; Esc cancela en cualquier punto, también durante la
+espera entre reintentos. Cualquier otro proveedor conserva
+los timeouts normales (primer token 5 min, silencio 2 min,
+10 reintentos).
+
 ## Advertencias
 
 - El nombre del directorio de una skill TIENE que coincidir

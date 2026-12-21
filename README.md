@@ -179,6 +179,24 @@ anyway at merge time; nested objects merge key by key. With
 no overlay the request body is unchanged. Module providers
 (CommandCode) take no overlay.
 
+A llama.cpp server is detected by its `GET /props` endpoint
+(probed when the provider is added and on every background
+model-list refresh; the result persists in `providers.json`).
+A detected llama.cpp provider gets a patient wait: one
+request may take up to 3 hours, attempts and waits included —
+prompt processing of a giant context before the first token
+and long pauses mid-generation do not hit the normal
+5-minute/2-minute stall caps, and any transient error
+(connection refused while the model loads, reset, cut stream,
+429, 5xx, empty reply) retries with backoff capped at 60 s
+until the budget runs out. Errors the identical request can
+never fix (auth, quota, content policy, invalid request,
+context overflow) still fail at once. The strip reads
+"Waiting for llama.cpp…" with the elapsed time; Esc cancels
+at any point. Every other provider keeps the normal timeouts
+and retry policy; a provider never probed yet keeps them too
+until a refresh detects it.
+
 CommandCode module (`internal/modules/commandcode`): a Go code
 module for CommandCode — no command-code CLI installed, only a
 `user_...` key. Routing is plan-aware (after

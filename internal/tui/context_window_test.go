@@ -533,10 +533,11 @@ func TestResolveWindowOrder(t *testing.T) {
 	}
 }
 
-func TestFetchServerContextProps(t *testing.T) {
+func TestProbeServerProps(t *testing.T) {
 	// llama.cpp's /props: the running context is
 	// default_generation_settings.n_ctx, with a top-level
-	// n_ctx fallback. There is no total_context field.
+	// n_ctx fallback. There is no total_context field. The
+	// same answer is the llama.cpp detection.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/props" {
 			http.NotFound(w, r)
@@ -547,11 +548,11 @@ func TestFetchServerContextProps(t *testing.T) {
 	defer srv.Close()
 	// The base URL may already end in /v1 (ocd's convention):
 	// /props lives at the server root, not under /v1.
-	if got := fetchServerContext(srv.URL+"/v1", "", 5*time.Second); got != 32768 {
-		t.Errorf("fetchServerContext(/v1 base) = %d, want 32768", got)
+	if got, llama := probeServerProps(srv.URL+"/v1", "", 5*time.Second); got != 32768 || llama == nil || !*llama {
+		t.Errorf("probeServerProps(/v1 base) = %d, %v, want 32768, true", got, llama)
 	}
-	if got := fetchServerContext(srv.URL, "", 5*time.Second); got != 32768 {
-		t.Errorf("fetchServerContext(bare base) = %d, want 32768", got)
+	if got, llama := probeServerProps(srv.URL, "", 5*time.Second); got != 32768 || llama == nil || !*llama {
+		t.Errorf("probeServerProps(bare base) = %d, %v, want 32768, true", got, llama)
 	}
 
 	// Top-level n_ctx fallback when the settings carry none.
@@ -559,21 +560,43 @@ func TestFetchServerContextProps(t *testing.T) {
 		fmt.Fprint(w, `{"n_ctx":8192}`)
 	}))
 	defer srv2.Close()
-	if got := fetchServerContext(srv2.URL, "", 5*time.Second); got != 8192 {
-		t.Errorf("fetchServerContext(top-level n_ctx) = %d, want 8192", got)
+	if got, llama := probeServerProps(srv2.URL, "", 5*time.Second); got != 8192 || llama == nil || !*llama {
+		t.Errorf("probeServerProps(top-level n_ctx) = %d, %v, want 8192, true", got, llama)
 	}
 
-	// A server without /props (404, or an empty body) reports
-	// 0: the caller keeps the previous value, never wipes it.
+	// A server without /props (404) is definitively not
+	// llama.cpp: detection false, context 0.
 	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
 	defer srv3.Close()
-	if got := fetchServerContext(srv3.URL, "", 5*time.Second); got != 0 {
-		t.Errorf("fetchServerContext(404) = %d, want 0", got)
+	if got, llama := probeServerProps(srv3.URL, "", 5*time.Second); got != 0 || llama == nil || *llama {
+		t.Errorf("probeServerProps(404) = %d, %v, want 0, false", got, llama)
 	}
-	if got := fetchServerContext("http://127.0.0.1:1", "", time.Second); got != 0 {
-		t.Errorf("fetchServerContext(unreachable) = %d, want 0", got)
+
+	// A JSON reply without llama.cpp's fields is not llama.cpp
+	// either.
+	srv4 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"object":"list","data":[]}`)
+	}))
+	defer srv4.Close()
+	if got, llama := probeServerProps(srv4.URL, "", 5*time.Second); got != 0 || llama == nil || *llama {
+		t.Errorf("probeServerProps(foreign JSON) = %d, %v, want 0, false", got, llama)
+	}
+
+	// Unreachable or still loading (503): inconclusive. The
+	// caller keeps the previous values — a loading llama.cpp
+	// must never lose its detection.
+	if got, llama := probeServerProps("http://127.0.0.1:1", "", time.Second); got != 0 || llama != nil {
+		t.Errorf("probeServerProps(unreachable) = %d, %v, want 0, nil", got, llama)
+	}
+	srv5 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"error":{"message":"Loading model"}}`)
+	}))
+	defer srv5.Close()
+	if got, llama := probeServerProps(srv5.URL, "", 5*time.Second); got != 0 || llama != nil {
+		t.Errorf("probeServerProps(503 loading) = %d, %v, want 0, nil", got, llama)
 	}
 }
 
@@ -602,6 +625,9 @@ func TestFetchModelsCmdProbesProps(t *testing.T) {
 	if fm.provider.ServerCtx != 32768 {
 		t.Errorf("ServerCtx = %d, want 32768 (from /props)", fm.provider.ServerCtx)
 	}
+	if !fm.provider.isLlamaCpp() {
+		t.Errorf("isLlamaCpp = false, want true after the /props probe")
+	}
 	if fm.provider.ModelCtx["orca-13b"] != 8192 {
 		t.Errorf("ModelCtx = %v, want orca-13b: 8192 (from meta.n_ctx)", fm.provider.ModelCtx)
 	}
@@ -616,12 +642,32 @@ func TestServerCtxPersisted(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	yes := true
 	p := customProvider{ID: "llama", Name: "Llama", BaseURL: "http://127.0.0.1:8080/v1",
-		ServerCtx: 32768, ModelCtx: map[string]int{"orca": 8192}}
+		ServerCtx: 32768, LlamaCpp: &yes, ModelCtx: map[string]int{"orca": 8192}}
 	saveCustomProviders([]customProvider{p})
 	got, _ := loadCustomProviders()
 	if len(got) != 1 || got[0].ServerCtx != 32768 {
 		t.Fatalf("loaded = %+v, want ServerCtx 32768", got)
+	}
+	if !got[0].isLlamaCpp() {
+		t.Errorf("loaded provider isLlamaCpp = false, want the persisted detection")
+	}
+	// A provider saved before the detection field existed
+	// (ServerCtx only) still counts as llama.cpp; one with
+	// neither does not.
+	if !(customProvider{ServerCtx: 8192}).isLlamaCpp() {
+		t.Errorf("legacy ServerCtx-only provider should count as llama.cpp")
+	}
+	if (customProvider{}).isLlamaCpp() {
+		t.Errorf("unknown provider must not count as llama.cpp")
+	}
+	no := false
+	if (customProvider{LlamaCpp: &no}).isLlamaCpp() {
+		t.Errorf("probed-not-llama provider must not count as llama.cpp")
+	}
+	if (customProvider{ModuleID: "commandcode", ServerCtx: 8192}).isLlamaCpp() {
+		t.Errorf("module provider must never count as llama.cpp")
 	}
 	if got[0].ResolveWindow("orca", 0) != 32768 {
 		t.Errorf("ResolveWindow = %d, want the persisted /props 32768", got[0].ResolveWindow("orca", 0))

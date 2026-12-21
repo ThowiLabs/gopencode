@@ -878,7 +878,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.refreshErr = msg.err.Error()
 			return m, nil
 		}
-		m.applyRefreshedModels(p, msg.models, msg.modelCtx, msg.serverCtx)
+		m.applyRefreshedModels(p, msg.models, msg.modelCtx, msg.serverCtx, msg.llama)
 		return m, nil
 	case moduleCatalogRefreshMsg:
 		// A background catalog refresh for a module provider

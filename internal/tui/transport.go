@@ -1,9 +1,20 @@
 package tui
 
 import (
+	"time"
+
 	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
+
+// llamaWaitBudget is how long one request to a detected
+// llama.cpp server may take, attempts and waits included:
+// prompt processing of a giant context (huge files read into
+// the prompt) can run far past the normal 5-minute first-token
+// cap, and a server still loading its model refuses
+// connections for minutes. Three hours is the user's cap —
+// patient, not infinite. A var so tests can shrink it.
+var llamaWaitBudget = 3 * time.Hour
 
 // retryBackoffOff reports the base /settings Session → Retry
 // backoff row (dialog.go): "off" retries a failed request at
@@ -42,6 +53,14 @@ func (m *Model) clientForProvider(p *customProvider, sessionID string) module.Ch
 	}
 	client := openai.NewClient(p.BaseURL, p.APIKey)
 	client.NoRetryBackoff = m.retryBackoffOff()
+	// A detected llama.cpp server (the /props probe,
+	// provider.go) gets the patient wait: up to llamaWaitBudget
+	// per request, retrying any transient error. Every other
+	// provider — module transports included — keeps the
+	// normal timeouts and retry policy.
+	if p.isLlamaCpp() {
+		client.WaitBudget = llamaWaitBudget
+	}
 	// The provider's extraBody overlay rides on every request
 	// this client sends (agent loop, subagents, compaction,
 	// title generation, headless run): the merge lives in

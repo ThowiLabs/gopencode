@@ -1510,6 +1510,21 @@ func TestBusyPhrases(t *testing.T) {
 	if m.cur().busyWarning() {
 		t.Error("thinking must not be a warning phase")
 	}
+	// A llama.cpp patient wait names the server, waiting and
+	// retrying alike, so a multi-minute wait reads as what
+	// it is (the elapsed time rides in the busyLine details).
+	m.setDemoBusy([]string{"waiting"})
+	m.cur().busyPatient = true
+	if got := stripANSI(m.busyLine(116, "esc")); !strings.Contains(got, "Waiting for llama.cpp…") {
+		t.Errorf("patient waiting busyLine = %q, want it to contain %q", got, "Waiting for llama.cpp…")
+	}
+	m.setDemoBusy([]string{"retrying", "14"})
+	m.cur().busyPatient = true
+	nowMs = time.Now().UnixMilli()
+	m.cur().busyRetryAt = nowMs - nowMs%1000 + 32000
+	if got := m.cur().busyPhrase(nowMs); !strings.Contains(got, "Waiting for llama.cpp — retrying in 32s (attempt 14)…") {
+		t.Errorf("patient retrying busyPhrase = %q, want the llama.cpp wait phrase", got)
+	}
 }
 
 func TestFormatElapsedAndTokens(t *testing.T) {

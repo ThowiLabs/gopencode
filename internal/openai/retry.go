@@ -24,6 +24,14 @@
 // allowance. gopencode retries those on the same 10-retry budget
 // for now; the longer budget is a follow-up if a flaky link
 // proves it necessary.
+//
+// The exception is a client with WaitBudget set (a detected
+// llama.cpp server, see Client.WaitBudget): there is no retry
+// count at all, only the budget — every retryable failure is
+// retried, with the gap doubling from the base delay up to
+// PatientRetryMaxDelay, until the budget runs out. A server
+// still loading its model (connection refused, or 503 "loading")
+// is waited out instead of failing the turn after ~84 s.
 package openai
 
 import (
@@ -43,7 +51,19 @@ const (
 	// MaxRetryAfter caps a provider-requested Retry-After delay
 	// (opencode's RETRY_AFTER_MAX, 15 minutes).
 	MaxRetryAfter = 15 * time.Minute
+	// PatientRetryMaxDelay caps one backoff gap for a client
+	// with WaitBudget set: the gap doubles from the base delay
+	// up to a minute, so a server that finishes loading is
+	// picked up within a minute, not after a 10 s-capped
+	// schedule that would have given up long before.
+	PatientRetryMaxDelay = 60 * time.Second
 )
+
+// patientMinGap is the smallest gap between two attempts of a
+// WaitBudget client, even with NoRetryBackoff: a loading server
+// that refuses connections instantly must not be hammered in a
+// zero-delay loop for hours. A var so tests can shrink it.
+var patientMinGap = time.Second
 
 // RetryEvent is published on Client.OnRetry before each retry, so
 // the agent loop can show it (the TUI's "Retrying in Ns
@@ -57,6 +77,11 @@ type RetryEvent struct {
 	Delay   time.Duration
 	RetryAt time.Time
 	Err     error
+	// Patient is true when the client is in WaitBudget mode
+	// (a detected llama.cpp server being waited out), so the
+	// TUI can say what the wait is for instead of a bare
+	// "Retrying…".
+	Patient bool
 }
 
 // retryPolicy is the resolved retry configuration of one Client

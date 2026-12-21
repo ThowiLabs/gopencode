@@ -83,6 +83,13 @@ type Session struct {
 	busyTokensEst    bool
 	busyRetryAt      int64 // epoch ms the retry is due
 	busyRetryAttempt int64
+	// busyPatient is true while the turn runs against a
+	// detected llama.cpp server with the patient wait
+	// (transport.go): the strip names llama.cpp instead of a
+	// bare "Waiting…"/"Retrying…", so a multi-minute wait
+	// reads as what it is. Set at turn start, cleared with
+	// the other busy fields.
+	busyPatient bool
 	interruptArmed   bool // first esc pressed: hint is "esc again…"
 	created          time.Time
 	// rewindTurn is the running turn's checkpoint tracker

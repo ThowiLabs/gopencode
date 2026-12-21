@@ -197,6 +197,20 @@ at any point. Every other provider keeps the normal timeouts
 and retry policy; a provider never probed yet keeps them too
 until a refresh detects it.
 
+A detected llama.cpp server also gets the whole context room
+as `max_tokens` (no 32k fallback cap — reasoning tokens count
+against the budget, and the cap only truncated a local
+reasoning model mid-thought), compaction reserves 40% of the
+window for the reply instead of 15%, and output-limit
+truncations continue while each round makes progress (visible
+text, or tool-call arguments growing) instead of dying on the
+third strike. A reasoning-only truncation is continued with a
+prompt that tells the model to emit the answer or tool call
+directly instead of re-reasoning from scratch. Three
+truncations in a row with no progress — or 25 continuations —
+still stop the turn, with an error naming the server's context
+size and `--ctx-size` as the lever.
+
 CommandCode module (`internal/modules/commandcode`): a Go code
 module for CommandCode — no command-code CLI installed, only a
 `user_...` key. Routing is plan-aware (after
@@ -571,8 +585,9 @@ then `/v1/models` `meta.n_ctx`), what the session learned from
 a context-full rejection (this session only, never persisted),
 the module catalog window, else 4,096 tokens (llama.cpp's
 default `--ctx-size`). Compaction and `max_tokens` scale to
-that window: compaction keeps 15% of it free (at least 1,024
-tokens) for the reply, and the output limit keeps 1% headroom
+that window: compaction keeps 15% of it free (40% for a
+detected llama.cpp server; at least 1,024 tokens) for the
+reply, and the output limit keeps 1% headroom
 plus a 15% margin on the estimated prompt.
 
 ## Skills

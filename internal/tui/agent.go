@@ -458,7 +458,11 @@ func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) erro
 // parts go out merged (the joined text is agentSystemPrompt).
 // A single part (a subagent) is that one message. maxSteps caps
 // the tool-call rounds (0 = the default, maxAgentIterations).
-func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
+// llama marks a detected llama.cpp server: the whole context
+// room as max_tokens, a larger compaction reserve, and
+// progress-based output-limit continuations instead of the
+// three-strikes death (compaction.go).
+func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, llama bool, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
 	if maxSteps <= 0 {
 		maxSteps = maxAgentIterations
 	}
@@ -466,7 +470,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// (compactionBudget): a small local window compacts early
 	// with a small keep, instead of waiting for the 170k
 	// threshold a 200k window uses.
-	threshold, keep := compactionBudget(window)
+	threshold, keep := compactionBudget(window, llama)
 	// One system message: the parts joined with blank lines
 	// (agentSystemPrompt). Strict chat templates (llama.cpp)
 	// reject a system message after the first, so the parts
@@ -509,6 +513,15 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// first request this turn that overflowed (the shrink steps
 	// target shares of it).
 	lengthStreak := 0
+	// llamaContinuations / llamaNoProgress / lastIncompleteArgs
+	// are the detected-llama.cpp continuation state: how many
+	// length truncations in a row, how many of them made no
+	// progress (no visible text, no tool-argument growth), and
+	// the last incomplete call's argument size to measure
+	// growth against. A tool round resets all three.
+	llamaContinuations := 0
+	llamaNoProgress := 0
+	lastIncompleteArgs := 0
 	overflowAttempts := 0
 	rejectedSize := 0
 	// badJSONAttempts counts consecutive recoveries from a
@@ -545,7 +558,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// stop the turn: the request goes out as-is, and the
 		// overflow path below handles a rejection.
 		if estimateTokensForMessages(messages) > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
-			if newHistory, summary, dropped, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keep, window); cerr == nil && dropped > 0 {
+			if newHistory, summary, dropped, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keep, window, llama); cerr == nil && dropped > 0 {
 				messages = append(append([]openai.Message{}, messages[:sysLen]...), newHistory...)
 				emit(agentEvent{kind: "compacted", summary: summary, compacted: dropped})
 			}
@@ -553,10 +566,20 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// max_tokens is fitted to the room the prompt leaves
 		// in the window when the window is known (opencode's
 		// OutputLimit: 1% headroom, never below 1k); with no
-		// known window it keeps the 32k fallback.
+		// known window it keeps the 32k fallback. A detected
+		// llama.cpp server gets the whole room with no 32k
+		// cap (openai.OutputRoom): reasoning tokens count
+		// against the budget there, and the cap only
+		// truncates a local reasoning model mid-thought when
+		// the server's context allows far more.
 		maxTokens := 32000
 		if window > 0 {
-			maxTokens = openai.OutputLimit(&openai.ModelLimits{Context: window}, &openai.InputTokens{Estimated: estimateTokensForMessages(messages)})
+			estimated := &openai.InputTokens{Estimated: estimateTokensForMessages(messages)}
+			if llama {
+				maxTokens = openai.OutputRoom(window, estimated)
+			} else {
+				maxTokens = openai.OutputLimit(&openai.ModelLimits{Context: window}, estimated)
+			}
 		}
 		// The request mirrors opencode's OpenAI lowering
 		// (protocols/openai-chat.ts fromRequest): max_tokens is
@@ -789,7 +812,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				// overflow, and the window only shrinks.
 				if window > 0 && rejectedSize < window {
 					window = rejectedSize
-					threshold, keep = compactionBudget(window)
+					threshold, keep = compactionBudget(window, llama)
 					emit(agentEvent{kind: "learnedWindow", learnedWindow: rejectedSize})
 				}
 				if overflowAttempts >= maxOverflowRecoveries {
@@ -807,7 +830,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 				if floor := min(256, keep); keepStep < floor {
 					keepStep = floor
 				}
-				newMessages, summary, dropped, changed, cerr := recoverFromOverflow(ctx, client, model, messages, sysLen, window, threshold, keepStep, target)
+				newMessages, summary, dropped, changed, cerr := recoverFromOverflow(ctx, client, model, messages, sysLen, window, threshold, keepStep, target, llama)
 				if !changed {
 					if cerr != nil {
 						emit(agentEvent{kind: "error", err: fmt.Errorf("context overflow: the request exceeded this model's context window and compacting the conversation failed (%v)", cerr)})
@@ -894,12 +917,36 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// calls fails after maxLengthContinuations
 			// instead of retrying forever. Any other
 			// incomplete retry is bounded by the loop cap
-			// (maxSteps).
+			// (maxSteps). A detected llama.cpp server
+			// instead continues while the arguments grow
+			// (progress), bounded by
+			// maxLlamaLengthContinuations and the
+			// no-progress guard; its continuations do not
+			// consume tool rounds.
 			if resp.FinishReason == "length" {
-				lengthStreak++
-				if lengthStreak >= maxLengthContinuations {
-					emit(agentEvent{kind: "error", err: errors.New("output-limit: tool call arguments still incomplete after 3 truncated responses in a row (stop reason: length). Try a shorter reply or a model with a larger output limit.")})
-					return
+				if llama {
+					argsLen := 0
+					for _, call := range resp.IncompleteToolCalls {
+						argsLen += len(call.Function.Arguments)
+					}
+					llamaContinuations++
+					if argsLen > lastIncompleteArgs {
+						llamaNoProgress = 0
+					} else {
+						llamaNoProgress++
+					}
+					lastIncompleteArgs = argsLen
+					if llamaNoProgress >= maxLlamaNoProgressContinuations || llamaContinuations > maxLlamaLengthContinuations {
+						emit(agentEvent{kind: "error", err: llamaOutputLimitError(window, llamaContinuations, true)})
+						return
+					}
+					iter--
+				} else {
+					lengthStreak++
+					if lengthStreak >= maxLengthContinuations {
+						emit(agentEvent{kind: "error", err: errors.New("output-limit: tool call arguments still incomplete after 3 truncated responses in a row (stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+						return
+					}
 				}
 			}
 			// The round's assistant message carries every
@@ -988,6 +1035,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// it breaks a streak of length truncations.
 			appendRoundMessages(resp.Text, reasoningFromResponse(resp))
 			lengthStreak = 0
+			llamaContinuations = 0
+			llamaNoProgress = 0
+			lastIncompleteArgs = 0
 			continue
 		}
 		// Output limit (opencode's runner/llm.ts
@@ -1000,13 +1050,34 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// text, so it does not merge into the truncated one.
 		// After maxLengthContinuations consecutive truncations
 		// the turn fails with a clear error instead of
-		// looping.
+		// looping. A detected llama.cpp server instead
+		// continues while each round makes progress (visible
+		// text), bounded by maxLlamaLengthContinuations and
+		// the no-progress guard, and its continuations do not
+		// consume tool rounds: a local reasoning model whose
+		// thought eats the budget must not die mid-task.
 		if resp.FinishReason == "length" {
-			lengthStreak++
-			if lengthStreak >= maxLengthContinuations {
-				roundCancel()
-				emit(agentEvent{kind: "error", err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
-				return
+			hasText := strings.TrimSpace(resp.Text) != ""
+			if llama {
+				llamaContinuations++
+				if hasText {
+					llamaNoProgress = 0
+				} else {
+					llamaNoProgress++
+				}
+				if llamaNoProgress >= maxLlamaNoProgressContinuations || llamaContinuations > maxLlamaLengthContinuations {
+					roundCancel()
+					emit(agentEvent{kind: "error", err: llamaOutputLimitError(window, llamaContinuations, false)})
+					return
+				}
+				iter--
+			} else {
+				lengthStreak++
+				if lengthStreak >= maxLengthContinuations {
+					roundCancel()
+					emit(agentEvent{kind: "error", err: errors.New("output-limit: response still truncated after two output token limit continuations (3 truncated responses in a row, stop reason: length). Try a shorter reply or a model with a larger output limit.")})
+					return
+				}
 			}
 			// A reasoning-only reply (no text, no tool calls)
 			// has nothing to continue from: its assistant
@@ -1015,12 +1086,21 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			// (only reasoning) is rejected by llama.cpp with
 			// 400 "Assistant message must contain either
 			// 'content' or 'tool_calls'!". Only the
-			// continuation prompt goes out; the model
-			// re-reasons from scratch on the next round.
-			if strings.TrimSpace(resp.Text) != "" {
+			// continuation prompt goes out. For llama.cpp
+			// that prompt tells the model not to re-reason
+			// from scratch — the generic prompt invited a
+			// fresh long think that truncated the same way
+			// every round.
+			if hasText {
 				messages = append(messages, openai.Message{Role: "assistant", Content: resp.Text, ReasoningContent: resp.ReasoningContent, ReasoningField: resp.ReasoningField, ReasoningDetails: resp.ReasoningDetails, ReasoningOpaque: resp.ReasoningOpaque})
 			}
-			messages = append(messages, openai.Message{Role: "user", Content: continueAfterOutputLimit})
+			prompt := continueAfterOutputLimit
+			if llama && hasText {
+				prompt = continueAfterOutputLimitLlama
+			} else if llama {
+				prompt = continueAfterReasoningLimitLlama
+			}
+			messages = append(messages, openai.Message{Role: "user", Content: prompt})
 			roundCancel()
 			emit(agentEvent{kind: "continued"})
 			continue
@@ -1038,10 +1118,14 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// last request (or an empty reply from it) is an error, and
 	// it says so plainly.
 	messages = append(messages, openai.Message{Role: "assistant", Content: maxStepsPrompt})
+	finalMaxTokens := 32000
+	if llama && window > 0 {
+		finalMaxTokens = openai.OutputRoom(window, &openai.InputTokens{Estimated: estimateTokensForMessages(messages)})
+	}
 	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
 		Model:         model,
 		Messages:      messages,
-		MaxTokens:     32000,
+		MaxTokens:     finalMaxTokens,
 		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
 	}, func(text string) {
 		emit(agentEvent{kind: "delta", text: text})
@@ -1360,6 +1444,7 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	if re, ok := exec.(*realToolExecutor); ok {
 		re.setClient(client, reqModel)
 		re.setContextWindow(window)
+		re.setLlamaCpp(p.isLlamaCpp())
 		re.setSession(s.id)
 		re.rewind = s.rewindTurn
 		// Background shell jobs (background.go) are shared with
@@ -1415,7 +1500,7 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	m.appendToSession(s, Message{Role: "assistant", Body: ""})
 	m.resize()
 
-	go runAgentLoop(ctx, client, reqModel, window, mode, sysPrompts, loadMaxSteps(), history, exec, emit)
+	go runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), mode, sysPrompts, loadMaxSteps(), history, exec, emit)
 	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitAgentEventCmd(s.id, ch), waitPermAskCmd(gate))
 }
 

@@ -113,7 +113,7 @@ func TestCustomPromptReachesRequest(t *testing.T) {
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
 	sysPrompt := agentSystemPromptWithCustom("build", testPromptInfo(), testCustomPrompt)
 	var events []agentEvent
-	runAgentLoop(context.Background(), client, "auto", 0, "build", []string{sysPrompt}, 0,
+	runAgentLoop(context.Background(), client, "auto", 0, false, "build", []string{sysPrompt}, 0,
 		[]openai.Message{{Role: "user", Content: "hi"}}, &stubExecutor{result: "unused"},
 		func(ev agentEvent) { events = append(events, ev) })
 	reqs := srv.requests()

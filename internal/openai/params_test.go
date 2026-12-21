@@ -45,6 +45,22 @@ func TestOutputLimit(t *testing.T) {
 func float64Ptr(v float64) *float64 { return &v }
 func int64Ptr(v int64) *int64       { return &v }
 
+// TestOutputRoom: the whole-room budget a detected llama.cpp
+// server gets — no 32k fallback cap, never past the window,
+// never below the minimum.
+func TestOutputRoom(t *testing.T) {
+	// Room = floor(131072*0.99) - ceil(1000*1.15) = 129761 - 1150.
+	if got := OutputRoom(131072, &InputTokens{Estimated: 1000}); got != 128611 {
+		t.Errorf("OutputRoom(131072, est 1000) = %d, want 128611 (whole room, no 32k cap)", got)
+	}
+	if got := OutputRoom(8192, &InputTokens{Estimated: 7000}); got != OutputTokenMin {
+		t.Errorf("OutputRoom tight = %d, want the %d minimum", got, OutputTokenMin)
+	}
+	if got := OutputRoom(32768, nil); got != 32440 {
+		t.Errorf("OutputRoom(32768, nil) = %d, want 32440", got)
+	}
+}
+
 func TestChatRequestOptionalParams(t *testing.T) {
 	// Unset knobs are omitted: the request is the same as before
 	// they existed (model, messages, stream, max_tokens,

@@ -70,7 +70,16 @@ const defaultCompactionKeepTokens = 15_000
 // resolves a real window first (provider.go ResolveWindow, 4,096
 // default), so the loop never compacts against the 170k
 // fallback.
-func compactionBudget(window int) (threshold, keep int) {
+//
+// A detected llama.cpp server reserves 40% instead of 15%:
+// reasoning tokens count against max_tokens there, and a local
+// reasoning model can think for tens of thousands of tokens
+// before any visible text — with only 15% of the window left
+// for the reply, the thought alone eats the whole budget and
+// the reply truncates at finish_reason "length" with nothing
+// shown. Compacting earlier is the price of the model not
+// being interrupted mid-task.
+func compactionBudget(window int, llama bool) (threshold, keep int) {
 	if window <= 0 {
 		// No known window: the configured defaults (the
 		// opencode-sized 170k/15k unless a test or the
@@ -78,6 +87,9 @@ func compactionBudget(window int) (threshold, keep int) {
 		return compactionThresholdTokens, compactionKeepTokens
 	}
 	reserve := window * 15 / 100
+	if llama {
+		reserve = window * 40 / 100
+	}
 	if reserve < 1024 {
 		reserve = 1024
 	}
@@ -482,7 +494,7 @@ func clipSummaryTranscript(msgs []openai.Message) []openai.Message {
 // nothing to compact: the whole history is the current exchange.
 // It uses the package-global threshold/keep (unknown window).
 func compactHistory(ctx context.Context, client module.ChatTransport, model string, history []openai.Message) (newHistory []openai.Message, summary string, dropped int, err error) {
-	return compactHistoryWithBudget(ctx, client, model, history, compactionThresholdTokens, compactionKeepTokens, 0)
+	return compactHistoryWithBudget(ctx, client, model, history, compactionThresholdTokens, compactionKeepTokens, 0, false)
 }
 
 // maxSummaryChars caps a checkpoint summary: a summary the model
@@ -504,14 +516,14 @@ func capSummary(summary string) string {
 // compactHistoryWithBudget is compactHistory with an explicit
 // budget: threshold/keep from compactionBudget(window), and window
 // (0 = unknown) for sizing the summary request itself.
-func compactHistoryWithBudget(ctx context.Context, client module.ChatTransport, model string, history []openai.Message, threshold, keep, window int) (newHistory []openai.Message, summary string, dropped int, err error) {
+func compactHistoryWithBudget(ctx context.Context, client module.ChatTransport, model string, history []openai.Message, threshold, keep, window int, llama bool) (newHistory []openai.Message, summary string, dropped int, err error) {
 	dropped = splitCompactionHistory(history, keep)
 	if dropped <= 0 {
 		return history, "", 0, nil
 	}
 	transcript := fitSummaryTranscript(clipSummaryTranscript(history[:dropped]), threshold)
 	update := len(transcript) > 0 && isCheckpointMessage(transcript[0])
-	summary, err = summarizeHistory(ctx, client, model, transcript, update, window)
+	summary, err = summarizeHistory(ctx, client, model, transcript, update, window, llama)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -543,7 +555,7 @@ func compactHistoryRange(ctx context.Context, client module.ChatTransport, model
 	}
 	transcript := fitSummaryTranscript(clipSummaryTranscript(history[start:end]), compactionThresholdTokens)
 	update := len(transcript) > 0 && isCheckpointMessage(transcript[0])
-	summary, err = summarizeHistory(ctx, client, model, transcript, update, 0)
+	summary, err = summarizeHistory(ctx, client, model, transcript, update, 0, false)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -565,8 +577,12 @@ func compactHistoryRange(ctx context.Context, client module.ChatTransport, model
 // declared — a summary never calls any. The reply's max_tokens is
 // fitted to the window when known (a terse structured summary
 // needs at most ~1/8 of the window, at least 512 tokens, at most
-// 4096); with no known window it keeps the turn's 32,000.
-func summarizeHistory(ctx context.Context, client module.ChatTransport, model string, transcript []openai.Message, update bool, window int) (string, error) {
+// 4096); with no known window it keeps the turn's 32,000. A
+// detected llama.cpp server gets half the window, at most
+// 16,384: its reasoning tokens count against the same budget,
+// and a summary request that truncates mid-thought returns
+// empty and the compaction it was freeing room for fails.
+func summarizeHistory(ctx context.Context, client module.ChatTransport, model string, transcript []openai.Message, update bool, window int, llama bool) (string, error) {
 	msgs := make([]openai.Message, 0, len(transcript)+2)
 	msgs = append(msgs, openai.Message{Role: "system", Content: compactionSummarySystemPrompt})
 	msgs = append(msgs, transcript...)
@@ -579,6 +595,15 @@ func summarizeHistory(ctx context.Context, client module.ChatTransport, model st
 		}
 		if maxTokens > 4096 {
 			maxTokens = 4096
+		}
+		if llama {
+			maxTokens = window / 2
+			if maxTokens < 4096 {
+				maxTokens = 4096
+			}
+			if maxTokens > 16384 {
+				maxTokens = 16384
+			}
 		}
 	}
 	var b strings.Builder
@@ -646,9 +671,9 @@ const maxOverflowRecoveries = 4
 // failure does not stop the levels: they can still shrink the
 // request. When nothing changed, err carries the compaction
 // failure when there was one.
-func recoverFromOverflow(ctx context.Context, client module.ChatTransport, model string, messages []openai.Message, sysLen, window, threshold, keepStep, target int) (newMessages []openai.Message, summary string, dropped int, changed bool, err error) {
+func recoverFromOverflow(ctx context.Context, client module.ChatTransport, model string, messages []openai.Message, sysLen, window, threshold, keepStep, target int, llama bool) (newMessages []openai.Message, summary string, dropped int, changed bool, err error) {
 	newMessages = messages
-	if newHistory, s, d, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keepStep, window); cerr == nil && d > 0 {
+	if newHistory, s, d, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keepStep, window, llama); cerr == nil && d > 0 {
 		summary, dropped = s, d
 		newMessages = append(append([]openai.Message{}, messages[:sysLen]...), newHistory...)
 		changed = true
@@ -923,9 +948,9 @@ func (m *Model) manualCompact() tea.Cmd {
 	// window compacts early with a small keep instead of the
 	// 170k/15k defaults.
 	window := p.ResolveWindow(reqModel, s.learnedWindowForModel(s.model))
-	threshold, keep := compactionBudget(window)
+	threshold, keep := compactionBudget(window, p.isLlamaCpp())
 	return func() tea.Msg {
-		_, summary, dropped, err := compactHistoryWithBudget(context.Background(), client, reqModel, history, threshold, keep, window)
+		_, summary, dropped, err := compactHistoryWithBudget(context.Background(), client, reqModel, history, threshold, keep, window, p.isLlamaCpp())
 		if err != nil {
 			return agentEventMsg{ev: agentEvent{gen: gen, sessionID: sessionID, kind: "compactError", err: err}}
 		}
@@ -951,6 +976,54 @@ const continueAfterOutputLimit = "Your last response hit the output token limit 
 // assistant messages all ended with finish "length"). The third
 // truncation ends the turn with an error instead of looping.
 const maxLengthContinuations = 3
+
+// A detected llama.cpp server does not die on the third
+// truncation: the model is local, there is no per-token bill,
+// and the user's rule is that it must not be interrupted — it
+// has a task to finish. Continuations keep going while each one
+// makes progress (new visible text, or tool-call arguments
+// growing), up to maxLlamaLengthContinuations in a row; a model
+// truly stuck — maxLlamaNoProgressContinuations truncations in
+// a row with no visible text and no argument growth, e.g.
+// reasoning that eats the whole budget every round — still
+// stops, with an error naming the real constraint (the
+// server's context size).
+const (
+	maxLlamaLengthContinuations     = 25
+	maxLlamaNoProgressContinuations = 3
+)
+
+// continueAfterOutputLimitLlama is the continuation prompt for a
+// detected llama.cpp server whose reply was cut mid-text: pick
+// up exactly where it stopped, and keep the reasoning short —
+// reasoning tokens count against the same budget that just ran
+// out.
+const continueAfterOutputLimitLlama = "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Continue exactly where you stopped, keep any further reasoning very short, and break the remaining work into smaller pieces."
+
+// continueAfterReasoningLimitLlama is the continuation prompt
+// when a llama.cpp reply was cut while reasoning, before any
+// visible text or tool call: the reasoning cannot go back into
+// the history (llama.cpp rejects a reasoning-only assistant
+// message), so without this the model re-reasons from scratch
+// and truncates the same way every round. It already worked
+// the problem out — now it must emit the result directly.
+const continueAfterReasoningLimitLlama = "Your last response hit the output token limit while reasoning, before producing any visible answer or tool call. Do not start reasoning again from scratch: you already worked it out. Output the answer, or emit the tool call, directly now. Keep any further reasoning very short."
+
+// llamaOutputLimitError is the give-up error for a detected
+// llama.cpp server: the limit that ran out is the server's own
+// context (prompt + reasoning + reply must fit --ctx-size),
+// not a provider output cap, so the error says that and names
+// the lever that actually helps.
+func llamaOutputLimitError(window, continuations int, toolCall bool) error {
+	what := "response"
+	if toolCall {
+		what = "tool call arguments"
+	}
+	if window > 0 {
+		return fmt.Errorf("output-limit: %s still truncated after %d continuations (stop reason: length). The server's context is %d tokens and reasoning counts against it: restart llama.cpp with a larger --ctx-size, or start a new session / run /compact to free room.", what, continuations, window)
+	}
+	return fmt.Errorf("output-limit: %s still truncated after %d continuations (stop reason: length). Reasoning counts against the server's context: restart llama.cpp with a larger --ctx-size, or start a new session / run /compact to free room.", what, continuations)
+}
 
 // badToolCallJSONPrompt is the corrective user message the loop
 // sends after the provider rejects the model's tool-call

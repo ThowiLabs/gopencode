@@ -587,6 +587,163 @@ func TestLengthThreeStrikesErrors(t *testing.T) {
 	}
 }
 
+// TestLlamaLengthReasoningOnlyThenCompletes: the screenshot
+// failure — a llama.cpp reasoning model truncates reasoning-only
+// (no visible text), the reasoning cannot go back into the
+// history, and the generic continuation prompt made it
+// re-reason from scratch and truncate again until the turn
+// died. For a detected llama.cpp server the continuation
+// prompt tells it to emit the result directly, and two
+// no-progress truncations do not kill the turn.
+func TestLlamaLengthReasoningOnlyThenCompletes(t *testing.T) {
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseLengthReasoningOnly("thinking hard...")},
+		scriptedTurn{lines: sseLengthReasoningOnly("thinking again...")},
+		scriptedTurn{lines: sseText("Final answer.")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoopLlama(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "ask something"}}, exec, 32768)
+	done := findCompactionEvent(events, "done")
+	if done == nil {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	if done.text != "Final answer." {
+		t.Errorf("done text = %q, want the final reply", done.text)
+	}
+	turns := srv.turnRequests()
+	if len(turns) != 3 {
+		t.Fatalf("server saw %d turn requests, want 3", len(turns))
+	}
+	msgs := turns[1].Messages
+	last := msgs[len(msgs)-1]
+	if last.Role != "user" || last.Content != continueAfterReasoningLimitLlama {
+		t.Errorf("continuation prompt = %+v, want the no-re-reasoning llama prompt", last)
+	}
+}
+
+// TestLlamaLengthTextProgressBeyondThreeStrikes: visible-text
+// truncations are progress, so a llama.cpp turn continues past
+// the three-strikes death that ends a normal provider's turn,
+// until the reply completes.
+func TestLlamaLengthTextProgressBeyondThreeStrikes(t *testing.T) {
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseLength("part one...")},
+		scriptedTurn{lines: sseLength("part two...")},
+		scriptedTurn{lines: sseLength("part three...")},
+		scriptedTurn{lines: sseLength("part four...")},
+		scriptedTurn{lines: sseText("part five, done.")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoopLlama(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "ask something"}}, exec, 32768)
+	done := findCompactionEvent(events, "done")
+	if done == nil {
+		t.Fatalf("events = %v, want a done event after 4 truncations", compactionEventKinds(events))
+	}
+	if done.text != "part five, done." {
+		t.Errorf("done text = %q, want the completed reply", done.text)
+	}
+	if turns := srv.turnRequests(); len(turns) != 5 {
+		t.Errorf("server saw %d turn requests, want 5", len(turns))
+	}
+}
+
+// TestLlamaLengthNoProgressStops: a llama.cpp model stuck
+// reasoning-only every round still stops — after three
+// no-progress truncations — with an error naming the server's
+// context size and --ctx-size, not a provider output limit.
+func TestLlamaLengthNoProgressStops(t *testing.T) {
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseLengthReasoningOnly("thinking...")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "unused"}
+	events := collectLoopLlama(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "ask something"}}, exec, 16384)
+	errEv := findCompactionEvent(events, "error")
+	if errEv == nil {
+		t.Fatalf("events = %v, want an error event", compactionEventKinds(events))
+	}
+	for _, want := range []string{"output-limit", "16384", "--ctx-size"} {
+		if !strings.Contains(errEv.err.Error(), want) {
+			t.Errorf("error = %q, want it to mention %q", errEv.err.Error(), want)
+		}
+	}
+	if turns := srv.turnRequests(); len(turns) != 3 {
+		t.Errorf("server saw %d turn requests, want 3 (no-progress guard)", len(turns))
+	}
+}
+
+// TestLlamaTruncatedToolCallArgsGrowingCompletes: incomplete
+// tool-call arguments that grow each round are progress, so
+// the turn survives past three truncations and the completed
+// call finally runs.
+func TestLlamaTruncatedToolCallArgsGrowingCompletes(t *testing.T) {
+	truncated := func(args string) scriptedTurn {
+		return scriptedTurn{lines: []string{
+			fmt.Sprintf(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell","arguments":%q}}]}}]}`, args),
+			`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
+		}}
+	}
+	srv := newScriptedChatServer(t, "unused",
+		truncated(`{"command":"echo a`),
+		truncated(`{"command":"echo ab`),
+		truncated(`{"command":"echo abc`),
+		truncated(`{"command":"echo abcd`),
+		scriptedTurn{lines: []string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"name":"shell","arguments":"{\"command\":\"echo abcde\"}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		}},
+		scriptedTurn{lines: sseText("done")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	exec := &stubExecutor{result: "abcde"}
+	events := collectLoopLlama(t, client, "test-model", "build",
+		[]openai.Message{{Role: "user", Content: "run something"}}, exec, 32768)
+	if findCompactionEvent(events, "error") != nil {
+		t.Fatalf("events = %v, want no error event", compactionEventKinds(events))
+	}
+	if done := findCompactionEvent(events, "done"); done == nil || done.text != "done" {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	if calls := exec.recorded(); len(calls) != 1 || calls[0].ID != "call_2" {
+		t.Errorf("executor calls = %+v, want only the completed call_2", calls)
+	}
+}
+
+// TestLlamaMaxTokensWholeRoom: a detected llama.cpp server
+// gets the whole context room as max_tokens — no 32k fallback
+// cap — while a normal provider on the same window keeps the
+// capped OutputLimit.
+func TestLlamaMaxTokensWholeRoom(t *testing.T) {
+	history := []openai.Message{{Role: "user", Content: "ask something"}}
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseText("ok")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	collectLoopLlama(t, client, "test-model", "build", history, &stubExecutor{result: "unused"}, 131072)
+	turns := srv.turnRequests()
+	if len(turns) != 1 {
+		t.Fatalf("server saw %d turn requests, want 1", len(turns))
+	}
+	if turns[0].MaxTokens <= 32000 {
+		t.Errorf("llama max_tokens = %d, want the whole room of a 128k window (> 32000)", turns[0].MaxTokens)
+	}
+	if turns[0].MaxTokens > 131072 {
+		t.Errorf("llama max_tokens = %d, want it within the server context", turns[0].MaxTokens)
+	}
+
+	srv2 := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseText("ok")})
+	client2 := openai.NewClient(srv2.URL+"/v1", "test-key")
+	collectLoopWindow(t, client2, "test-model", "build", history, &stubExecutor{result: "unused"}, 131072)
+	turns2 := srv2.turnRequests()
+	if len(turns2) != 1 {
+		t.Fatalf("server saw %d turn requests, want 1", len(turns2))
+	}
+	if turns2[0].MaxTokens != 32000 {
+		t.Errorf("non-llama max_tokens = %d, want the unchanged 32000 cap", turns2[0].MaxTokens)
+	}
+}
+
 func TestLengthStreakResetsOnToolRound(t *testing.T) {
 	// length, then a tool round, then length again: the tool
 	// round is progress, so the streak restarts and the turn
@@ -740,7 +897,7 @@ func TestRecoverFromOverflowLevel3DropsEmptiedAssistant(t *testing.T) {
 	// keepStep huge: nothing compacts (no summary request),
 	// so the levels do the shrinking; target tiny: all three
 	// levels run.
-	newMessages, _, _, changed, err := recoverFromOverflow(context.Background(), client, "test-model", msgs, 1, 4096, 1000, 100000, 10)
+	newMessages, _, _, changed, err := recoverFromOverflow(context.Background(), client, "test-model", msgs, 1, 4096, 1000, 100000, 10, false)
 	if err != nil {
 		t.Fatalf("recoverFromOverflow error: %v", err)
 	}

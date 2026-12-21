@@ -440,7 +440,7 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 		}
 		first = openai.Message{Role: "user", Parts: parts}
 	}
-	runAgentLoop(ctx, e.client, e.model, e.contextWindow, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
+	runAgentLoop(ctx, e.client, e.model, e.contextWindow, e.llamaCpp, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
 		[]openai.Message{first},
 		sub, func(ev agentEvent) {
 			switch ev.kind {

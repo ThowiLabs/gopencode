@@ -405,6 +405,7 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	exec.headless = true
 	exec.setClient(client, reqModel)
 	exec.setContextWindow(window)
+	exec.setLlamaCpp(p.isLlamaCpp())
 	exec.setSession(s.id)
 	m.finalizeRewindTurn(s)
 	s.rewindTurn = newRewindTurn(s.id, m.cwd, rewindUserText(s), len(s.messages))
@@ -449,7 +450,7 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 		case <-ctx.Done():
 		}
 	}()
-	runAgentLoop(ctx, client, reqModel, window, "build", sysPrompts, loadMaxSteps(), history, exec, func(ev agentEvent) {
+	runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), "build", sysPrompts, loadMaxSteps(), history, exec, func(ev agentEvent) {
 		r.emit(m, s, ev)
 	})
 	s.running = false

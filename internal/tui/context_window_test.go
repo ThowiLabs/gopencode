@@ -39,11 +39,20 @@ func TestCompactionBudgetScalesWithWindow(t *testing.T) {
 		{0, 170000, 15000},
 	}
 	for _, tc := range cases {
-		threshold, keep := compactionBudget(tc.window)
+		threshold, keep := compactionBudget(tc.window, false)
 		if threshold != tc.wantThreshold || keep != tc.want {
 			t.Errorf("compactionBudget(%d) = %d/%d, want %d/%d",
 				tc.window, threshold, keep, tc.wantThreshold, tc.want)
 		}
+	}
+	// A detected llama.cpp server reserves 40% for the reply:
+	// reasoning tokens count against max_tokens there, so the
+	// prompt must leave far more room or the thought alone
+	// truncates the reply.
+	threshold, keep := compactionBudget(32768, true)
+	if threshold != 32768-32768*40/100 || keep != 3932 {
+		t.Errorf("compactionBudget(32768, llama) = %d/%d, want %d/3932",
+			threshold, keep, 32768-32768*40/100)
 	}
 }
 

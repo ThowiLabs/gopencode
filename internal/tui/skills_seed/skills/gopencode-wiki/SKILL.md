@@ -461,6 +461,18 @@ espera entre reintentos. Cualquier otro proveedor conserva
 los timeouts normales (primer token 5 min, silencio 2 min,
 10 reintentos).
 
+Además, con llama.cpp detectado: `max_tokens` es todo el
+espacio libre del contexto (sin tope de 32k; el razonamiento
+cuenta contra el presupuesto), la compactación reserva el 40%
+de la ventana para la respuesta, y los cortes por límite de
+salida (`finish_reason: length`) continúan mientras haya
+avance (texto visible o argumentos creciendo) en vez de morir
+al tercer corte; un corte solo-razonamiento se continúa
+pidiéndole que emita la respuesta o la llamada directamente,
+sin re-razonar desde cero. Tres cortes seguidos sin avance, o
+25 continuaciones, detienen el turno con un error que nombra
+el contexto del servidor y `--ctx-size`.
+
 ## Advertencias
 
 - El nombre del directorio de una skill TIENE que coincidir

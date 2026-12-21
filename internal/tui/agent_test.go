@@ -133,6 +133,16 @@ func collectLoop(t *testing.T, client module.ChatTransport, model, mode string, 
 // (0 = unknown): the loop's compaction budget and max_tokens
 // scale to it.
 func collectLoopWindow(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor, window int) []agentEvent {
+	return collectLoopWindowLlama(t, client, model, mode, history, exec, window, false)
+}
+
+// collectLoopLlama is collectLoopWindow for a detected llama.cpp
+// server (whole-room max_tokens, progress-based continuations).
+func collectLoopLlama(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor, window int) []agentEvent {
+	return collectLoopWindowLlama(t, client, model, mode, history, exec, window, true)
+}
+
+func collectLoopWindowLlama(t *testing.T, client module.ChatTransport, model, mode string, history []openai.Message, exec ToolExecutor, window int, llama bool) []agentEvent {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -153,7 +163,7 @@ func collectLoopWindow(t *testing.T, client module.ChatTransport, model, mode st
 	// goroutines while the stream goroutine emits the rest, so
 	// the collection needs the mutex (the real TUI's emit sends
 	// on a channel, which is already safe).
-	runAgentLoop(context.Background(), client, model, window, mode, sysPrompts, 0, history, exec, func(ev agentEvent) {
+	runAgentLoop(context.Background(), client, model, window, llama, mode, sysPrompts, 0, history, exec, func(ev agentEvent) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()
@@ -1430,7 +1440,7 @@ func TestLoopMaxStepsConfigurable(t *testing.T) {
 	srv := newFakeChatServer(t, scripts...)
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
 	var events []agentEvent
-	runAgentLoop(context.Background(), client, "auto", 0, "build", []string{"sys"}, 2,
+	runAgentLoop(context.Background(), client, "auto", 0, false, "build", []string{"sys"}, 2,
 		[]openai.Message{{Role: "user", Content: "Keep working"}}, &stubExecutor{result: "ok"},
 		func(ev agentEvent) { events = append(events, ev) })
 	var done *agentEvent
@@ -1492,7 +1502,7 @@ func TestLoopSystemPromptPartsMerged(t *testing.T) {
 	})
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
 	var events []agentEvent
-	runAgentLoop(context.Background(), client, "auto", 0, "build", parts, 0,
+	runAgentLoop(context.Background(), client, "auto", 0, false, "build", parts, 0,
 		[]openai.Message{{Role: "user", Content: "hi"}}, &stubExecutor{result: "unused"},
 		func(ev agentEvent) { events = append(events, ev) })
 	reqs := srv.requests()
@@ -1542,7 +1552,7 @@ func TestLoopSystemPromptOnePartWithoutInstructions(t *testing.T) {
 		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
 	})
 	client := openai.NewClient(srv.URL+"/v1", "test-key")
-	runAgentLoop(context.Background(), client, "auto", 0, "build", parts, 0,
+	runAgentLoop(context.Background(), client, "auto", 0, false, "build", parts, 0,
 		[]openai.Message{{Role: "user", Content: "hi"}}, &stubExecutor{result: "unused"},
 		func(ev agentEvent) {})
 	reqs := srv.requests()

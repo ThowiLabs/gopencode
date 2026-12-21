@@ -117,7 +117,7 @@ func runCommandCodeLoop(t *testing.T, transport module.ChatTransport, history []
 		Workdir:    workdir,
 	})
 	exec := newRealToolExecutor(workdir, autoAcceptPermission)
-	runAgentLoop(context.Background(), transport, commandcode.DefaultModelID, 0, "build", sysPrompts, 0, history, exec, func(ev agentEvent) {
+	runAgentLoop(context.Background(), transport, commandcode.DefaultModelID, 0, false, "build", sysPrompts, 0, history, exec, func(ev agentEvent) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()

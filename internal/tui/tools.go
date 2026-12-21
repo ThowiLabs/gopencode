@@ -837,7 +837,11 @@ type realToolExecutor struct {
 	// starts, so a task subagent's own loop scales its
 	// compaction to the same window.
 	contextWindow int
-	session       string // session id of the turn (for per-session tools like todowrite)
+	// llamaCpp marks a detected llama.cpp provider, set
+	// alongside the client, so a task subagent's loop gets
+	// the same output-limit treatment as the main turn.
+	llamaCpp bool
+	session  string // session id of the turn (for per-session tools like todowrite)
 	// headless marks a `gopencode run` turn: no terminal and
 	// no user to answer, so a tool that waits on the TUI (the
 	// question gate) fails at once with feedback the model can
@@ -899,6 +903,12 @@ func (e *realToolExecutor) setClient(client module.ChatTransport, model string) 
 // tokens (0 = unknown), for the task subagent's loop.
 func (e *realToolExecutor) setContextWindow(window int) {
 	e.contextWindow = window
+}
+
+// setLlamaCpp marks the turn's provider as a detected llama.cpp
+// server, for the task subagent's loop.
+func (e *realToolExecutor) setLlamaCpp(llama bool) {
+	e.llamaCpp = llama
 }
 
 // setSession gives the executor the turn's session id (for

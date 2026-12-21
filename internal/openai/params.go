@@ -83,8 +83,24 @@ func OutputLimit(limits *ModelLimits, input *InputTokens) int {
 	if limits == nil || input == nil || limits.Context <= 0 {
 		return requested
 	}
-	room := int(float64(limits.Context)*(1-windowHeadroom)) -
-		input.Measured -
-		int(math.Ceil(float64(input.Estimated)*(1+estimateError)))
-	return min(requested, max(OutputTokenMin, room))
+	return min(requested, OutputRoom(limits.Context, input))
+}
+
+// OutputRoom is the output budget the prompt leaves in a known
+// context window: the window minus 1% headroom minus the prompt
+// (measured, plus the estimate with its error margin), never
+// below OutputTokenMin and never capped above. A detected
+// llama.cpp server gets this whole room as max_tokens: there is
+// no per-token bill to protect, reasoning tokens count against
+// the budget, and the 32k fallback cap only truncates a local
+// reasoning model mid-thought when the server's context allows
+// far more. The room never exceeds the window, so the request
+// still fits the server's real context.
+func OutputRoom(window int, input *InputTokens) int {
+	room := int(float64(window)*(1-windowHeadroom))
+	if input != nil {
+		room -= input.Measured +
+			int(math.Ceil(float64(input.Estimated)*(1+estimateError)))
+	}
+	return max(OutputTokenMin, room)
 }

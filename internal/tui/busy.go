@@ -194,6 +194,9 @@ func (s Session) busyPhrase(nowMs int64) string {
 			secs = 0
 		}
 		if s.busyPatient {
+			if s.busyHealth == "loading" {
+				return fmt.Sprintf("Loading model on llama.cpp (attempt %d)…", s.busyRetryAttempt)
+			}
 			if secs > 0 {
 				return fmt.Sprintf("Waiting for llama.cpp — retrying in %ds (attempt %d)…", secs, s.busyRetryAttempt)
 			}
@@ -237,7 +240,9 @@ func (m Model) busyLine(width int, interruptKey string) string {
 	s := m.cur()
 	phrase := s.busyPhrase(time.Now().UnixMilli())
 	if phrase == "" {
-		if s.busyPatient {
+		if s.busyPatient && s.busyHealth == "loading" {
+			phrase = "Loading model on llama.cpp…"
+		} else if s.busyPatient {
 			// The first token of a giant context can take
 			// very long: name the server being waited on
 			// (the elapsed time rides in the details).
@@ -360,4 +365,3 @@ func (m *Model) setDemoBusy(args []string) {
 	}
 	m.resize()
 }
-

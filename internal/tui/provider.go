@@ -15,6 +15,9 @@ import (
 
 	"charm.land/lipgloss/v2"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ThowiLabs/gopencode/internal/module"
+	"github.com/ThowiLabs/gopencode/internal/modules"
 )
 
 // Custom providers (OpenAI-compatible), cloned from how ocd does it:
@@ -609,79 +612,18 @@ func fetchOpenAIModelsDetailedTimeout(baseURL, apiKey string, timeout time.Durat
 	return infos, nil
 }
 
-// probeServerProps probes GET {base}/props, llama.cpp's server
-// properties endpoint. It returns the server's running context
-// window (the --ctx-size it was started with, 0 when unusable)
-// and the llama.cpp detection: true when /props answers with
-// llama.cpp's fields, false when the server definitively is
-// not llama.cpp (404, or a JSON reply without those fields),
-// nil when the probe is inconclusive — unreachable, timeout,
-// 401/503, non-JSON — so a server that is down or still
-// loading never clears a known detection. The caller keeps
-// the previous values for whatever came back 0/nil. Verified
-// against the llama.cpp server API (2026-12-06): /props has NO
-// total_context field; the running context is
-// default_generation_settings.n_ctx, with a top-level n_ctx
-// fallback. /v1/models is NOT a substitute: current llama.cpp
-// builds report meta.n_ctx_train there (the model's trained
-// max, e.g. 262144), not the context the server is running
-// with — using it would repeat the 170k-window mistake.
+// probeServerProps asks the registered provider-enhancer
+// modules (the llama.cpp module) to recognize an endpoint: it
+// returns the server's running context window and the
+// detection (true/false/nil — nil inconclusive, so a server
+// down or still loading never clears a known detection). The
+// probe itself — which endpoint, which fields — lives in the
+// module; with no enhancer compiled in, nothing is ever
+// detected and providers stay plain OpenAI-compatible.
 func probeServerProps(baseURL, apiKey string, timeout time.Duration) (nctx int, llama *bool) {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if base == "" || (!strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://")) {
-		return 0, nil
-	}
-	// /props lives at the server root, not under /v1 (the
-	// base URL may already end in /v1, ocd's convention).
-	base = strings.TrimSuffix(base, "/v1")
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/props", nil)
-	if err != nil {
-		return 0, nil
-	}
-	req.Header.Set("Accept", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		no := false
-		return 0, &no
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, nil
-	}
-	var doc map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return 0, nil
-	}
-	_, hasGen := doc["default_generation_settings"]
-	rawNCtx, hasNCtx := doc["n_ctx"]
-	if !hasGen && !hasNCtx {
-		no := false
-		return 0, &no
-	}
-	yes := true
-	if hasGen {
-		var gen struct {
-			NCtx int `json:"n_ctx"`
-		}
-		if err := json.Unmarshal(doc["default_generation_settings"], &gen); err == nil && gen.NCtx > 0 {
-			return gen.NCtx, &yes
-		}
-	}
-	if hasNCtx {
-		var n int
-		if err := json.Unmarshal(rawNCtx, &n); err == nil && n > 0 {
-			return n, &yes
-		}
-	}
-	return 0, &yes
+	reg := module.NewRegistry()
+	modules.RegisterAll(reg)
+	return reg.ProbeProvider(baseURL, apiKey, timeout)
 }
 
 // fetchModelsMsg is the result of the /v1/models fetch. gen drops

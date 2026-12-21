@@ -90,8 +90,13 @@ type Session struct {
 	// reads as what it is. Set at turn start, cleared with
 	// the other busy fields.
 	busyPatient bool
-	interruptArmed   bool // first esc pressed: hint is "esc again…"
-	created          time.Time
+	// busyHealth is the enhancer's last server-health read
+	// ("loading" while a llama.cpp server loads its model,
+	// "ready" or "" otherwise): the strip names the loading
+	// state instead of a bare wait.
+	busyHealth     string
+	interruptArmed bool // first esc pressed: hint is "esc again…"
+	created        time.Time
 	// rewindTurn is the running turn's checkpoint tracker
 	// (rewind.go); nil when no turn runs, or when the turn
 	// changed no files. It is cleared when the turn ends.

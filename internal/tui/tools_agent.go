@@ -440,6 +440,10 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 		}
 		first = openai.Message{Role: "user", Parts: parts}
 	}
+	var loopOpts []agentLoopOption
+	if e.countTokens != nil {
+		loopOpts = append(loopOpts, withTokenCounter(e.countTokens))
+	}
 	runAgentLoop(ctx, e.client, e.model, e.contextWindow, e.llamaCpp, "build", []string{subagentSystemPrompt(e)}, loadMaxSteps(),
 		[]openai.Message{first},
 		sub, func(ev agentEvent) {
@@ -451,7 +455,7 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 			case "cancelled":
 				loopErr = fmt.Errorf("task: subagent was cancelled")
 			}
-		})
+		}, loopOpts...)
 	if loopErr != nil {
 		return "", loopErr
 	}

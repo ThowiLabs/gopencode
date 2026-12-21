@@ -10,6 +10,7 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
@@ -55,6 +56,7 @@ func TestRetryBackoffOffPersistsAndAppliesToClient(t *testing.T) {
 }
 
 func TestClientForProviderPatientWaitOnlyForLlamaCpp(t *testing.T) {
+	requireEnhancer(t)
 	isolateConfigDir(t)
 	m := New("/tmp/gopencode-work")
 	yes, no := true, false
@@ -74,14 +76,11 @@ func TestClientForProviderPatientWaitOnlyForLlamaCpp(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: clientForProvider = %T, want *openai.Client", tc.name, tr)
 		}
-		if tc.want && client.WaitBudget != llamaWaitBudget {
-			t.Errorf("%s: WaitBudget = %s, want %s", tc.name, client.WaitBudget, llamaWaitBudget)
+		if tc.want && client.WaitBudget != 3*time.Hour {
+			t.Errorf("%s: WaitBudget = %s, want 3h", tc.name, client.WaitBudget)
 		}
 		if !tc.want && client.WaitBudget != 0 {
 			t.Errorf("%s: WaitBudget = %s, want 0 (normal timeouts)", tc.name, client.WaitBudget)
 		}
-	}
-	if llamaWaitBudget.Hours() != 3 {
-		t.Errorf("llamaWaitBudget = %s, want 3h", llamaWaitBudget)
 	}
 }

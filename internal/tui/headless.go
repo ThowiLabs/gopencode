@@ -403,9 +403,11 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	// gate, which has no consumer without the TUI. Task
 	// subagents inherit the mark.
 	exec.headless = true
+	enh, _ := m.enhancementFor(p, s.id)
 	exec.setClient(client, reqModel)
 	exec.setContextWindow(window)
 	exec.setLlamaCpp(p.isLlamaCpp())
+	exec.setTokenCounter(enh.CountTokens)
 	exec.setSession(s.id)
 	m.finalizeRewindTurn(s)
 	s.rewindTurn = newRewindTurn(s.id, m.cwd, rewindUserText(s), len(s.messages))
@@ -450,9 +452,13 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 		case <-ctx.Done():
 		}
 	}()
+	var loopOpts []agentLoopOption
+	if enh.CountTokens != nil {
+		loopOpts = append(loopOpts, withTokenCounter(enh.CountTokens))
+	}
 	runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), "build", sysPrompts, loadMaxSteps(), history, exec, func(ev agentEvent) {
 		r.emit(m, s, ev)
-	})
+	}, loopOpts...)
 	s.running = false
 	m.finalizeRewindTurn(s)
 	m.persistSession(s)

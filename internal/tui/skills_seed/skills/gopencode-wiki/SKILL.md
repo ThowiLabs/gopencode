@@ -473,6 +473,17 @@ sin re-razonar desde cero. Tres cortes seguidos sin avance, o
 25 continuaciones, detienen el turno con un error que nombra
 el contexto del servidor y `--ctx-size`.
 
+Todo es automático y vive en el módulo llama.cpp
+(`internal/modules/llamacpp`): además de lo anterior, cada
+petición lleva `cache_prompt: true` y un `id_slot` estable por
+pestaña (afinidad de KV cache; el `extraBody` del usuario
+siempre gana), el tamaño del prompt se cuenta exacto con el
+`/tokenize` del servidor para compactación y `max_tokens`
+(respaldo: estimación por caracteres), y la tira muestra
+`Loading model on llama.cpp…` desde `/health` mientras carga
+el modelo. Desactivar el módulo en `/modules` apaga todo el
+moldeado; borrarlo deja providers planos.
+
 ## Historial envenenado: se cura solo
 
 Si una sesión quedó guardada con llamadas a herramientas sin

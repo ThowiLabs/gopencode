@@ -211,6 +211,21 @@ truncations in a row with no progress — or 25 continuations —
 still stop the turn, with an error naming the server's context
 size and `--ctx-size` as the lever.
 
+All of this lives in the llama.cpp module
+(`internal/modules/llamacpp`), behind a generic
+provider-enhancer seam: detection and request shaping are
+the module's, the core only applies what it returns. A
+detected server also gets prompt-cache affinity
+(`cache_prompt: true` plus a stable `id_slot` per tab, so
+each session reuses its slot's KV cache; the user's
+`extraBody` always wins), exact prompt sizing from the
+server's own `/tokenize` for the compaction threshold and
+the `max_tokens` room (character-estimate fallback), and a
+"Loading model on llama.cpp…" strip state from `/health`
+while the model loads. Nothing to configure; disabling the
+module in `/modules` turns the shaping off, and deleting it
+leaves plain OpenAI-compatible providers.
+
 CommandCode module (`internal/modules/commandcode`): a Go code
 module for CommandCode — no command-code CLI installed, only a
 `user_...` key. Routing is plan-aware (after

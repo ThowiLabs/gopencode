@@ -311,7 +311,7 @@ func reasoningFromResponse(resp openai.Response) reasoningState {
 type agentEvent struct {
 	gen       int
 	sessionID string
-	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title", "learnedWindow"
+	kind      string // "delta", "reasoning", "toolCallPending", "toolCallProgress", "toolCall", "toolResult", "usage", "done", "error", "interrupted", "cancelled", "retry", "title", "learnedWindow", "health"
 	text      string // delta: fragment; done: full reply text; title: the generated title
 	toolCall  openai.ToolCall
 	result    string // toolResult: the tool's result text
@@ -462,7 +462,28 @@ func incompleteToolCallsError(calls []openai.ToolCall, finishReason string) erro
 // room as max_tokens, a larger compaction reserve, and
 // progress-based output-limit continuations instead of the
 // three-strikes death (compaction.go).
-func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, llama bool, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent)) {
+// agentLoopOptions carries the optional per-turn shaping the
+// provider-enhancer seam can add (exact token counting today).
+type agentLoopOptions struct {
+	countTokens func(ctx context.Context, text string) (int, error)
+}
+
+type agentLoopOption func(*agentLoopOptions)
+
+// withTokenCounter installs the server's exact tokenizer for
+// prompt sizing (compaction threshold, max_tokens room): the
+// loop renders the messages to text and counts them on the
+// server, falling back to the character estimate on any
+// failure or slowness.
+func withTokenCounter(f func(ctx context.Context, text string) (int, error)) agentLoopOption {
+	return func(o *agentLoopOptions) { o.countTokens = f }
+}
+
+func runAgentLoop(ctx context.Context, client module.ChatTransport, model string, window int, llama bool, mode string, sysPrompts []string, maxSteps int, history []openai.Message, exec ToolExecutor, emit func(agentEvent), opts ...agentLoopOption) {
+	var loopOpts agentLoopOptions
+	for _, opt := range opts {
+		opt(&loopOpts)
+	}
 	if maxSteps <= 0 {
 		maxSteps = maxAgentIterations
 	}
@@ -471,6 +492,23 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	// with a small keep, instead of waiting for the 170k
 	// threshold a 200k window uses.
 	threshold, keep := compactionBudget(window, llama)
+	// promptTokens sizes the request about to go out: exact,
+	// counted by the server's own tokenizer when the enhancer
+	// provides one (measured — no estimate inflation), else
+	// the character estimate. A slow or failing count falls
+	// back to the estimate; it never blocks the turn.
+	promptTokens := func(msgs []openai.Message) (int, bool) {
+		if loopOpts.countTokens != nil {
+			text, images := renderMessagesForCount(msgs)
+			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			n, err := loopOpts.countTokens(cctx, text)
+			cancel()
+			if err == nil && n > 0 {
+				return n + images*imageTokensEstimate, true
+			}
+		}
+		return estimateTokensForMessages(msgs), false
+	}
 	// One system message: the parts joined with blank lines
 	// (agentSystemPrompt). Strict chat templates (llama.cpp)
 	// reject a system message after the first, so the parts
@@ -569,7 +607,7 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// same summary request every round only spams the
 		// provider (and, through the overflow path, the
 		// transcript) with the identical failure.
-		if !compactionFailed && estimateTokensForMessages(messages) > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
+		if size, _ := promptTokens(messages); !compactionFailed && size > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
 			if newHistory, summary, dropped, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keep, window, llama); cerr == nil && dropped > 0 {
 				messages = append(append([]openai.Message{}, messages[:sysLen]...), newHistory...)
 				emit(agentEvent{kind: "compacted", summary: summary, compacted: dropped})
@@ -588,7 +626,11 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// the server's context allows far more.
 		maxTokens := 32000
 		if window > 0 {
-			estimated := &openai.InputTokens{Estimated: estimateTokensForMessages(messages)}
+			size, exact := promptTokens(messages)
+			estimated := &openai.InputTokens{Estimated: size}
+			if exact {
+				estimated = &openai.InputTokens{Measured: size}
+			}
 			if llama {
 				maxTokens = openai.OutputRoom(window, estimated)
 			} else {
@@ -1134,7 +1176,12 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	messages = append(messages, openai.Message{Role: "assistant", Content: maxStepsPrompt})
 	finalMaxTokens := 32000
 	if llama && window > 0 {
-		finalMaxTokens = openai.OutputRoom(window, &openai.InputTokens{Estimated: estimateTokensForMessages(messages)})
+		size, exact := promptTokens(messages)
+		input := &openai.InputTokens{Estimated: size}
+		if exact {
+			input = &openai.InputTokens{Measured: size}
+		}
+		finalMaxTokens = openai.OutputRoom(window, input)
 	}
 	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
 		Model:         model,
@@ -1524,10 +1571,12 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	// so its compaction budget and max_tokens fit the real
 	// window.
 	window := p.ResolveWindow(reqModel, s.learnedWindowForModel(s.model))
+	enh, _ := m.enhancementFor(p, s.id)
 	if re, ok := exec.(*realToolExecutor); ok {
 		re.setClient(client, reqModel)
 		re.setContextWindow(window)
 		re.setLlamaCpp(p.isLlamaCpp())
+		re.setTokenCounter(enh.CountTokens)
 		re.setSession(s.id)
 		re.rewind = s.rewindTurn
 		// Background shell jobs (background.go) are shared with
@@ -1567,6 +1616,7 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	s.busySecs = 0
 	s.interruptArmed = false
 	s.busyPatient = p.isLlamaCpp()
+	s.busyHealth = ""
 	s.busyPhase = ""
 	s.busyTitle = ""
 	s.busyMore = 0
@@ -1583,8 +1633,47 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 	m.appendToSession(s, Message{Role: "assistant", Body: ""})
 	m.resize()
 
-	go runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), mode, sysPrompts, loadMaxSteps(), history, exec, emit)
+	if enh.Health != nil {
+		go watchServerHealth(ctx, enh.Health, emit)
+	}
+	var loopOpts []agentLoopOption
+	if enh.CountTokens != nil {
+		loopOpts = append(loopOpts, withTokenCounter(enh.CountTokens))
+	}
+	go runAgentLoop(ctx, client, reqModel, window, p.isLlamaCpp(), mode, sysPrompts, loadMaxSteps(), history, exec, emit, loopOpts...)
 	return tea.Batch(spinnerTickCmd(), secondTickCmd(), waitAgentEventCmd(s.id, ch), waitPermAskCmd(gate))
+}
+
+// watchServerHealth probes the enhancer's server health while
+// a turn runs (llama.cpp /health): once at once, then every
+// 15 s, emitting only on change, so the strip can name the
+// loading state without spamming the server. It ends with the
+// turn's context.
+func watchServerHealth(ctx context.Context, health func(ctx context.Context) (string, error), emit func(agentEvent)) {
+	last := ""
+	probe := func() {
+		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		state, err := health(pctx)
+		cancel()
+		if err != nil {
+			state = ""
+		}
+		if state != last {
+			last = state
+			emit(agentEvent{kind: "health", text: state})
+		}
+	}
+	probe()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			probe()
+		}
+	}
 }
 
 // cancelAgent stops the running turn of a session (the second esc
@@ -2194,6 +2283,14 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		s.busyRetryAt = ev.retryAt
 		s.busyRetryAttempt = int64(ev.retryAttempt)
 		s.busyPatient = ev.retryPatient
+		refresh()
+		return next()
+	case "health":
+		// The enhancer's server-health probe (llama.cpp
+		// /health): "loading" while the model loads, "ready"
+		// or "" otherwise. The strip names the loading state
+		// instead of a bare wait.
+		s.busyHealth = ev.text
 		refresh()
 		return next()
 	case "learnedWindow":

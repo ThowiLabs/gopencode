@@ -185,6 +185,37 @@ func estimateTokensForMessages(msgs []openai.Message) int {
 	return total
 }
 
+// renderMessagesForCount flattens messages to the text an
+// exact server tokenizer should count: content, text parts,
+// tool-call names and arguments, replayed reasoning. Images
+// cannot be tokenized as text; they are counted separately by
+// the caller at imageTokensEstimate each.
+func renderMessagesForCount(msgs []openai.Message) (string, int) {
+	var b strings.Builder
+	images := 0
+	for _, m := range msgs {
+		b.WriteString(m.Content)
+		b.WriteByte('\n')
+		for _, p := range m.Parts {
+			if p.Type == "text" {
+				b.WriteString(p.Text)
+				b.WriteByte('\n')
+			}
+			if p.Type == "image_url" {
+				images++
+			}
+		}
+		for _, tc := range m.ToolCalls {
+			b.WriteString(tc.Function.Name)
+			b.WriteString(tc.Function.Arguments)
+			b.WriteByte('\n')
+		}
+		b.WriteString(m.ReasoningContent)
+		b.WriteByte('\n')
+	}
+	return b.String(), images
+}
+
 // --- checkpoint ------------------------------------------------------------
 
 // checkpointPrefix opens opencode's <conversation-checkpoint>

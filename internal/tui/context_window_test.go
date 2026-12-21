@@ -543,6 +543,7 @@ func TestResolveWindowOrder(t *testing.T) {
 }
 
 func TestProbeServerProps(t *testing.T) {
+	requireEnhancer(t)
 	// llama.cpp's /props: the running context is
 	// default_generation_settings.n_ctx, with a top-level
 	// n_ctx fallback. There is no total_context field. The
@@ -610,6 +611,7 @@ func TestProbeServerProps(t *testing.T) {
 }
 
 func TestFetchModelsCmdProbesProps(t *testing.T) {
+	requireEnhancer(t)
 	// The provider-form fetch stores the /props context
 	// alongside the model list, so the next turn resolves it.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

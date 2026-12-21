@@ -1,20 +1,30 @@
 package tui
 
 import (
-	"time"
+	"encoding/json"
 
 	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
-// llamaWaitBudget is how long one request to a detected
-// llama.cpp server may take, attempts and waits included:
-// prompt processing of a giant context (huge files read into
-// the prompt) can run far past the normal 5-minute first-token
-// cap, and a server still loading its model refuses
-// connections for minutes. Three hours is the user's cap —
-// patient, not infinite. A var so tests can shrink it.
-var llamaWaitBudget = 3 * time.Hour
+// enhancementFor asks the registered provider-enhancer modules
+// (the llama.cpp module today) how to shape a turn on this
+// provider: patient wait, default body keys, exact token
+// counting, server health. A module provider, a disabled
+// enhancer or an undetected endpoint gets no shaping — the
+// turn runs exactly as a plain OpenAI-compatible provider.
+func (m *Model) enhancementFor(p *customProvider, sessionID string) (module.ProviderEnhancement, bool) {
+	if p.ModuleID != "" || m.modules == nil {
+		return module.ProviderEnhancement{}, false
+	}
+	return m.modules.EnhanceProvider(module.ProviderEnhanceInfo{
+		BaseURL:   p.BaseURL,
+		APIKey:    p.APIKey,
+		SessionID: sessionID,
+		Detected:  p.LlamaCpp,
+		ServerCtx: p.ServerCtx,
+	}, m.isModuleDisabled)
+}
 
 // retryBackoffOff reports the base /settings Session → Retry
 // backoff row (dialog.go): "off" retries a failed request at
@@ -53,18 +63,31 @@ func (m *Model) clientForProvider(p *customProvider, sessionID string) module.Ch
 	}
 	client := openai.NewClient(p.BaseURL, p.APIKey)
 	client.NoRetryBackoff = m.retryBackoffOff()
-	// A detected llama.cpp server (the /props probe,
-	// provider.go) gets the patient wait: up to llamaWaitBudget
-	// per request, retrying any transient error. Every other
-	// provider — module transports included — keeps the
-	// normal timeouts and retry policy.
-	if p.isLlamaCpp() {
-		client.WaitBudget = llamaWaitBudget
+	// A detected endpoint an enhancer module recognizes (a
+	// llama.cpp server) gets its shaping: the patient wait
+	// budget and default body keys. Every other provider —
+	// module transports included — keeps the normal timeouts
+	// and retry policy.
+	extra := p.ExtraBody
+	if enh, ok := m.enhancementFor(p, sessionID); ok {
+		client.WaitBudget = enh.WaitBudget
+		if len(enh.DefaultBody) > 0 {
+			// Default keys ride UNDER the user's extraBody
+			// overlay: a key the user set always wins.
+			merged := make(map[string]json.RawMessage, len(enh.DefaultBody)+len(extra))
+			for k, v := range enh.DefaultBody {
+				merged[k] = v
+			}
+			for k, v := range extra {
+				merged[k] = v
+			}
+			extra = merged
+		}
 	}
 	// The provider's extraBody overlay rides on every request
 	// this client sends (agent loop, subagents, compaction,
 	// title generation, headless run): the merge lives in
 	// openai streamOnce, so no call site sets it.
-	client.ExtraBody = p.ExtraBody
+	client.ExtraBody = extra
 	return client
 }

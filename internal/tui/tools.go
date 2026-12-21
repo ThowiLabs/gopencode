@@ -841,7 +841,12 @@ type realToolExecutor struct {
 	// alongside the client, so a task subagent's loop gets
 	// the same output-limit treatment as the main turn.
 	llamaCpp bool
-	session  string // session id of the turn (for per-session tools like todowrite)
+	// countTokens is the enhancer's exact server tokenizer,
+	// set alongside the client, so a task subagent's loop
+	// sizes its prompt exactly like the main turn. Nil when
+	// the provider has no enhancer.
+	countTokens func(ctx context.Context, text string) (int, error)
+	session     string // session id of the turn (for per-session tools like todowrite)
 	// headless marks a `gopencode run` turn: no terminal and
 	// no user to answer, so a tool that waits on the TUI (the
 	// question gate) fails at once with feedback the model can
@@ -909,6 +914,12 @@ func (e *realToolExecutor) setContextWindow(window int) {
 // server, for the task subagent's loop.
 func (e *realToolExecutor) setLlamaCpp(llama bool) {
 	e.llamaCpp = llama
+}
+
+// setTokenCounter gives the executor the enhancer's exact
+// server tokenizer, for the task subagent's loop.
+func (e *realToolExecutor) setTokenCounter(f func(ctx context.Context, text string) (int, error)) {
+	e.countTokens = f
 }
 
 // setSession gives the executor the turn's session id (for

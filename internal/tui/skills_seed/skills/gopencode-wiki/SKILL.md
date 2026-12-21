@@ -473,6 +473,19 @@ sin re-razonar desde cero. Tres cortes seguidos sin avance, o
 25 continuaciones, detienen el turno con un error que nombra
 el contexto del servidor y `--ctx-size`.
 
+## Historial envenenado: se cura solo
+
+Si una sesión quedó guardada con llamadas a herramientas sin
+resultado (un turno que murió a mitad de ronda), no está
+muerta: antes de cada petición — turno y resumen de
+compactación — las llamadas huérfanas reciben un resultado de
+error sintético y los resultados huérfanos o duplicados se
+descartan. Sin eso, cada proveedor rechaza la sesión con
+"Tool results are missing for tool calls ..." y la ventana
+nueva funciona pero esa no. Un resumen de compactación
+rechazado con 413 se reintenta con una transcripción menor;
+las imágenes no viajan en el resumen.
+
 ## Advertencias
 
 - El nombre del directorio de una skill TIENE que coincidir

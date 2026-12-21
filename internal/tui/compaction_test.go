@@ -744,6 +744,161 @@ func TestLlamaMaxTokensWholeRoom(t *testing.T) {
 	}
 }
 
+// assertWireValid fails the test unless every assistant tool
+// call in msgs has exactly one matching tool result after it
+// and every tool result answers an earlier call.
+func assertWireValid(t *testing.T, msgs []openai.Message) {
+	t.Helper()
+	calls := map[string]bool{}
+	results := map[string]bool{}
+	for _, m := range msgs {
+		if m.Role == "assistant" {
+			for _, c := range m.ToolCalls {
+				if c.ID == "" {
+					t.Errorf("wire carries a tool call with no id: %+v", msgs)
+				}
+				calls[c.ID] = true
+			}
+		}
+		if m.Role == "tool" {
+			if !calls[m.ToolCallID] {
+				t.Errorf("wire carries a tool result for unknown call %q: %+v", m.ToolCallID, msgs)
+			}
+			if results[m.ToolCallID] {
+				t.Errorf("wire carries two results for call %q", m.ToolCallID)
+			}
+			results[m.ToolCallID] = true
+		}
+	}
+	for id := range calls {
+		if !results[id] {
+			t.Errorf("wire carries tool call %q with no result: %+v", id, msgs)
+		}
+	}
+}
+
+func poisonedHistory() []openai.Message {
+	call := func(id, name string) openai.ToolCall {
+		return openai.ToolCall{ID: id, Type: "function", Function: openai.FunctionCall{Name: name, Arguments: "{}"}}
+	}
+	return []openai.Message{
+		{Role: "user", Content: "do the thing"},
+		{Role: "assistant", ToolCalls: []openai.ToolCall{call("c1", "read"), call("c2", "shell"), call("c3", "grep")}},
+		{Role: "tool", Content: "file contents", ToolCallID: "c1"},
+		// c2/c3 results never landed (the turn died mid-round),
+		// plus an orphan result and a duplicate.
+		{Role: "tool", Content: "ghost", ToolCallID: "nope"},
+		{Role: "tool", Content: "file contents again", ToolCallID: "c1"},
+		{Role: "assistant", Content: "partial", ToolCalls: []openai.ToolCall{call("", "write")}},
+		{Role: "user", Content: "continua"},
+	}
+}
+
+// TestRepairToolCallHistory: orphan calls get a synthetic error
+// result, orphan/duplicate results drop, empty ids are minted.
+func TestRepairToolCallHistory(t *testing.T) {
+	out := repairToolCallHistory(poisonedHistory())
+	assertWireValid(t, out)
+	var synthetic int
+	for _, m := range out {
+		if m.Role == "tool" && m.Content == interruptedToolResult {
+			synthetic++
+		}
+		if m.Content == "ghost" || m.Content == "file contents again" {
+			t.Errorf("repaired history kept %q, want orphan/duplicate results dropped", m.Content)
+		}
+	}
+	if synthetic != 3 {
+		t.Errorf("synthetic results = %d, want 3 (c2, c3, the id-less write)", synthetic)
+	}
+}
+
+// TestLoopPoisonedHistoryHeals: a session persisted with orphan
+// tool calls produces a wire-valid request on next use instead
+// of bricking every provider.
+func TestLoopPoisonedHistoryHeals(t *testing.T) {
+	srv := newScriptedChatServer(t, "unused",
+		scriptedTurn{lines: sseText("recovered")})
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	events := collectLoop(t, client, "test-model", "build", poisonedHistory(), &stubExecutor{result: "unused"})
+	if done := findCompactionEvent(events, "done"); done == nil || done.text != "recovered" {
+		t.Fatalf("events = %v, want a done event", compactionEventKinds(events))
+	}
+	turns := srv.turnRequests()
+	if len(turns) != 1 {
+		t.Fatalf("server saw %d turn requests, want 1", len(turns))
+	}
+	assertWireValid(t, turns[0].Messages)
+}
+
+// TestSummarizePoisonedHistoryAnd413Shrink: the summary request
+// over a poisoned, oversized transcript is repaired, and a 413
+// rejection retries with a smaller transcript until it fits.
+func TestSummarizePoisonedHistoryAnd413Shrink(t *testing.T) {
+	var mu sync.Mutex
+	var summaryReqs []openai.ChatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req openai.ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		summaryReqs = append(summaryReqs, req)
+		n := len(summaryReqs)
+		mu.Unlock()
+		if n < 3 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			fmt.Fprint(w, `{"error":{"message":"request entity too large","type":"server_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"the summary"}}]}`)
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	t.Cleanup(srv.Close)
+	client := openai.NewClient(srv.URL+"/v1", "test-key")
+	transcript := poisonedHistory()
+	// Pad with old exchanges so shrinking has something to drop,
+	// and an image part that must not ride along.
+	for i := 0; i < 8; i++ {
+		transcript = append([]openai.Message{
+			{Role: "user", Content: strings.Repeat("old ", 200)},
+			{Role: "assistant", Content: strings.Repeat("older ", 200)},
+		}, transcript...)
+	}
+	transcript = append(transcript, openai.Message{Role: "user", Parts: []openai.ContentPart{
+		openai.TextPart("look"), openai.ImagePart("data:image/png;base64," + strings.Repeat("A", 100000)),
+	}})
+	summary, err := summarizeHistory(context.Background(), client, "test-model", transcript, false, 32768, false)
+	if err != nil {
+		t.Fatalf("summarizeHistory: %v", err)
+	}
+	if summary != "the summary" {
+		t.Errorf("summary = %q, want %q", summary, "the summary")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(summaryReqs) != 3 {
+		t.Fatalf("summary requests = %d, want 3 (413, 413, fits)", len(summaryReqs))
+	}
+	for i, req := range summaryReqs {
+		assertWireValid(t, req.Messages)
+		for _, m := range req.Messages {
+			for _, part := range m.Parts {
+				if part.Type == "image_url" {
+					t.Errorf("summary request %d carries an image part", i)
+				}
+			}
+		}
+	}
+	if len(summaryReqs[2].Messages) >= len(summaryReqs[0].Messages) {
+		t.Errorf("shrunk summary request has %d messages, want fewer than the first %d",
+			len(summaryReqs[2].Messages), len(summaryReqs[0].Messages))
+	}
+}
+
 func TestLengthStreakResetsOnToolRound(t *testing.T) {
 	// length, then a tool round, then length again: the tool
 	// round is progress, so the streak restarts and the turn

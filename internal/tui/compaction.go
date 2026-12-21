@@ -583,10 +583,14 @@ func compactHistoryRange(ctx context.Context, client module.ChatTransport, model
 // and a summary request that truncates mid-thought returns
 // empty and the compaction it was freeing room for fails.
 func summarizeHistory(ctx context.Context, client module.ChatTransport, model string, transcript []openai.Message, update bool, window int, llama bool) (string, error) {
-	msgs := make([]openai.Message, 0, len(transcript)+2)
-	msgs = append(msgs, openai.Message{Role: "system", Content: compactionSummarySystemPrompt})
-	msgs = append(msgs, transcript...)
-	msgs = append(msgs, openai.Message{Role: "user", Content: buildSummaryPrompt(update)})
+	// The summary request replays history, so it gets the same
+	// repair as a turn request: orphan tool calls (a turn that
+	// died mid-round) must not make the summary itself invalid
+	// — that is how a poisoned session also bricked its own
+	// compaction. Image parts never ride along: a summary does
+	// not need them and their data URLs blow the payload past
+	// what providers accept (413).
+	transcript = repairToolCallHistory(stripSummaryImages(transcript))
 	maxTokens := 32000
 	if window > 0 {
 		maxTokens = window / 8
@@ -606,20 +610,81 @@ func summarizeHistory(ctx context.Context, client module.ChatTransport, model st
 			}
 		}
 	}
-	var b strings.Builder
-	resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
-		Model:         model,
-		Messages:      msgs,
-		MaxTokens:     maxTokens,
-		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
-	}, func(text string) { b.WriteString(text) })
-	if err != nil {
-		return "", fmt.Errorf("compaction: summary request failed: %w", err)
+	// A provider that rejects the summary payload as too large
+	// (413 / context overflow) gets a smaller one: drop the
+	// oldest half of the transcript and retry, down to a single
+	// clipped message. A summary request must never fail for
+	// size when a smaller one would do — the estimate that
+	// sized it can run low, and the provider's payload limit is
+	// not the context window the threshold was fitted to.
+	for attempt := 0; ; attempt++ {
+		msgs := make([]openai.Message, 0, len(transcript)+2)
+		msgs = append(msgs, openai.Message{Role: "system", Content: compactionSummarySystemPrompt})
+		msgs = append(msgs, transcript...)
+		msgs = append(msgs, openai.Message{Role: "user", Content: buildSummaryPrompt(update)})
+		var b strings.Builder
+		resp, err := client.ChatCompletionStream(ctx, openai.ChatRequest{
+			Model:         model,
+			Messages:      msgs,
+			MaxTokens:     maxTokens,
+			StreamOptions: &openai.StreamOptions{IncludeUsage: true},
+		}, func(text string) { b.WriteString(text) })
+		if err != nil {
+			if isOverflowError(err) && attempt < maxSummaryShrinkRetries {
+				transcript = shrinkSummaryTranscript(transcript)
+				continue
+			}
+			return "", fmt.Errorf("compaction: summary request failed: %w", err)
+		}
+		if text := strings.TrimSpace(resp.Text); text != "" {
+			return text, nil
+		}
+		return strings.TrimSpace(b.String()), nil
 	}
-	if text := strings.TrimSpace(resp.Text); text != "" {
-		return text, nil
+}
+
+// maxSummaryShrinkRetries bounds the summary request's
+// shrink-and-retry rounds after a 413/overflow rejection.
+const maxSummaryShrinkRetries = 4
+
+// shrinkSummaryTranscript halves a summary transcript after a
+// too-large rejection: the oldest half goes (the recent tail is
+// what the checkpoint most needs), a single remaining message
+// is clipped hard, and the result is repaired again — dropping
+// messages can orphan the tool calls/results that remain.
+func shrinkSummaryTranscript(transcript []openai.Message) []openai.Message {
+	if len(transcript) > 1 {
+		transcript = transcript[len(transcript)/2:]
+	} else if len(transcript) == 1 {
+		transcript = []openai.Message{transcript[0]}
+		transcript[0].Content = clipTextMiddle(transcript[0].Content, 2000)
+		transcript[0].Parts = nil
 	}
-	return strings.TrimSpace(b.String()), nil
+	return repairToolCallHistory(transcript)
+}
+
+// stripSummaryImages removes image parts from a summary
+// transcript, leaving a text note where an image was: the
+// summary model does not need the pixels, and a data URL can
+// be megabytes of payload.
+func stripSummaryImages(msgs []openai.Message) []openai.Message {
+	out := make([]openai.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = m
+		if len(m.Parts) == 0 {
+			continue
+		}
+		var parts []openai.ContentPart
+		for _, p := range m.Parts {
+			if p.Type == "image_url" {
+				parts = append(parts, openai.TextPart("[image attached]"))
+				continue
+			}
+			parts = append(parts, p)
+		}
+		out[i].Parts = parts
+	}
+	return out
 }
 
 // --- overflow --------------------------------------------------------------

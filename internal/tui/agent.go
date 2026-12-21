@@ -503,6 +503,11 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 			history[i].Content = nonEmptyMessageContent(history[i].Content)
 		}
 	}
+	// A persisted session can carry assistant tool calls whose
+	// results never landed (a turn that died mid-round):
+	// repair them so the request is wire-valid instead of
+	// bricking the session on every provider.
+	history = repairToolCallHistory(history)
 	messages = append(messages, history...)
 	// lengthStreak counts consecutive replies cut by the output
 	// token limit (finish_reason "length"): after
@@ -522,6 +527,9 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 	llamaContinuations := 0
 	llamaNoProgress := 0
 	lastIncompleteArgs := 0
+	// compactionFailed backs automatic compaction off for the
+	// rest of the turn after one failure (see the loop top).
+	compactionFailed := false
 	overflowAttempts := 0
 	rejectedSize := 0
 	// badJSONAttempts counts consecutive recoveries from a
@@ -556,11 +564,17 @@ func runAgentLoop(ctx context.Context, client module.ChatTransport, model string
 		// the TUI mirrors the swap in the transcript. A
 		// failed compaction — or nothing to drop — does not
 		// stop the turn: the request goes out as-is, and the
-		// overflow path below handles a rejection.
-		if estimateTokensForMessages(messages) > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
+		// overflow path below handles a rejection. A failure
+		// backs off for the rest of the turn: retrying the
+		// same summary request every round only spams the
+		// provider (and, through the overflow path, the
+		// transcript) with the identical failure.
+		if !compactionFailed && estimateTokensForMessages(messages) > threshold && splitCompactionHistory(messages[sysLen:], keep) > 0 {
 			if newHistory, summary, dropped, cerr := compactHistoryWithBudget(ctx, client, model, messages[sysLen:], threshold, keep, window, llama); cerr == nil && dropped > 0 {
 				messages = append(append([]openai.Message{}, messages[:sysLen]...), newHistory...)
 				emit(agentEvent{kind: "compacted", summary: summary, compacted: dropped})
+			} else if cerr != nil {
+				compactionFailed = true
 			}
 		}
 		// max_tokens is fitted to the room the prompt leaves
@@ -1240,6 +1254,75 @@ func nonEmptyMessageContent(s string) string {
 		return emptyToolResult
 	}
 	return s
+}
+
+// interruptedToolResult is the synthetic result repairToolCallHistory
+// gives a tool call whose real result never landed.
+const interruptedToolResult = "error: tool call was interrupted or truncated before it produced a result; no result is available. Re-issue the call if it is still needed."
+
+// repairToolCallHistory makes a history wire-valid: every
+// assistant tool call gets a matching tool result, and every
+// tool result answers a call that exists. A turn that died
+// mid-round (output-limit death, interrupt, crash) can persist
+// assistant tool calls whose results never landed; replaying
+// that history verbatim makes every later request invalid —
+// providers reject it with "Tool results are missing for tool
+// calls ..." and the session stays bricked while a fresh
+// window works. Repairing at request time heals a persisted
+// poisoned session on next use: orphan calls get a synthetic
+// error result right after their assistant message (the
+// transcript itself is untouched), orphan and duplicate
+// results are dropped, and a call with no id gets a synthetic
+// one so its result can match. Applied to every history that
+// goes to a provider: the turn loop's and the compaction
+// summary's.
+func repairToolCallHistory(msgs []openai.Message) []openai.Message {
+	answered := map[string]bool{}
+	for _, m := range msgs {
+		if m.Role == "tool" && m.ToolCallID != "" {
+			answered[m.ToolCallID] = true
+		}
+	}
+	out := make([]openai.Message, 0, len(msgs))
+	seenResult := map[string]bool{}
+	knownCall := map[string]bool{}
+	synthetic := 0
+	for _, m := range msgs {
+		switch m.Role {
+		case "assistant":
+			if len(m.ToolCalls) > 0 {
+				calls := make([]openai.ToolCall, len(m.ToolCalls))
+				copy(calls, m.ToolCalls)
+				for i := range calls {
+					if calls[i].ID == "" {
+						synthetic++
+						calls[i].ID = fmt.Sprintf("call_repaired_%d", synthetic)
+					}
+					knownCall[calls[i].ID] = true
+				}
+				m.ToolCalls = calls
+			}
+			out = append(out, m)
+			for _, call := range m.ToolCalls {
+				if !answered[call.ID] {
+					out = append(out, openai.Message{Role: "tool", Content: interruptedToolResult, ToolCallID: call.ID})
+					seenResult[call.ID] = true
+				}
+			}
+		case "tool":
+			// A result for a call that does not exist (or a
+			// second result for one that does) is as invalid
+			// on the wire as a missing one: drop it.
+			if m.ToolCallID == "" || !knownCall[m.ToolCallID] || seenResult[m.ToolCallID] {
+				continue
+			}
+			seenResult[m.ToolCallID] = true
+			out = append(out, m)
+		default:
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // agentHistory builds the chat history for a turn from the
@@ -2171,13 +2254,17 @@ func (m *Model) handleAgentEvent(ev agentEvent) tea.Cmd {
 		return next()
 	case "compactError":
 		// A manual /compact failed (the summary request
-		// errored): say so plainly, no checkpoint.
+		// errored): say so plainly, no checkpoint. The
+		// identical failure twice in a row prints once:
+		// repeated lines teach nothing the first did not.
 		s.busyPhase = ""
 		reason := "Compaction failed"
 		if ev.err != nil {
 			reason = "Compaction failed: " + ev.err.Error()
 		}
-		m.appendToSession(s, Message{Role: "system", Body: reason})
+		if n := len(s.messages); n == 0 || s.messages[n-1].Role != "system" || s.messages[n-1].Body != reason {
+			m.appendToSession(s, Message{Role: "system", Body: reason})
+		}
 		refresh()
 		return next()
 	case "rewindSummarized":

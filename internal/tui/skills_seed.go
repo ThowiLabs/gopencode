@@ -109,7 +109,7 @@ var skillsSeedFS embed.FS
 // sessions, cap 10) — same caveat. Version 26 teaches it
 // web-content hardening (hidden-content filter, untrusted
 // fence) — same caveat.
-const skillsSeedVersion = 28
+const skillsSeedVersion = 29
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

@@ -112,7 +112,10 @@ var skillsSeedFS embed.FS
 // mission mode (/goal: explicit goal_complete/goal_blocked,
 // 200-round budget, cache-preserving in-session audit,
 // subagents on their own llama.cpp slot) — same caveat.
-const skillsSeedVersion = 31
+// Version 32 teaches it the multi-engine web search module
+// (relay first, failover chain, env keys, cooldowns) — same
+// caveat.
+const skillsSeedVersion = 32
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

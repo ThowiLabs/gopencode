@@ -3630,6 +3630,7 @@ func (m *Model) tryStartDirectHead() (tea.Cmd, bool) {
 	} else {
 		exec := newRealToolExecutor(m.cwd, makePolicyAsk(permFull, m.cwd, gate, s.id, loadPermissionRuleset()))
 		exec.setSession(s.id)
+		m.wireWebSearch(exec)
 		if m.bgJobs == nil {
 			m.bgJobs = newBackgroundRegistry()
 		}

@@ -17,14 +17,17 @@ import (
 	"github.com/ThowiLabs/gopencode/internal/modules/llamacpp"
 	"github.com/ThowiLabs/gopencode/internal/modules/mcpserver"
 	"github.com/ThowiLabs/gopencode/internal/modules/tunnels"
+	"github.com/ThowiLabs/gopencode/internal/modules/websearch"
 )
 
 // RegisterAll registers every compiled-in module, in order:
 // the CommandCode provider, the MCP server, the tunnels
-// module and the llama.cpp provider enhancer.
+// module, the llama.cpp provider enhancer and the multi-engine
+// web search module.
 func RegisterAll(reg *module.Registry) {
 	commandcode.Register(reg)
 	mcpserver.Register(reg)
 	tunnels.Register(reg)
 	llamacpp.Register(reg)
+	websearch.Register(reg)
 }

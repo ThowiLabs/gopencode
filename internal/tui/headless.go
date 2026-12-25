@@ -432,6 +432,7 @@ func (r *headlessRun) execute(m *Model, s *Session) int {
 	exec.setLlamaCpp(p.isLlamaCpp())
 	exec.setTokenCounter(enh.CountTokens)
 	exec.setSession(s.id)
+	m.wireWebSearch(exec)
 	exec.clientForSession = func(sessionID string) module.ChatTransport {
 		return m.clientForProvider(p, sessionID)
 	}

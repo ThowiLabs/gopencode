@@ -26,6 +26,30 @@ func (m *Model) enhancementFor(p *customProvider, sessionID string) (module.Prov
 	}, m.isModuleDisabled)
 }
 
+// wireWebSearch gives the executor the registered search
+// module (the multi-engine websearch module when compiled in
+// and enabled) plus the configured custom providers, so it can
+// prefer a FreeLLMAPI/gollm relay with no extra configuration.
+// No module or a disabled one leaves the executor's fields
+// nil: the core's built-in Tavily/Exa handler answers.
+func (m *Model) wireWebSearch(exec *realToolExecutor) {
+	if m.modules == nil {
+		return
+	}
+	exec.searchModule = m.modules.SearchModule(m.isModuleDisabled)
+	if exec.searchModule == nil {
+		return
+	}
+	for _, p := range m.providers {
+		if p.ModuleID != "" {
+			continue
+		}
+		exec.searchProviders = append(exec.searchProviders, module.ProviderEndpoint{
+			ID: p.ID, Name: p.Name, BaseURL: p.BaseURL, APIKey: p.APIKey,
+		})
+	}
+}
+
 // retryBackoffOff reports the base /settings Session → Retry
 // backoff row (dialog.go): "off" retries a failed request at
 // once, with no wait — the progressive backoff is disabled.

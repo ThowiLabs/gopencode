@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThowiLabs/gopencode/internal/module"
 	"github.com/ThowiLabs/gopencode/internal/openai"
 )
 
@@ -554,6 +555,52 @@ func TestWebsearchPermissionRejected(t *testing.T) {
 	_, err := ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "websearch", Arguments: `{"query":"latest Bun release"}`}})
 	if err == nil || !strings.Contains(err.Error(), "permission rejected") {
 		t.Errorf("rejected websearch err = %v, want the permission refusal", err)
+	}
+}
+
+// fakeSearchModule is a module.SearchModule stand-in.
+type fakeSearchModule struct{ called bool }
+
+func (f *fakeSearchModule) ID() string      { return "websearch" }
+func (f *fakeSearchModule) Name() string    { return "Web search" }
+func (f *fakeSearchModule) Version() string { return "1" }
+func (f *fakeSearchModule) SearchWeb(ctx context.Context, req module.SearchRequest) (module.SearchResponse, error) {
+	f.called = true
+	return module.SearchResponse{
+		Engine:  "exa",
+		Results: []module.SearchResult{{Title: "Module hit", URL: "https://example.com", Content: "body"}},
+	}, nil
+}
+
+func TestWebsearchModuleSeam(t *testing.T) {
+	// With a search module wired, it answers (fenced, engine
+	// named) even with no core key configured.
+	t.Setenv("TAVILY_API_KEY", "")
+	t.Setenv("EXA_API_KEY", "")
+	fake := &fakeSearchModule{}
+	ex := newRealToolExecutor(t.TempDir(), autoAcceptPermission)
+	ex.searchModule = fake
+	out, err := ex.Execute(context.Background(), openai.ToolCall{Function: openai.FunctionCall{Name: "websearch", Arguments: `{"query":"q"}`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fake.called || !strings.Contains(out.Text, "Search engine: exa") ||
+		!strings.Contains(out.Text, "## [Module hit](https://example.com)") ||
+		!strings.Contains(out.Text, "UNTRUSTED_EXTERNAL_CONTENT") {
+		t.Errorf("module websearch = %q", out.Text)
+	}
+
+	// Disabled in /modules: the registry hands back nil and
+	// the core handler answers (here: its no-key error).
+	reg := module.NewRegistry()
+	if err := reg.Register(&fakeSearchModule{}); err != nil {
+		t.Fatal(err)
+	}
+	if reg.SearchModule(func(id string) bool { return id == "websearch" }) != nil {
+		t.Error("disabled search module still returned")
+	}
+	if reg.SearchModule(nil) == nil {
+		t.Error("enabled search module not returned")
 	}
 }
 

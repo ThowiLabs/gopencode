@@ -883,7 +883,13 @@ type realToolExecutor struct {
 	// skillMu guards skillAllowance: handleSkill sets it when a
 	// skill with allowed-tools activates, Execute reads it, and
 	// the loop dispatches calls in parallel.
-	skillMu sync.Mutex
+	// searchModule answers websearch when a search module is
+	// compiled in and enabled (module.SearchModule seam);
+	// nil = the core's built-in Tavily/Exa handler. Set by
+	// Model.wireWebSearch; subagents inherit it.
+	searchModule    module.SearchModule
+	searchProviders []module.ProviderEndpoint
+	skillMu         sync.Mutex
 	// skillAllowance is the per-turn allowlist of the skill
 	// activated in this turn (skills.go, phase 3); nil when no
 	// skill with allowed-tools is active.

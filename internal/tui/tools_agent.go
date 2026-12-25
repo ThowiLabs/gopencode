@@ -424,6 +424,8 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	sub.setContextWindow(e.contextWindow)
 	sub.setLlamaCpp(e.llamaCpp)
 	sub.setTokenCounter(e.countTokens)
+	sub.searchModule = e.searchModule
+	sub.searchProviders = e.searchProviders
 	sub.clientForSession = e.clientForSession
 	// A subagent's background jobs belong to the parent turn:
 	// same registry, same session for the completion notice.

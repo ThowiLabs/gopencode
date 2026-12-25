@@ -1695,6 +1695,7 @@ func (m *Model) startAgentLoopFor(s *Session, permMode string) tea.Cmd {
 		re.setLlamaCpp(p.isLlamaCpp())
 		re.setTokenCounter(enh.CountTokens)
 		re.setSession(s.id)
+		m.wireWebSearch(re)
 		re.goalActive = mission
 		re.clientForSession = func(sessionID string) module.ChatTransport {
 			return m.clientForProvider(p, sessionID)

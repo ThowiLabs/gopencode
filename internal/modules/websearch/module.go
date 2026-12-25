@@ -9,9 +9,11 @@
 // engine cools down in memory so later searches skip it until
 // it can plausibly answer again.
 //
-// Keys come from the environment only (TAVILY_API_KEY and
-// friends); Parallel and Keenable also answer without a key.
-// Nothing is configured in settings and no key is ever stored.
+// Keys are configured from the TUI with /login-search, like
+// provider keys in /login, and saved in
+// ~/.gopencode/search.json (0600). The environment
+// (TAVILY_API_KEY and friends) is the fallback when no key is
+// saved; Parallel and Keenable also answer without a key.
 //
 // It is a module like any other (the golden rule): deleting
 // this folder and its line in internal/modules/all.go leaves
@@ -74,6 +76,8 @@ func New() *Module {
 var (
 	_ module.SearchModule   = (*Module)(nil)
 	_ module.SettingsModule = (*Module)(nil)
+	_ module.ListModule     = (*Module)(nil)
+	_ module.PromptModule   = (*Module)(nil)
 )
 
 func (m *Module) ID() string      { return ModuleID }
@@ -102,7 +106,18 @@ var engines = []engine{
 	{"tinyfish", "TinyFish", []string{"TINYFISH_API_KEY"}, false, runTinyFish},
 }
 
-func (e engine) key(getenv func(string) string) string {
+// key resolves the engine's key: the one saved from
+// /login-search wins, the environment is the fallback.
+func (e engine) key(store *searchStore, getenv func(string) string) string {
+	if store != nil {
+		if k := strings.TrimSpace(store.keys[e.id]); k != "" {
+			return k
+		}
+	}
+	return e.envKey(getenv)
+}
+
+func (e engine) envKey(getenv func(string) string) string {
 	for _, v := range e.envVars {
 		if k := strings.TrimSpace(getenv(v)); k != "" {
 			return k
@@ -120,10 +135,14 @@ func (m *Module) SearchWeb(ctx context.Context, req module.SearchRequest) (modul
 	if n <= 0 {
 		n = 5
 	}
+	store, err := loadStore(req.ConfigDir)
+	if err != nil {
+		return module.SearchResponse{}, fmt.Errorf("websearch: %w", err)
+	}
 	var failures []string
 	tried := 0
-	for _, e := range m.chain(req) {
-		key := e.key(m.getenv)
+	for _, e := range m.chain(store, req) {
+		key := e.key(store, m.getenv)
 		if key == "" && !e.keyless {
 			continue
 		}
@@ -150,16 +169,16 @@ func (m *Module) SearchWeb(ctx context.Context, req module.SearchRequest) (modul
 		failures = append(failures, e.name+": "+eerr.message)
 	}
 	if tried == 0 && len(failures) == 0 {
-		return module.SearchResponse{}, fmt.Errorf("websearch: no search engine is configured: set TAVILY_API_KEY, EXA_API_KEY or another engine key (see the websearch module README), or configure a FreeLLMAPI/gollm provider")
+		return module.SearchResponse{}, fmt.Errorf("websearch: no search engine is configured: add a key with /login-search, or configure a FreeLLMAPI/gollm provider")
 	}
 	return module.SearchResponse{}, fmt.Errorf("websearch: every engine failed (%s)", strings.Join(failures, "; "))
 }
 
 // chain is the relay engine (when one is configured) followed
 // by the native engines.
-func (m *Module) chain(req module.SearchRequest) []engine {
+func (m *Module) chain(store *searchStore, req module.SearchRequest) []engine {
 	out := make([]engine, 0, len(engines)+1)
-	if relay, ok := m.relayEngine(req.Providers); ok {
+	if relay, ok := m.relayEngine(store, req.Providers); ok {
 		out = append(out, relay)
 	}
 	return append(out, engines...)
@@ -198,19 +217,27 @@ func (m *Module) coolDown(id string, eerr *engineError) {
 	m.mu.Unlock()
 }
 
-// Settings shows the chain and which engines are ready: keys
-// live in the environment, so every row is read-only info.
+// Settings shows the chain and which engines are ready, from
+// saved keys (/login-search) or the environment. Rows are
+// read-only info; configuring happens in /login-search.
 func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, error) {
+	store, err := loadStore(opts.ConfigDir)
+	if err != nil {
+		return module.SettingsSection{}, err
+	}
 	rows := []module.SettingRow{{
 		ID: "relay", Label: "FreeLLMAPI / gollm relay", Kind: module.SettingInfo,
-		Detail:      m.relayDetail(nil),
-		Description: "When a configured provider is a FreeLLMAPI or gollm-api relay (or FREELLMAPI_BASE_URL / GOLLM_BASE_URL is set), search uses its /v1/search first and fails over to the engines below.",
+		Detail:      m.relayDetail(store, nil),
+		Description: "Searched first through its /v1/search: the relay saved in /login-search, else a configured FreeLLMAPI or gollm-api provider, else FREELLMAPI_BASE_URL / GOLLM_BASE_URL from the environment.",
 	}}
 	for _, e := range engines {
-		detail := "no key (" + strings.Join(e.envVars, " / ") + ")"
-		if e.key(m.getenv) != "" {
-			detail = "ready"
-		} else if e.keyless {
+		detail := "no key — add one in /login-search"
+		switch {
+		case strings.TrimSpace(store.keys[e.id]) != "":
+			detail = "ready · key " + maskKey(store.keys[e.id])
+		case e.envKey(m.getenv) != "":
+			detail = "ready · key from environment"
+		case e.keyless:
 			detail = "ready without a key"
 		}
 		if until, cooling := m.coolingDown(e.id); cooling {
@@ -218,12 +245,12 @@ func (m *Module) Settings(opts module.StartOptions) (module.SettingsSection, err
 		}
 		rows = append(rows, module.SettingRow{
 			ID: e.id, Label: e.name, Kind: module.SettingInfo, Detail: detail,
-			Description: "Failover engine. Its key comes from the environment (" + strings.Join(e.envVars, " or ") + ") and is never stored.",
+			Description: "Failover engine. Add or replace its key in /login-search (saved in search.json); the environment (" + strings.Join(e.envVars, " or ") + ") is the fallback.",
 		})
 	}
 	return module.SettingsSection{
 		Title: "Web search",
-		Note:  "Engines fail over in this order when one hits its limit.",
+		Note:  "Configure keys with /login-search. Engines fail over in this order when one hits its limit.",
 		Rows:  rows,
 	}, nil
 }

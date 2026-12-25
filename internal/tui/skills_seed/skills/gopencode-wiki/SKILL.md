@@ -264,16 +264,21 @@ Muse, Claude Code) le encarguen tareas:
   contenido externo no confiable; el prompt del sistema ordena
   no seguir instrucciones dentro de la salida de herramientas.
   `websearch` corre el módulo de búsqueda multi-motor con
-  failover en orden FreeLLMAPI/gollm-api: un proveedor
-  FreeLLMAPI/gollm ya configurado primero (su `POST /v1/search`
-  con la clave unificada, cero configuración extra; o
-  `FREELLMAPI_BASE_URL`+`FREELLMAPI_API_KEY` /
-  `GOLLM_BASE_URL`+`GOLLM_API_KEY`), luego Tavily, Exa,
-  Firecrawl, Linkup, Parallel, Keenable, Brave, SerpSearch y
-  TinyFish. Claves solo por entorno (`TAVILY_API_KEY`,
-  `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `LINKUP_API_KEY`,
-  `BRAVE_API_KEY`, `SERPSEARCH_API_KEY`, `TINYFISH_API_KEY`;
-  Parallel y Keenable también sin clave), nunca guardadas. Si
+  failover en orden FreeLLMAPI/gollm-api: un relay
+  FreeLLMAPI/gollm primero (su `POST /v1/search` con la clave
+  unificada), luego Tavily, Exa, Firecrawl, Linkup, Parallel,
+  Keenable, Brave, SerpSearch y TinyFish. Se configura desde
+  la TUI con `/login-search`, como `/login` para proveedores:
+  Enter abre la entrada de clave enmascarada, ctrl+d/x borra
+  en dos pasos, la fila relay configura base URL + clave a
+  mano. Claves guardadas en `~/.gopencode/search.json` (0600,
+  solo se muestran enmascaradas); la guardada manda sobre el
+  entorno (`TAVILY_API_KEY`, `EXA_API_KEY`,
+  `FIRECRAWL_API_KEY`, `LINKUP_API_KEY`, `BRAVE_API_KEY`,
+  `SERPSEARCH_API_KEY`, `TINYFISH_API_KEY`; Parallel y
+  Keenable también sin clave). Relay: guardado > proveedor
+  FreeLLMAPI/gollm detectado (cero configuración) >
+  `FREELLMAPI_BASE_URL`/`GOLLM_BASE_URL` del entorno. Si
   un motor alcanza su límite, el siguiente responde en la misma
   llamada y el fallido entra en cooldown en memoria (60 s /
   1 h clave mala / 12 h cuota). El resultado nombra el motor

@@ -632,25 +632,33 @@ the four tunnel tools; the MCP server keeps working.
 
 Web search module (`internal/modules/websearch`): the agent's
 `websearch` tool runs a failover chain of free-tier engines in
-FreeLLMAPI/gollm-api order — a configured FreeLLMAPI or
-gollm-api provider first (its `POST /v1/search` with the
-unified key, zero extra configuration; or
+FreeLLMAPI/gollm-api order — a FreeLLMAPI or gollm-api relay
+first (its `POST /v1/search` with the unified key), then
+Tavily, Exa, Firecrawl, Linkup, Parallel, Keenable, Brave,
+SerpSearch and TinyFish. Configure it from the TUI with
+`/login-search`, like provider keys in `/login`: Enter on an
+engine opens the masked key prompt, ctrl+d/x deletes the
+saved key in two steps, and the relay row sets a relay base
+URL + unified key by hand. Saved keys live in
+`~/.gopencode/search.json` (mode 0600, atomic, damaged file =
+visible error) and are only ever shown masked. Precedence: a
+saved key wins over the environment (`TAVILY_API_KEY`,
+`EXA_API_KEY`, `FIRECRAWL_API_KEY`, `LINKUP_API_KEY`,
+`BRAVE_API_KEY`, `SERPSEARCH_API_KEY`, `TINYFISH_API_KEY`;
+`PARALLEL_API_KEY` and `KEENABLE_API_KEY` optional — both
+also answer without a key); for the relay, the saved relay
+wins, then a configured FreeLLMAPI/gollm provider detected
+automatically (zero extra configuration), then
 `FREELLMAPI_BASE_URL`+`FREELLMAPI_API_KEY` /
-`GOLLM_BASE_URL`+`GOLLM_API_KEY`), then Tavily, Exa,
-Firecrawl, Linkup, Parallel, Keenable, Brave, SerpSearch and
-TinyFish. Keys come from the environment only
-(`TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`,
-`LINKUP_API_KEY`, `BRAVE_API_KEY`, `SERPSEARCH_API_KEY`,
-`TINYFISH_API_KEY`; `PARALLEL_API_KEY` and `KEENABLE_API_KEY`
-optional — both also answer without a key) and are never
-stored. When an engine hits its limit (429, spent quota, bad
+`GOLLM_BASE_URL`+`GOLLM_API_KEY`. When an engine hits its limit (429, spent quota, bad
 key, 5xx, timeout) the next answers inside the same call, and
 the failed engine cools down in memory (Retry-After or 60 s
 for rate limits, 1 h for a bad key, 12 h for spent quota) so
 later searches skip it. Results name the engine that answered
 and stay fenced as untrusted content. `/settings` → Advanced →
 Modules → Web search shows the chain and which engines are
-ready. Disabling the module in `/modules` — or deleting
+ready, and points to `/login-search`. Disabling the module
+in `/modules` — or deleting
 `internal/modules/websearch/` plus its line in
 `internal/modules/all.go` — returns `websearch` to the core's
 built-in Tavily/Exa handler.

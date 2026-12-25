@@ -1740,6 +1740,7 @@ func websearchHandler(e *realToolExecutor, ctx context.Context, args json.RawMes
 	if e.searchModule != nil {
 		resp, err := e.searchModule.SearchWeb(ctx, module.SearchRequest{
 			Query: query, MaxResults: websearchMaxResults, Providers: e.searchProviders,
+			ConfigDir: e.searchConfigDir,
 		})
 		if err != nil {
 			return "", err

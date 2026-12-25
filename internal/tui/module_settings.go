@@ -824,5 +824,11 @@ func (m *Model) modulePromptRows() []string {
 			extra = append(extra, promptExtraLine{text: line})
 		}
 	}
-	return m.promptDialogRowsExtra(state.prompt.Title, "", state.value, state.cursor, extra)
+	value := state.value
+	if state.prompt.Secret {
+		// Masked like /login's API-key paste: • per rune, same
+		// length so the cursor math holds.
+		value = strings.Repeat("•", len([]rune(value)))
+	}
+	return m.promptDialogRowsExtra(state.prompt.Title, state.prompt.Placeholder, value, state.cursor, extra)
 }

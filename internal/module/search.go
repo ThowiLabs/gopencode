@@ -22,6 +22,10 @@ type SearchModule interface {
 type SearchRequest struct {
 	Query      string
 	MaxResults int // 0 = the module's default
+	// ConfigDir is ~/.gopencode, where a search module keeps
+	// its own saved configuration (engine keys the user added
+	// from the TUI, like providers). "" when unknown.
+	ConfigDir string
 	// Providers are the user's configured custom providers, so
 	// a search module can recognize one that also serves a
 	// search endpoint (a relay) and prefer it with no extra

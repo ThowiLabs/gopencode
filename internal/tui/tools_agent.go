@@ -426,6 +426,7 @@ func handleTask(e *realToolExecutor, ctx context.Context, args json.RawMessage) 
 	sub.setTokenCounter(e.countTokens)
 	sub.searchModule = e.searchModule
 	sub.searchProviders = e.searchProviders
+	sub.searchConfigDir = e.searchConfigDir
 	sub.clientForSession = e.clientForSession
 	// A subagent's background jobs belong to the parent turn:
 	// same registry, same session for the completion notice.

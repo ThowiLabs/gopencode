@@ -889,6 +889,7 @@ type realToolExecutor struct {
 	// Model.wireWebSearch; subagents inherit it.
 	searchModule    module.SearchModule
 	searchProviders []module.ProviderEndpoint
+	searchConfigDir string
 	skillMu         sync.Mutex
 	// skillAllowance is the per-turn allowlist of the skill
 	// activated in this turn (skills.go, phase 3); nil when no

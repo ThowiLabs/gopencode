@@ -40,6 +40,7 @@ func (m *Model) wireWebSearch(exec *realToolExecutor) {
 	if exec.searchModule == nil {
 		return
 	}
+	exec.searchConfigDir = configDir()
 	for _, p := range m.providers {
 		if p.ModuleID != "" {
 			continue

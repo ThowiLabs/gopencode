@@ -154,23 +154,17 @@ func hitsFrom(rows []any, titleKey, contentKey string, n int) []module.SearchRes
 
 // --- relay (FreeLLMAPI / gollm-api) ---------------------------
 
-// relayEngine builds the relay link when one is configured:
-// FREELLMAPI_BASE_URL/FREELLMAPI_API_KEY or
-// GOLLM_BASE_URL/GOLLM_API_KEY from the environment, else a
-// configured provider that is recognizably a relay (its id,
-// name or host says freellm/gollm, or its key carries the
-// freellmapi- prefix). Zero extra configuration in that case:
-// the provider the user already added answers search first.
-func (m *Module) relayEngine(providers []module.ProviderEndpoint) (engine, bool) {
-	for _, pair := range [][2]string{
-		{"FREELLMAPI_BASE_URL", "FREELLMAPI_API_KEY"},
-		{"GOLLM_BASE_URL", "GOLLM_API_KEY"},
-	} {
-		base := strings.TrimSpace(m.getenv(pair[0]))
-		key := strings.TrimSpace(m.getenv(pair[1]))
-		if base != "" && key != "" {
-			return m.relayLink(base, key), true
-		}
+// relayEngine builds the relay link when one is configured,
+// in precedence order: the relay saved from /login-search,
+// then a configured provider that is recognizably a relay
+// (its id, name or host says freellm/gollm, or its key
+// carries the freellmapi- prefix — zero extra configuration:
+// the provider the user already added answers search first),
+// then FREELLMAPI_BASE_URL/FREELLMAPI_API_KEY or
+// GOLLM_BASE_URL/GOLLM_API_KEY from the environment.
+func (m *Module) relayEngine(store *searchStore, providers []module.ProviderEndpoint) (engine, bool) {
+	if store != nil && store.relay != nil {
+		return m.relayLink(store.relay.BaseURL, store.relay.APIKey), true
 	}
 	for _, p := range providers {
 		if p.BaseURL == "" || p.APIKey == "" {
@@ -182,14 +176,32 @@ func (m *Module) relayEngine(providers []module.ProviderEndpoint) (engine, bool)
 			return m.relayLink(p.BaseURL, p.APIKey), true
 		}
 	}
+	if env := m.envRelay(); env != nil {
+		return m.relayLink(env.BaseURL, env.APIKey), true
+	}
 	return engine{}, false
 }
 
-func (m *Module) relayDetail(providers []module.ProviderEndpoint) string {
-	if _, ok := m.relayEngine(providers); ok {
+// envRelay is the relay from the environment, or nil.
+func (m *Module) envRelay() *relayConfig {
+	for _, pair := range [][2]string{
+		{"FREELLMAPI_BASE_URL", "FREELLMAPI_API_KEY"},
+		{"GOLLM_BASE_URL", "GOLLM_API_KEY"},
+	} {
+		base := strings.TrimSpace(m.getenv(pair[0]))
+		key := strings.TrimSpace(m.getenv(pair[1]))
+		if base != "" && key != "" {
+			return &relayConfig{BaseURL: base, APIKey: key}
+		}
+	}
+	return nil
+}
+
+func (m *Module) relayDetail(store *searchStore, providers []module.ProviderEndpoint) string {
+	if _, ok := m.relayEngine(store, providers); ok {
 		return "configured — searched first"
 	}
-	return "not configured"
+	return "not configured — add one in /login-search"
 }
 
 // relayLink is POST {base}/v1/search with the unified key: the

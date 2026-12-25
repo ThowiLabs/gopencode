@@ -114,8 +114,10 @@ var skillsSeedFS embed.FS
 // subagents on their own llama.cpp slot) — same caveat.
 // Version 32 teaches it the multi-engine web search module
 // (relay first, failover chain, env keys, cooldowns) — same
-// caveat.
-const skillsSeedVersion = 32
+// caveat. Version 33 teaches it /login-search (engine keys
+// configured in the TUI, saved in search.json 0600, saved key
+// over environment) — same caveat.
+const skillsSeedVersion = 33
 
 // skillsSeedMark is the settings.json "skillsSeeded" record.
 type skillsSeedMark struct {

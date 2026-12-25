@@ -122,6 +122,13 @@ type TextPrompt struct {
 	Error   string
 	Note    string
 	Confirm bool
+	// Secret masks the typed value on screen (• per rune, the
+	// /login API-key pattern): for prompts that collect a
+	// credential. The submitted text is the real value; only
+	// the rendering is masked. Placeholder shows muted while
+	// the input is empty.
+	Secret      bool
+	Placeholder string
 }
 
 // SettingsResult is what an edit produced: a refreshed
